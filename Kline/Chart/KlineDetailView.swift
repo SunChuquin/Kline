@@ -193,8 +193,6 @@ struct KlineDetailView: View {
     @State private var cursorClearToken = UUID()
     /// 「边」边线调节模式：开启后才显示可拖动的 DualSplitDivider 分界线，且禁止十字光标
     @State private var edgeAdjust = false
-    /// 重置当前标的联动视图配置的确认弹窗
-    @State private var showResetLinkedConfirm = false
     // 设置面板内的三个统一选择器（confirmationDialog 风格，全部从底部弹出）
     @State private var showPeriodPicker = false
     @State private var showViewCountPicker = false
@@ -249,7 +247,7 @@ struct KlineDetailView: View {
     /// 由 ContentView 的 overlay 订阅后统一处理按钮可见性 —— KlineDetailView 不直接持有悬浮按钮
     private var isAnyPopupActive: Bool {
         showSettings || showSearch || showCustomEditor || showSystemEditor
-        || showResetLinkedConfirm || showPeriodPicker || showViewCountPicker || showChartStylePicker
+        || showPeriodPicker || showViewCountPicker || showChartStylePicker
         || drillIn != nil
     }
 
@@ -1094,34 +1092,18 @@ struct KlineDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    // 1. 通用分组：行情周期（单独卡片）+ 联动视图数量（含重置，单独卡片）
+                    // 1. 通用分组：行情周期 + 联动视图数量
                     stSectionTitle("通用")
                     stGroupedCard {
                         stSelectionRow(title: "行情周期",
                                        value: config.selectedPeriod.rawValue) {
                             showPeriodPicker = true
                         }
-                    }
-                    stGroupedCard {
+                        stDivider()
                         stSelectionRow(title: "联动视图数量",
                                        value: linkedViewCount.label) {
                             showViewCountPicker = true
                         }
-                        stDivider()
-                        stDestructiveRow(title: "重置当前标的联动视图配置") {
-                            showResetLinkedConfirm = true
-                        }
-                    }
-                    .confirmationDialog("重置当前标的的联动视图配置？",
-                                        isPresented: $showResetLinkedConfirm,
-                                        titleVisibility: .visible) {
-                        Button("重置", role: .destructive) {
-                            let hint = (name: item.name, code: item.code, type: item.type)
-                            LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
-                        }
-                        Button("取消", role: .cancel) {}
-                    } message: {
-                        Text("将恢复为默认 2 个视图（左日线、右周线），且各视图标的/周期会被重置。")
                     }
 
                     // 2. 显示分组：K线类型 + 图层显示开关
@@ -1175,7 +1157,14 @@ struct KlineDetailView: View {
                         LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
                     }
                 }
+                // 重置入口：放在菜单最底部红色区域
+                Button("重置当前标的联动视图配置", role: .destructive) {
+                    let hint = (name: item.name, code: item.code, type: item.type)
+                    LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
+                }
                 Button("取消", role: .cancel) {}
+            } message: {
+                Text("重置将恢复默认 2 视图（左日线、右周线），并清除所有分隔线宽度调整。")
             }
             .confirmationDialog("选择 K 线类型", isPresented: $showChartStylePicker,
                                 titleVisibility: .visible) {
