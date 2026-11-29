@@ -1084,153 +1084,137 @@ struct KlineDetailView: View {
         .background(AppColors.pageBackground)
     }
 
-    /// 设置面板：底部 3/4 高度，点击顶部 1/4 区域关闭
+    /// 设置面板：**全屏**展示
     /// 布局：iOS 设置 App 风格 —— section 标题 + 浅灰圆角分组卡片；所有下拉统一改为整行可点 → confirmationDialog 底部弹出
     private func settingsOverlay(geometry: GeometryProxy) -> some View {
-        ZStack(alignment: .bottom) {
-            // 顶部非面板区域，点击关闭
-            Color.black.opacity(0.35)
-                .ignoresSafeArea()
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation { showSettings = false }
-                }
+        VStack(spacing: 0) {
+            settingsHeader(title: "K线设置") {
+                withAnimation { showSettings = false }
+            }
 
-            // 底部设置面板
-            VStack(spacing: 0) {
-                settingsHeader(title: "K线设置") {
-                    withAnimation { showSettings = false }
-                }
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        // 1. 通用分组：行情周期 + 联动视图数量
-                        stSectionTitle("通用")
-                        stGroupedCard {
-                            stSelectionRow(title: "行情周期",
-                                           value: config.selectedPeriod.rawValue) {
-                                showPeriodPicker = true
-                            }
-                            stDivider()
-                            stSelectionRow(title: "联动视图数量",
-                                           value: linkedViewCount.label) {
-                                showViewCountPicker = true
-                            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    // 1. 通用分组：行情周期 + 联动视图数量
+                    stSectionTitle("通用")
+                    stGroupedCard {
+                        stSelectionRow(title: "行情周期",
+                                       value: config.selectedPeriod.rawValue) {
+                            showPeriodPicker = true
                         }
-
-                        // 1b. 重置分组：单独的红色分组
-                        stGroupedCard {
-                            stDestructiveRow(title: "重置当前标的联动视图配置") {
-                                showResetLinkedConfirm = true
-                            }
-                        }
-                        .confirmationDialog("重置当前标的的联动视图配置？",
-                                            isPresented: $showResetLinkedConfirm,
-                                            titleVisibility: .visible) {
-                            Button("重置", role: .destructive) {
-                                let hint = (name: item.name, code: item.code, type: item.type)
-                                LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
-                            }
-                            Button("取消", role: .cancel) {}
-                        } message: {
-                            Text("将恢复为默认 2 个视图（左日线、右周线），且各视图标的/周期会被重置。")
-                        }
-
-                        // 2. 显示分组：K线类型 + 图层显示开关
-                        stSectionTitle("显示")
-                        stGroupedCard {
-                            stSelectionRow(title: "K线类型",
-                                           value: config.chartStyle.rawValue) {
-                                showChartStylePicker = true
-                            }
-                            stDivider()
-                            stToggleRow(title: "跳空缺口",
-                                        subtitle: "在 K 线之间标出跳空缺口区域",
-                                        isOn: $config.displaySettings.showGap)
-                            stDivider()
-                            stToggleRow(title: "缺口回补后消失",
-                                        subtitle: "开启时缺口被回补后整体隐藏；关闭时仅截止，保留形成区",
-                                        isOn: $config.displaySettings.gapDisappearAfterFill)
-                            stDivider()
-                            stToggleRow(title: "最新价线",
-                                        subtitle: "在最新收盘价位置绘制水平虚线",
-                                        isOn: $config.displaySettings.showLatestPriceLine)
-                            stDivider()
-                            stToggleRow(title: "指标不挤压K线",
-                                        subtitle: "主图价格范围仅按 K 线计算；关闭后指标线会撑大范围",
-                                        isOn: $config.displaySettings.indicatorNotSqueezeKline)
-                            stDivider()
-                            stToggleRow(title: "裸 K",
-                                        subtitle: "开启后只显示 K 线、隐藏全部主图指标",
-                                        isOn: $config.showBareK)
-                        }
-
-                        Color.clear.frame(height: 16)
-                    }
-                }
-                // 统一 3 个 confirmationDialog 选择器（全部从底部弹出，带当前选中项 checkmark）
-                .confirmationDialog("选择行情周期", isPresented: $showPeriodPicker,
-                                    titleVisibility: .visible) {
-                    ForEach(KlinePeriod.allCases) { period in
-                        Button(period.rawValue) {
-                            DebugLogger.shared.log("设置面板切换周期: \(period.rawValue)")
-                            withAnimation { config.selectedPeriod = period }
+                        stDivider()
+                        stSelectionRow(title: "联动视图数量",
+                                       value: linkedViewCount.label) {
+                            showViewCountPicker = true
                         }
                     }
-                    Button("取消", role: .cancel) {}
-                }
-                .confirmationDialog("选择联动视图数量", isPresented: $showViewCountPicker,
-                                    titleVisibility: .visible) {
-                    ForEach(LinkedViewCount.allCases) { count in
-                        Button(count.label) {
+
+                    // 1b. 重置分组：单独的红色分组
+                    stGroupedCard {
+                        stDestructiveRow(title: "重置当前标的联动视图配置") {
+                            showResetLinkedConfirm = true
+                        }
+                    }
+                    .confirmationDialog("重置当前标的的联动视图配置？",
+                                        isPresented: $showResetLinkedConfirm,
+                                        titleVisibility: .visible) {
+                        Button("重置", role: .destructive) {
                             let hint = (name: item.name, code: item.code, type: item.type)
-                            LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
+                            LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
                         }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("将恢复为默认 2 个视图（左日线、右周线），且各视图标的/周期会被重置。")
                     }
-                    Button("取消", role: .cancel) {}
-                }
-                .confirmationDialog("选择 K 线类型", isPresented: $showChartStylePicker,
-                                    titleVisibility: .visible) {
-                    ForEach(ChartStyle.allCases) { style in
-                        Button(style.rawValue) {
-                            withAnimation { config.chartStyle = style }
+
+                    // 2. 显示分组：K线类型 + 图层显示开关
+                    stSectionTitle("显示")
+                    stGroupedCard {
+                        stSelectionRow(title: "K线类型",
+                                       value: config.chartStyle.rawValue) {
+                            showChartStylePicker = true
                         }
+                        stDivider()
+                        stToggleRow(title: "跳空缺口",
+                                    subtitle: "在 K 线之间标出跳空缺口区域",
+                                    isOn: $config.displaySettings.showGap)
+                        stDivider()
+                        stToggleRow(title: "缺口回补后消失",
+                                    subtitle: "开启时缺口被回补后整体隐藏；关闭时仅截止，保留形成区",
+                                    isOn: $config.displaySettings.gapDisappearAfterFill)
+                        stDivider()
+                        stToggleRow(title: "最新价线",
+                                    subtitle: "在最新收盘价位置绘制水平虚线",
+                                    isOn: $config.displaySettings.showLatestPriceLine)
+                        stDivider()
+                        stToggleRow(title: "指标不挤压K线",
+                                    subtitle: "主图价格范围仅按 K 线计算；关闭后指标线会撑大范围",
+                                    isOn: $config.displaySettings.indicatorNotSqueezeKline)
+                        stDivider()
+                        stToggleRow(title: "裸 K",
+                                    subtitle: "开启后只显示 K 线、隐藏全部主图指标",
+                                    isOn: $config.showBareK)
                     }
-                    Button("取消", role: .cancel) {}
+
+                    Color.clear.frame(height: 16)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .top)
-            .frame(height: geometry.size.height * 0.75)
-            .background(AppColors.pageBackground)
-            // 只圆顶部两角：底边贴紧物理屏幕底边后，底部若保留圆角，两角会露出深色遮罩
-            .clipShape(TopRoundedCornerRect(radius: 16))
-            // ⚠️ 固定高度面板直接加 .ignoresSafeArea 无效（扩展容器内居中、只下移半个 inset），
-            // 必须贪婪 frame(alignment:.bottom) 钉底 + ignoresSafeArea 扩展才真正贴紧物理底边
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .ignoresSafeArea(edges: .bottom)
+            // 统一 3 个 confirmationDialog 选择器（全部从底部弹出，带当前选中项 checkmark）
+            .confirmationDialog("选择行情周期", isPresented: $showPeriodPicker,
+                                titleVisibility: .visible) {
+                ForEach(KlinePeriod.allCases) { period in
+                    Button(period.rawValue) {
+                        DebugLogger.shared.log("设置面板切换周期: \(period.rawValue)")
+                        withAnimation { config.selectedPeriod = period }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog("选择联动视图数量", isPresented: $showViewCountPicker,
+                                titleVisibility: .visible) {
+                ForEach(LinkedViewCount.allCases) { count in
+                    Button(count.label) {
+                        let hint = (name: item.name, code: item.code, type: item.type)
+                        LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog("选择 K 线类型", isPresented: $showChartStylePicker,
+                                titleVisibility: .visible) {
+                ForEach(ChartStyle.allCases) { style in
+                    Button(style.rawValue) {
+                        withAnimation { config.chartStyle = style }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(AppColors.pageBackground)
+        .ignoresSafeArea()
     }
 
     // MARK: - 设置面板构建块（统一尺寸 / 内边距 / 圆角）
 
-    /// 面板标题栏（左大标题 + 右关闭「完成」）
+    /// 面板标题栏：iOS Settings 导航栏风格 —— 居中大标题 + 左上角「完成」
     private func settingsHeader(title: String, onClose: @escaping () -> Void) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(AppColors.textPrimary)
-                Spacer()
-                Button(action: onClose) {
-                    Text("完成")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(AppColors.accent)
-                }
+        ZStack(alignment: .leading) {
+            // 居中标题
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(AppColors.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .center)
+            // 左上角「完成」
+            Button(action: onClose) {
+                Text("完成")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(AppColors.accent)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.leading, 16)
+        }
+        .frame(height: 44)
+        .background(AppColors.pageBackground)
+        .overlay(alignment: .bottom) {
             Divider()
         }
     }
