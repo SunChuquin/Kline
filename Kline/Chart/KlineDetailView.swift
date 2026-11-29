@@ -1094,7 +1094,7 @@ struct KlineDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    // 1. 通用分组：行情周期 + 联动视图数量
+                    // 1. 通用分组：行情周期 + 联动视图数量 + 重置
                     stSectionTitle("通用")
                     stGroupedCard {
                         stSelectionRow(title: "行情周期",
@@ -1106,10 +1106,7 @@ struct KlineDetailView: View {
                                        value: linkedViewCount.label) {
                             showViewCountPicker = true
                         }
-                    }
-
-                    // 1b. 重置分组：单独的红色分组
-                    stGroupedCard {
+                        stDivider()
                         stDestructiveRow(title: "重置当前标的联动视图配置") {
                             showResetLinkedConfirm = true
                         }
@@ -1196,23 +1193,23 @@ struct KlineDetailView: View {
 
     // MARK: - 设置面板构建块（统一尺寸 / 内边距 / 圆角）
 
-    /// 面板标题栏：iOS Settings 导航栏风格 —— 居中大标题 + 左上角「完成」
+    /// 面板标题栏：iOS Settings 导航栏风格 —— 居中大标题 + 右上角「完成」
     private func settingsHeader(title: String, onClose: @escaping () -> Void) -> some View {
-        ZStack(alignment: .leading) {
-            // 居中标题
+        ZStack(alignment: .trailing) {
+            // 绝对居中标题（独立层，不受左右按钮挤压）
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(AppColors.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .center)
-            // 左上角「完成」
+            // 右上角「完成」按钮（iOS Settings 惯例）
             Button(action: onClose) {
                 Text("完成")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(AppColors.accent)
             }
-            .padding(.leading, 16)
+            .padding(.trailing, 16)
         }
-        .frame(height: 44)
+        .frame(height: 56)
         .background(AppColors.pageBackground)
         .overlay(alignment: .bottom) {
             Divider()
@@ -1224,9 +1221,9 @@ struct KlineDetailView: View {
         Text(title)
             .font(.system(size: 13, weight: .semibold))
             .foregroundColor(AppColors.textSecondary)
-            .padding(.horizontal, 32)
-            .padding(.top, 18)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16)
+            .padding(.top, 24)
+            .padding(.bottom, 8)
     }
 
     /// 分组卡片：统一浅灰底 + 大圆角，内容垂直排列
@@ -1236,7 +1233,7 @@ struct KlineDetailView: View {
             content()
         }
         .background(AppColors.cardBackground)
-        .cornerRadius(10)
+        .cornerRadius(12)
         .padding(.horizontal, 16)
     }
 
@@ -1245,12 +1242,12 @@ struct KlineDetailView: View {
         Divider().padding(.leading, 16)
     }
 
-    /// 下拉选择行：左标签 + 右选中值 + 右箭头，整行可点（统一 44 高）
+    /// 下拉选择行：左标签 + 右选中值 + 右箭头，整行可点
     private func stSelectionRow(title: String, value: String, onTap: @escaping () -> Void) -> some View {
         Button(action: onTap) {
             HStack(spacing: 8) {
                 Text(title)
-                    .font(.system(size: 16))
+                    .font(.system(size: 17))
                     .foregroundColor(AppColors.textPrimary)
                 Spacer(minLength: 12)
                 Text(value)
@@ -1263,7 +1260,7 @@ struct KlineDetailView: View {
                     .foregroundColor(AppColors.textTertiary.opacity(0.6))
             }
             .padding(.horizontal, 16)
-            .frame(height: 44)
+            .frame(height: 48)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1272,13 +1269,13 @@ struct KlineDetailView: View {
     /// 开关行：左两行（主标题 + 说明小字） + 右 Toggle
     private func stToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 16))
+                    .font(.system(size: 17))
                     .foregroundColor(AppColors.textPrimary)
                 Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundColor(AppColors.textTertiary)
+                    .font(.system(size: 13))
+                    .foregroundColor(AppColors.textTertiary.opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
@@ -1287,22 +1284,22 @@ struct KlineDetailView: View {
                 .tint(AppColors.accent)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
     }
 
-    /// 危险操作行：居中红体（重置）
+    /// 危险操作行（重置等）：左对齐、低权重红字 + 图标，嵌在卡片最后一行
     private func stDestructiveRow(title: String, onTap: @escaping () -> Void) -> some View {
         Button(action: onTap) {
-            HStack {
-                Spacer()
+            HStack(spacing: 8) {
                 Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 14))
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 17))
                 Spacer()
             }
-            .foregroundColor(AppColors.statusError)
-            .frame(height: 44)
+            .foregroundColor(AppColors.statusError.opacity(0.85))
+            .padding(.horizontal, 16)
+            .frame(height: 48)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
