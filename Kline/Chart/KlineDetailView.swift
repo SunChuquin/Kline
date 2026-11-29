@@ -1094,14 +1094,15 @@ struct KlineDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    // 1. 通用分组：行情周期 + 联动视图数量 + 重置
+                    // 1. 通用分组：行情周期（单独卡片）+ 联动视图数量（含重置，单独卡片）
                     stSectionTitle("通用")
                     stGroupedCard {
                         stSelectionRow(title: "行情周期",
                                        value: config.selectedPeriod.rawValue) {
                             showPeriodPicker = true
                         }
-                        stDivider()
+                    }
+                    stGroupedCard {
                         stSelectionRow(title: "联动视图数量",
                                        value: linkedViewCount.label) {
                             showViewCountPicker = true
