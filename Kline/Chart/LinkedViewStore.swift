@@ -330,12 +330,18 @@ final class LinkedViewStore: ObservableObject {
         saveToDisk()
     }
 
-    /// 清空某主标的的联动视图配置（重置：恢复默认 2 视图）
+    /// 清空某主标的的联动视图配置（重置：恢复默认 2 视图 + 均分布局宽度）
     func reset(for metaID: Int,
                nameHint: (name: String, code: String, type: String)? = nil) {
         configs[metaID] = nil
         // 一并清掉该标的的联动缩放记忆
         for key in zooms.keys where key.owner == metaID { zooms[key] = nil }
+        // 重置联动视图分隔线布局宽度：dualSplitPositions 是全局共享的，
+        // reset 后视图数量回到 2（默认），旧的 3/4 视图分隔线位置如果不清理，
+        // 用户下次切回 3/4 视图时 dualDividers(for:) 会因 count 匹配直接返回旧值，
+        // 而非默认均分，表现为"重置了视图数量但宽度没有重置"。
+        // 置空后 dualDividers(for:) 会因长度不匹配自动重建为均分。
+        ChartConfigStore.shared.dualSplitPositions = []
         _ = configs(for: metaID, nameHint: nameHint)   // 触发默认重建并落盘
     }
 
