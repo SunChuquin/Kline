@@ -50,50 +50,15 @@ where Style.AllCases == [Style] {
     let onClose: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(options) { item in
-                        let on = selection == item
-                        Button {
-                            // 立即生效，不关闭面板
-                            selection = item
-                        } label: {
-                            HStack {
-                                Text(titleFor(item))
-                                    .foregroundColor(AppColors.textPrimary)
-                                Spacer()
-                                if on {
-                                    Image(systemName: "checkmark").foregroundColor(AppColors.accent)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Divider()
-                    }
-                }
-            }
-            .frame(maxHeight: 320)
-
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) { onClose() }
-            } label: {
-                Text("完成")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(AppColors.accent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .frame(width: 210)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
-        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+        // 统一单选弹窗：视觉 / 尺寸 / 交互全部由 SelectionPopover 承载。
+        // 组件自带遮罩与「点遮罩关闭」，故调用点不再需要外层 Color 遮罩。
+        SelectionPopover(
+            items: options,
+            selection: selection,
+            titleFor: titleFor,
+            onSelect: { selection = $0 },
+            onClose: onClose
+        )
     }
 }
 

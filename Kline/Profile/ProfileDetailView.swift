@@ -131,79 +131,44 @@ struct ProfileDetailView: View {
                 .zIndex(1000)
             }
             if showPanelLayoutPanel {
-                ZStack {
-                    Color.black.opacity(0.25)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.15)) { showPanelLayoutPanel = false }
-                        }
-                    LayoutOptionsPanel(options: QuickPanelLayoutStyle.allCases,
-                                              selection: $tradingLayoutStore.panelLayout,
-                                              titleFor: { $0.title },
-                                              onClose: { showPanelLayoutPanel = false })
-                }
-                .transition(.opacity)
-                .zIndex(1000)
+                LayoutOptionsPanel(options: QuickPanelLayoutStyle.allCases,
+                                   selection: $tradingLayoutStore.panelLayout,
+                                   titleFor: { $0.title },
+                                   onClose: { showPanelLayoutPanel = false })
+                    .transition(.opacity)
+                    .zIndex(1000)
             }
             if showSimulationLayoutPanel {
-                ZStack {
-                    Color.black.opacity(0.25)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.15)) { showSimulationLayoutPanel = false }
-                        }
-                    LayoutOptionsPanel(options: SimulationLayoutStyle.allCases,
-                                              selection: $tradingLayoutStore.simulationLayout,
-                                              titleFor: { $0.title },
-                                              onClose: { showSimulationLayoutPanel = false })
-                }
-                .transition(.opacity)
-                .zIndex(1000)
+                LayoutOptionsPanel(options: SimulationLayoutStyle.allCases,
+                                   selection: $tradingLayoutStore.simulationLayout,
+                                   titleFor: { $0.title },
+                                   onClose: { showSimulationLayoutPanel = false })
+                    .transition(.opacity)
+                    .zIndex(1000)
             }
             if showFavoritesLayoutPanel {
-                ZStack {
-                    Color.black.opacity(0.25)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.15)) { showFavoritesLayoutPanel = false }
-                        }
-                    LayoutOptionsPanel(options: FavoritesLayoutStyle.allCases,
-                                              selection: $pageLayoutStore.favoritesLayout,
-                                              titleFor: { $0.title },
-                                              onClose: { showFavoritesLayoutPanel = false })
-                }
-                .transition(.opacity)
-                .zIndex(1000)
+                LayoutOptionsPanel(options: FavoritesLayoutStyle.allCases,
+                                   selection: $pageLayoutStore.favoritesLayout,
+                                   titleFor: { $0.title },
+                                   onClose: { showFavoritesLayoutPanel = false })
+                    .transition(.opacity)
+                    .zIndex(1000)
             }
             if showMarketLayoutPanel {
-                ZStack {
-                    Color.black.opacity(0.25)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.15)) { showMarketLayoutPanel = false }
-                        }
-                    LayoutOptionsPanel(options: MarketLayoutStyle.allCases,
-                                              selection: $pageLayoutStore.marketLayout,
-                                              titleFor: { $0.title },
-                                              onClose: { showMarketLayoutPanel = false })
-                }
-                .transition(.opacity)
-                .zIndex(1000)
+                LayoutOptionsPanel(options: MarketLayoutStyle.allCases,
+                                   selection: $pageLayoutStore.marketLayout,
+                                   titleFor: { $0.title },
+                                   onClose: { showMarketLayoutPanel = false })
+                    .transition(.opacity)
+                    .zIndex(1000)
             }
             if showHomeLayoutPanel {
-                ZStack {
-                    Color.black.opacity(0.25)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.15)) { showHomeLayoutPanel = false }
-                        }
-                    LayoutOptionsPanel(options: HomeLayoutStyle.allCases,
-                                              selection: $pageLayoutStore.homeLayout,
-                                              titleFor: { $0.title },
-                                              onClose: { showHomeLayoutPanel = false })
-                }
-                .transition(.opacity)
-                .zIndex(1000)
+                LayoutOptionsPanel(options: HomeLayoutStyle.allCases,
+                                   selection: $pageLayoutStore.homeLayout,
+                                   titleFor: { $0.title },
+                                   onClose: { showHomeLayoutPanel = false })
+                    .transition(.opacity)
+                    .zIndex(1000)
             }
             // 公式管理中心：全屏页面（铺满，无遮罩），关闭走页内「返回」
             if showFormulaCenter {
