@@ -201,7 +201,7 @@ struct KlineDetailView: View {
     @State private var activeSettingsPicker: SettingsPicker?
 
     /// 设置面板的三个选择器种类（单值驱动唯一确认框）
-    private enum SettingsPicker: Int, Identifiable {
+    private enum SettingsPicker: Int, Identifiable, Equatable {
         case period, viewCount, chartStyle
         var id: Int { rawValue }
         var title: String {
@@ -425,50 +425,9 @@ struct KlineDetailView: View {
         .onChange(of: isAnyPopupActive) { active in
             FloatingAccessoryCoordinator.shared.setDetailViewPopupActive(active)
         }
-        // 设置面板的底部选择器：**全页唯一一个 confirmationDialog**。
-        // 挂在全屏稳定的 body 外层（而非 overlay 内的 ScrollView），iPad 上 popover 锚点才有确定的
-        // 全屏 rect，不会因叠加多个 presentation modifier 而尺寸坍缩/被遮挡（iOS 18 真机问题）。
-        .confirmationDialog(activeSettingsPicker?.title ?? "",
-                            isPresented: Binding(
-                                get: { activeSettingsPicker != nil },
-                                set: { if !$0 { activeSettingsPicker = nil } }),
-                            titleVisibility: .visible) {
-            if let picker = activeSettingsPicker {
-                switch picker {
-                case .period:
-                    ForEach(KlinePeriod.allCases) { period in
-                        Button(period.rawValue) {
-                            DebugLogger.shared.log("[dialog] 行情周期选择: \(period.rawValue)")
-                            withAnimation { config.selectedPeriod = period }
-                        }
-                    }
-                case .viewCount:
-                    ForEach(LinkedViewCount.allCases) { count in
-                        Button(count.label) {
-                            DebugLogger.shared.log("[dialog] 联动视图数量选择: \(count.rawValue) → \(count.label)")
-                            let hint = (name: item.name, code: item.code, type: item.type)
-                            LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
-                        }
-                    }
-                    // 重置入口：放在菜单最底部红色区域
-                    Button("重置当前标的联动视图配置", role: .destructive) {
-                        DebugLogger.shared.log("[dialog] 联动视图数量: 点击重置 destructive")
-                        let hint = (name: item.name, code: item.code, type: item.type)
-                        LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
-                    }
-                case .chartStyle:
-                    ForEach(ChartStyle.allCases) { style in
-                        Button(style.rawValue) {
-                            DebugLogger.shared.log("[dialog] K线类型选择: \(style.rawValue)")
-                            withAnimation { config.chartStyle = style }
-                        }
-                    }
-                }
-            }
-            Button("取消", role: .cancel) {
-                DebugLogger.shared.log("[dialog] 取消: \(activeSettingsPicker?.title ?? "")")
-            }
-        }
+        // 设置面板的选择器**不再用系统 confirmationDialog**：iPad（regular）上它是 anchored popover，
+        // 在本页全屏 overlay + ignoresSafeArea 的层级里锚点计算不稳定（iOS 18 真机表现为尺寸坍缩/
+        // 偶发完全无响应）。改为 settingsOverlay 内自绘底部选择器，iPhone/iPad 表现一致、完全可控。
         // 两个悬浮按钮的出现时机：图表先露面，**再等 1 秒**按钮才淡入（避免与图表首帧抢视线）。
         // onAppear 先推初始值 false（保证本轮打开必先隐藏），页面关闭复位 false 并作废在途延迟任务
         .onAppear {
@@ -1144,6 +1103,7 @@ struct KlineDetailView: View {
     /// 设置面板：**全屏**展示
     /// 布局：iOS 设置 App 风格 —— section 标题 + 浅灰圆角分组卡片；所有下拉统一改为整行可点 → confirmationDialog 底部弹出
     private func settingsOverlay(geometry: GeometryProxy) -> some View {
+        ZStack(alignment: .bottom) {
         VStack(spacing: 0) {
             settingsHeader(title: "K线设置") {
                 withAnimation { showSettings = false }
@@ -1156,11 +1116,13 @@ struct KlineDetailView: View {
                     stGroupedCard {
                         stSelectionRow(title: "行情周期",
                                        value: config.selectedPeriod.rawValue) {
+                            DebugLogger.shared.log("[settings] 点击「行情周期」行")
                             activeSettingsPicker = .period
                         }
                         stDivider()
                         stSelectionRow(title: "联动视图数量",
                                        value: linkedViewCount.label) {
+                            DebugLogger.shared.log("[settings] 点击「联动视图数量」行")
                             activeSettingsPicker = .viewCount
                         }
                     }
@@ -1170,6 +1132,7 @@ struct KlineDetailView: View {
                     stGroupedCard {
                         stSelectionRow(title: "K线类型",
                                        value: config.chartStyle.rawValue) {
+                            DebugLogger.shared.log("[settings] 点击「K线类型」行")
                             activeSettingsPicker = .chartStyle
                         }
                         stDivider()
@@ -1200,8 +1163,113 @@ struct KlineDetailView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppColors.pageBackground)
-        // ⚠️ 选择器不再挂在这里（overlay 内、且不在同一视图叠多个 presentation modifier）：
-        // 统一由 body 外层唯一一个 confirmationDialog 承载，见 body 的 settingsPickerDialog。
+
+        // 自绘底部选择器：遮罩 + 底部卡片（替代系统 confirmationDialog，见上方 body 注释）
+        if let picker = activeSettingsPicker {
+                // 遮罩：点击空白关闭
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.18)) { activeSettingsPicker = nil }
+                    }
+                    .transition(.opacity)
+                    .zIndex(1)
+                // 选择卡片
+                settingsPickerSheet(picker)
+                    .transition(.move(edge: .bottom))
+                    .zIndex(2)
+        }
+        }
+        .animation(.easeOut(duration: 0.2), value: activeSettingsPicker)
+    }
+
+    /// 自绘底部选择器卡片（替代系统 confirmationDialog）。
+    /// iPad/iPhone 表现一致，不依赖 popover 锚点计算，因此不会出现尺寸坍缩/偶发无响应。
+    @ViewBuilder
+    private func settingsPickerSheet(_ picker: SettingsPicker) -> some View {
+        VStack(spacing: 0) {
+            Text(picker.title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(AppColors.textTertiary)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    switch picker {
+                    case .period:
+                        ForEach(KlinePeriod.allCases) { period in
+                            settingsPickerRow(period.rawValue) {
+                                DebugLogger.shared.log("[picker] 行情周期选择: \(period.rawValue)")
+                                withAnimation { config.selectedPeriod = period }
+                            }
+                        }
+                    case .viewCount:
+                        ForEach(LinkedViewCount.allCases) { count in
+                            settingsPickerRow(count.label) {
+                                DebugLogger.shared.log("[picker] 联动视图数量选择: \(count.rawValue) → \(count.label)")
+                                let hint = (name: item.name, code: item.code, type: item.type)
+                                LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
+                            }
+                        }
+                        settingsPickerRow("重置当前标的联动视图配置", destructive: true) {
+                            DebugLogger.shared.log("[picker] 联动视图数量: 点击重置")
+                            let hint = (name: item.name, code: item.code, type: item.type)
+                            LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
+                        }
+                    case .chartStyle:
+                        ForEach(ChartStyle.allCases) { style in
+                            settingsPickerRow(style.rawValue) {
+                                DebugLogger.shared.log("[picker] K线类型选择: \(style.rawValue)")
+                                withAnimation { config.chartStyle = style }
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 360)
+
+            // 取消：最后一个选项行已自带分隔线，这里直接接按钮
+            Button {
+                DebugLogger.shared.log("[picker] 取消: \(picker.title)")
+                withAnimation(.easeOut(duration: 0.18)) { activeSettingsPicker = nil }
+            } label: {
+                Text("取消")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(AppColors.accent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .background(AppColors.pageBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 560)
+    }
+
+    /// 选择器中的一行：点选后执行动作并自动关闭选择器
+    @ViewBuilder
+    private func settingsPickerRow(_ title: String,
+                                   destructive: Bool = false,
+                                   action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            withAnimation(.easeOut(duration: 0.18)) { activeSettingsPicker = nil }
+        } label: {
+            Text(title)
+                .font(.system(size: 17, weight: destructive ? .semibold : .regular))
+                .foregroundColor(destructive ? .red : AppColors.textPrimary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        Divider().padding(.leading, 20)
     }
 
     // MARK: - 设置面板构建块（统一尺寸 / 内边距 / 圆角）
