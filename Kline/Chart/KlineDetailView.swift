@@ -1147,31 +1147,34 @@ struct KlineDetailView: View {
                         withAnimation { config.selectedPeriod = period }
                     }
                 }
-                Button("取消", role: .cancel) {}
+                Button("取消", role: .cancel) { DebugLogger.shared.log("[dialog] 行情周期: 取消") }
             }
             .confirmationDialog("选择联动视图数量", isPresented: $showViewCountPicker,
                                 titleVisibility: .visible) {
                 ForEach(LinkedViewCount.allCases) { count in
                     Button(count.label) {
+                        DebugLogger.shared.log("[dialog] 联动视图数量选择: \(count.rawValue) → \(count.label)")
                         let hint = (name: item.name, code: item.code, type: item.type)
                         LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
                     }
                 }
                 // 重置入口：放在菜单最底部红色区域
-                Button("重置当前标的联动视图配置（恢复默认2视图、清除分隔线调整）", role: .destructive) {
+                Button("重置当前标的联动视图配置", role: .destructive) {
+                    DebugLogger.shared.log("[dialog] 联动视图数量: 点击重置 destructive")
                     let hint = (name: item.name, code: item.code, type: item.type)
                     LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
                 }
-                Button("取消", role: .cancel) {}
+                Button("取消", role: .cancel) { DebugLogger.shared.log("[dialog] 联动视图数量: 取消") }
             }
             .confirmationDialog("选择 K 线类型", isPresented: $showChartStylePicker,
                                 titleVisibility: .visible) {
                 ForEach(ChartStyle.allCases) { style in
                     Button(style.rawValue) {
+                        DebugLogger.shared.log("[dialog] K线类型选择: \(style.rawValue)")
                         withAnimation { config.chartStyle = style }
                     }
                 }
-                Button("取消", role: .cancel) {}
+                Button("取消", role: .cancel) { DebugLogger.shared.log("[dialog] K线类型: 取消") }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
