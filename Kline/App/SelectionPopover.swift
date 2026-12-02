@@ -102,12 +102,12 @@ struct SelectionPopover<Item: Hashable & Identifiable>: View {
             }
             .frame(width: panelWidth)
             .background(AppColors.cardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(AppColors.separator, lineWidth: 0.5)
             )
-            .shadow(color: .black.opacity(0.28), radius: 16, y: 6)
+            .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
         }
         .transition(.opacity)
     }
@@ -151,6 +151,7 @@ struct SelectionPopover<Item: Hashable & Identifiable>: View {
             }
             .padding(.horizontal, hPadding)
             .frame(minHeight: subtitle == nil ? rowHeightNormal : rowHeightWithSubtitle)
+            .background(selection == item ? AppColors.selectedBackground : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
