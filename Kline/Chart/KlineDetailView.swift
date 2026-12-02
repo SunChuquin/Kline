@@ -1182,44 +1182,41 @@ struct KlineDetailView: View {
     @ViewBuilder
     private func settingsPickerSheet(_ picker: SettingsPicker) -> some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    switch picker {
-                    case .period:
-                        ForEach(KlinePeriod.allCases) { period in
-                            settingsPickerRow(period.rawValue,
-                                              isSelected: config.selectedPeriod == period) {
-                                DebugLogger.shared.log("[picker] 行情周期选择: \(period.rawValue)")
-                                withAnimation { config.selectedPeriod = period }
-                            }
+            VStack(spacing: 0) {
+                switch picker {
+                case .period:
+                    ForEach(KlinePeriod.allCases) { period in
+                        settingsPickerRow(period.rawValue,
+                                          isSelected: config.selectedPeriod == period) {
+                            DebugLogger.shared.log("[picker] 行情周期选择: \(period.rawValue)")
+                            withAnimation { config.selectedPeriod = period }
                         }
-                    case .viewCount:
-                        ForEach(LinkedViewCount.allCases) { count in
-                            settingsPickerRow(count.label,
-                                              isSelected: linkedViewCount == count) {
-                                DebugLogger.shared.log("[picker] 联动视图数量选择: \(count.rawValue) → \(count.label)")
-                                let hint = (name: item.name, code: item.code, type: item.type)
-                                LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
-                            }
-                        }
-                        settingsPickerRow("重置为默认配置",
-                                          isSelected: false, destructive: true) {
-                            DebugLogger.shared.log("[picker] 联动视图数量: 点击重置")
+                    }
+                case .viewCount:
+                    ForEach(LinkedViewCount.allCases) { count in
+                        settingsPickerRow(count.label,
+                                          isSelected: linkedViewCount == count) {
+                            DebugLogger.shared.log("[picker] 联动视图数量选择: \(count.rawValue) → \(count.label)")
                             let hint = (name: item.name, code: item.code, type: item.type)
-                            LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
+                            LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
                         }
-                    case .chartStyle:
-                        ForEach(ChartStyle.allCases) { style in
-                            settingsPickerRow(style.rawValue,
-                                              isSelected: config.chartStyle == style) {
-                                DebugLogger.shared.log("[picker] K线类型选择: \(style.rawValue)")
-                                withAnimation { config.chartStyle = style }
-                            }
+                    }
+                    settingsPickerRow("重置为默认配置",
+                                      isSelected: false, destructive: true) {
+                        DebugLogger.shared.log("[picker] 联动视图数量: 点击重置")
+                        let hint = (name: item.name, code: item.code, type: item.type)
+                        LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
+                    }
+                case .chartStyle:
+                    ForEach(ChartStyle.allCases) { style in
+                        settingsPickerRow(style.rawValue,
+                                          isSelected: config.chartStyle == style) {
+                            DebugLogger.shared.log("[picker] K线类型选择: \(style.rawValue)")
+                            withAnimation { config.chartStyle = style }
                         }
                     }
                 }
             }
-            .frame(maxHeight: 320)
 
             Button {
                 withAnimation(.easeOut(duration: 0.15)) { activeSettingsPicker = nil }
@@ -1233,7 +1230,8 @@ struct KlineDetailView: View {
             }
             .buttonStyle(.plain)
         }
-        .frame(width: 210)
+        // 宽度随内容自适应：horizontal fixedSize 取「最宽选项文本 + 行内边距」的自然宽度，不写死宽度
+        .fixedSize(horizontal: true, vertical: false)
         .background(AppColors.cardBackground)
         .cornerRadius(12)
         .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
