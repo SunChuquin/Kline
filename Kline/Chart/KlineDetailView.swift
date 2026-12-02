@@ -205,6 +205,36 @@ struct KlineDetailView: View {
         case period, viewCount, chartStyle
         var id: Int { rawValue }
     }
+
+    /// 当前选中的设置分类（左侧导航）
+    @State private var selectedSettingsSection: SettingsSection = .general
+
+    /// 设置分类（左导航项，顺序即展示顺序）。
+    /// 目前现有配置只覆盖「通用」「显示」两类；其余分类待有对应配置项后再加，避免造假设置。
+    private enum SettingsSection: String, CaseIterable, Identifiable, Equatable {
+        case general
+        case display
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .general: return "通用"
+            case .display: return "显示"
+            }
+        }
+        var subtitle: String {
+            switch self {
+            case .general: return "行情周期与联动视图数量"
+            case .display: return "K 线样式与图层显示"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .general: return "slider.horizontal.3"
+            case .display: return "eye"
+            }
+        }
+    }
     /// 从联动信息栏钻取到单图：nil=正常模式（单图 or 联动）；非 nil=正在显示某格子的钻取单图
     @State private var drillIn: (metaID: Int, period: KlinePeriod, name: String, code: String, type: String)? = nil
     /// 钻取前联动页面的用户状态快照：cursorLinkEnabled/edgeAdjust/pinEnabled，返回联动时恢复
@@ -1103,55 +1133,17 @@ struct KlineDetailView: View {
                     withAnimation { showSettings = false }
                 }
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        // 1. 通用分组：行情周期 + 联动视图数量
-                        stSectionTitle("通用")
-                        stGroupedCard {
-                            stSelectionRow(title: "行情周期",
-                                           value: config.selectedPeriod.rawValue) {
-                                DebugLogger.shared.log("[settings] 点击「行情周期」行")
-                                activeSettingsPicker = .period
-                            }
-                            stDivider()
-                            stSelectionRow(title: "联动视图数量",
-                                           value: linkedViewCount.label) {
-                                DebugLogger.shared.log("[settings] 点击「联动视图数量」行")
-                                activeSettingsPicker = .viewCount
-                            }
-                        }
-
-                        // 2. 显示分组：K线类型 + 图层显示开关
-                        stSectionTitle("显示")
-                        stGroupedCard {
-                            stSelectionRow(title: "K线类型",
-                                           value: config.chartStyle.rawValue) {
-                                DebugLogger.shared.log("[settings] 点击「K线类型」行")
-                                activeSettingsPicker = .chartStyle
-                            }
-                            stDivider()
-                            stToggleRow(title: "跳空缺口",
-                                        subtitle: "在 K 线之间标出跳空缺口区域",
-                                        isOn: $config.displaySettings.showGap)
-                            stDivider()
-                            stToggleRow(title: "缺口回补后消失",
-                                        subtitle: "开启时缺口被回补后整体隐藏；关闭时仅截止，保留形成区",
-                                        isOn: $config.displaySettings.gapDisappearAfterFill)
-                            stDivider()
-                            stToggleRow(title: "最新价线",
-                                        subtitle: "在最新收盘价位置绘制水平虚线",
-                                        isOn: $config.displaySettings.showLatestPriceLine)
-                            stDivider()
-                            stToggleRow(title: "指标不挤压K线",
-                                        subtitle: "主图价格范围仅按 K 线计算；关闭后指标线会撑大范围",
-                                        isOn: $config.displaySettings.indicatorNotSqueezeKline)
-                            stDivider()
-                            stToggleRow(title: "裸 K",
-                                        subtitle: "开启后只显示 K 线、隐藏全部主图指标",
-                                        isOn: $config.showBareK)
-                        }
-
-                        Color.clear.frame(height: 24)
+                if CompactWidth.isCompact(geometry.size.width) {
+                    // 窄屏：顶部横向分类条，内容占满，避免左右分栏挤压
+                    compactSectionBar
+                    settingsSectionContent
+                } else {
+                    HStack(spacing: 0) {
+                        settingsSidebar(width: settingsSidebarWidth(for: geometry.size.width))
+                        Rectangle()
+                            .fill(AppColors.separator)
+                            .frame(width: 0.5)
+                        settingsSectionContent
                     }
                 }
             }
@@ -1166,6 +1158,163 @@ struct KlineDetailView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: activeSettingsPicker)
+        .animation(.easeOut(duration: 0.15), value: selectedSettingsSection)
+    }
+
+    // MARK: - 左右分栏：左侧分类导航
+
+    /// 侧栏宽度：宽屏 280、平板按比例收缩，最小 200
+    private func settingsSidebarWidth(for totalWidth: CGFloat) -> CGFloat {
+        min(280, max(200, totalWidth * 0.24))
+    }
+
+    private func settingsSidebar(width: CGFloat) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 4) {
+                ForEach(SettingsSection.allCases) { section in
+                    settingsSidebarItem(section)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+        }
+        .frame(width: width)
+        .background(AppColors.sidebarBackground)
+    }
+
+    /// 单个分类项：线性图标 + 名称；选中项蓝色文字/图标 + 深蓝灰圆角底
+    private func settingsSidebarItem(_ section: SettingsSection) -> some View {
+        let selected = selectedSettingsSection == section
+        return Button {
+            withAnimation(.easeOut(duration: 0.15)) { selectedSettingsSection = section }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: section.icon)
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 22)
+                Text(section.title)
+                    .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(selected ? AppColors.accent : AppColors.textPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 56)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selected ? AppColors.selectedBackground : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 窄屏：顶部横向分类条（替代左侧栏，功能不丢）
+    private var compactSectionBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(SettingsSection.allCases) { section in
+                    let selected = selectedSettingsSection == section
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { selectedSettingsSection = section }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: section.icon)
+                                .font(.system(size: 14, weight: .medium))
+                            Text(section.title)
+                                .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                        }
+                        .foregroundColor(selected ? AppColors.accent : AppColors.textPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 38)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(selected ? AppColors.selectedBackground : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(AppColors.sidebarBackground)
+    }
+
+    // MARK: - 左右分栏：右侧内容区
+
+    private var settingsSectionContent: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 16) {
+                // 分类标题 + 说明
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(selectedSettingsSection.title)
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(AppColors.textPrimary)
+                    Text(selectedSettingsSection.subtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(AppColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                settingsSectionGroups
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppColors.pageBackground)
+    }
+
+    /// 当前分类下的设置卡片（沿用现有配置项与绑定，仅按分类归组）
+    @ViewBuilder
+    private var settingsSectionGroups: some View {
+        switch selectedSettingsSection {
+        case .general:
+            stGroupedCard {
+                stSelectionRow(title: "行情周期",
+                               value: config.selectedPeriod.rawValue) {
+                    DebugLogger.shared.log("[settings] 点击「行情周期」行")
+                    activeSettingsPicker = .period
+                }
+                stDivider()
+                stSelectionRow(title: "联动视图数量",
+                               value: linkedViewCount.label) {
+                    DebugLogger.shared.log("[settings] 点击「联动视图数量」行")
+                    activeSettingsPicker = .viewCount
+                }
+            }
+        case .display:
+            stGroupedCard {
+                stSelectionRow(title: "K线类型",
+                               value: config.chartStyle.rawValue) {
+                    DebugLogger.shared.log("[settings] 点击「K线类型」行")
+                    activeSettingsPicker = .chartStyle
+                }
+                stDivider()
+                stToggleRow(title: "跳空缺口",
+                            subtitle: "在 K 线之间标出跳空缺口区域",
+                            isOn: $config.displaySettings.showGap)
+                stDivider()
+                stToggleRow(title: "缺口回补后消失",
+                            subtitle: "开启时缺口被回补后整体隐藏；关闭时仅截止，保留形成区",
+                            isOn: $config.displaySettings.gapDisappearAfterFill)
+                stDivider()
+                stToggleRow(title: "最新价线",
+                            subtitle: "在最新收盘价位置绘制水平虚线",
+                            isOn: $config.displaySettings.showLatestPriceLine)
+                stDivider()
+                stToggleRow(title: "指标不挤压K线",
+                            subtitle: "主图价格范围仅按 K 线计算；关闭后指标线会撑大范围",
+                            isOn: $config.displaySettings.indicatorNotSqueezeKline)
+                stDivider()
+                stToggleRow(title: "裸 K",
+                            subtitle: "开启后只显示 K 线、隐藏全部主图指标",
+                            isOn: $config.showBareK)
+            }
+        }
     }
 
     /// 按当前选择器种类构建统一的 SelectionPopover（K 线设置三处共用）
@@ -1247,25 +1396,13 @@ struct KlineDetailView: View {
         }
     }
 
-    /// 分组标题：14 Medium / 次要文字 / 左对齐；与卡片间距 10，与上一组间距 28
-    private func stSectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 14, weight: .medium))
-            .foregroundColor(AppColors.textSecondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 22)
-            .padding(.top, 28)
-            .padding(.bottom, 10)
-    }
-
-    /// 分组卡片：深灰蓝底 + 圆角 12、无阴影；页面左右边距 22
+    /// 分组卡片：深灰蓝底 + 圆角 12、无阴影；左右边距由内容区统一控制（此处不再叠加）
     private func stGroupedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             content()
         }
         .background(AppColors.cardBackground)
         .cornerRadius(12)
-        .padding(.horizontal, 22)
     }
 
     /// 卡片内分隔线：统一使用语义分割色，左侧缩进 20 与行内容对齐
