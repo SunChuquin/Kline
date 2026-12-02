@@ -200,17 +200,10 @@ struct KlineDetailView: View {
     /// 这也是项目既有规范（见 SimCondListView 注释「同一视图不叠多个 presentation modifier」）。
     @State private var activeSettingsPicker: SettingsPicker?
 
-    /// 设置面板的三个选择器种类（单值驱动唯一确认框）
+    /// 设置面板的三个选择器种类（单值驱动唯一浮层）
     private enum SettingsPicker: Int, Identifiable, Equatable {
         case period, viewCount, chartStyle
         var id: Int { rawValue }
-        var title: String {
-            switch self {
-            case .period:     return "选择行情周期"
-            case .viewCount:  return "选择联动视图数量"
-            case .chartStyle: return "选择 K 线类型"
-            }
-        }
     }
     /// 从联动信息栏钻取到单图：nil=正常模式（单图 or 联动）；非 nil=正在显示某格子的钻取单图
     @State private var drillIn: (metaID: Int, period: KlinePeriod, name: String, code: String, type: String)? = nil
@@ -1103,7 +1096,7 @@ struct KlineDetailView: View {
     /// 设置面板：**全屏**展示
     /// 布局：iOS 设置 App 风格 —— section 标题 + 浅灰圆角分组卡片；所有下拉统一改为整行可点 → confirmationDialog 底部弹出
     private func settingsOverlay(geometry: GeometryProxy) -> some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
         VStack(spacing: 0) {
             settingsHeader(title: "K线设置") {
                 withAnimation { showSettings = false }
@@ -1164,63 +1157,61 @@ struct KlineDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppColors.pageBackground)
 
-        // 自绘底部选择器：遮罩 + 底部卡片（替代系统 confirmationDialog，见上方 body 注释）
+        // 选择器浮层：样式/尺寸/位置对齐个人中心「布局方案」的 LayoutOptionsPanel
+        // （容器层居中、固定宽 210、遮罩 0.25、选中 checkmark、底部「完成」）
         if let picker = activeSettingsPicker {
-                // 遮罩：点击空白关闭
-                Color.black.opacity(0.35)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.easeOut(duration: 0.18)) { activeSettingsPicker = nil }
-                    }
-                    .transition(.opacity)
-                    .zIndex(1)
-                // 选择卡片
-                settingsPickerSheet(picker)
-                    .transition(.move(edge: .bottom))
-                    .zIndex(2)
+            Color.black.opacity(0.25)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.15)) { activeSettingsPicker = nil }
+                }
+                .transition(.opacity)
+                .zIndex(1)
+            settingsPickerSheet(picker)
+                .transition(.opacity)
+                .zIndex(2)
         }
         }
-        .animation(.easeOut(duration: 0.2), value: activeSettingsPicker)
+        .animation(.easeOut(duration: 0.15), value: activeSettingsPicker)
     }
 
-    /// 自绘底部选择器卡片（替代系统 confirmationDialog）。
-    /// iPad/iPhone 表现一致，不依赖 popover 锚点计算，因此不会出现尺寸坍缩/偶发无响应。
+    /// 选择器浮层：样式 / 尺寸 / 出现位置对齐个人中心「布局方案」的 LayoutOptionsPanel。
+    /// 容器层居中、固定宽 210、cardBackground 底 + 圆角 12 + 阴影；
+    /// 单选**立即生效不关闭**，点「完成」或遮罩关闭（与参考面板一致）。
+    /// 自绘而非系统 confirmationDialog：iPad(iOS18) 上后者为 anchored popover，锚点在本页层级不稳定。
     @ViewBuilder
     private func settingsPickerSheet(_ picker: SettingsPicker) -> some View {
         VStack(spacing: 0) {
-            Text(picker.title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(AppColors.textTertiary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 16)
-                .padding(.bottom, 8)
-
             ScrollView {
                 VStack(spacing: 0) {
                     switch picker {
                     case .period:
                         ForEach(KlinePeriod.allCases) { period in
-                            settingsPickerRow(period.rawValue) {
+                            settingsPickerRow(period.rawValue,
+                                              isSelected: config.selectedPeriod == period) {
                                 DebugLogger.shared.log("[picker] 行情周期选择: \(period.rawValue)")
                                 withAnimation { config.selectedPeriod = period }
                             }
                         }
                     case .viewCount:
                         ForEach(LinkedViewCount.allCases) { count in
-                            settingsPickerRow(count.label) {
+                            settingsPickerRow(count.label,
+                                              isSelected: linkedViewCount == count) {
                                 DebugLogger.shared.log("[picker] 联动视图数量选择: \(count.rawValue) → \(count.label)")
                                 let hint = (name: item.name, code: item.code, type: item.type)
                                 LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
                             }
                         }
-                        settingsPickerRow("重置当前标的联动视图配置", destructive: true) {
+                        settingsPickerRow("重置为默认配置",
+                                          isSelected: false, destructive: true) {
                             DebugLogger.shared.log("[picker] 联动视图数量: 点击重置")
                             let hint = (name: item.name, code: item.code, type: item.type)
                             LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
                         }
                     case .chartStyle:
                         ForEach(ChartStyle.allCases) { style in
-                            settingsPickerRow(style.rawValue) {
+                            settingsPickerRow(style.rawValue,
+                                              isSelected: config.chartStyle == style) {
                                 DebugLogger.shared.log("[picker] K线类型选择: \(style.rawValue)")
                                 withAnimation { config.chartStyle = style }
                             }
@@ -1228,48 +1219,51 @@ struct KlineDetailView: View {
                     }
                 }
             }
-            .frame(maxHeight: 360)
+            .frame(maxHeight: 320)
 
-            // 取消：最后一个选项行已自带分隔线，这里直接接按钮
             Button {
-                DebugLogger.shared.log("[picker] 取消: \(picker.title)")
-                withAnimation(.easeOut(duration: 0.18)) { activeSettingsPicker = nil }
+                withAnimation(.easeOut(duration: 0.15)) { activeSettingsPicker = nil }
             } label: {
-                Text("取消")
-                    .font(.system(size: 17, weight: .semibold))
+                Text("完成")
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(AppColors.accent)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 52)
+                    .padding(.vertical, 11)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .background(AppColors.pageBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .frame(maxWidth: 560)
+        .frame(width: 210)
+        .background(AppColors.cardBackground)
+        .cornerRadius(12)
+        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
     }
 
-    /// 选择器中的一行：点选后执行动作并自动关闭选择器
+    /// 选择器中的一行：右侧选中显示 checkmark（行样式对齐 LayoutOptionsPanel）
     @ViewBuilder
     private func settingsPickerRow(_ title: String,
+                                   isSelected: Bool,
                                    destructive: Bool = false,
                                    action: @escaping () -> Void) -> some View {
         Button {
             action()
-            withAnimation(.easeOut(duration: 0.18)) { activeSettingsPicker = nil }
         } label: {
-            Text(title)
-                .font(.system(size: 17, weight: destructive ? .semibold : .regular))
-                .foregroundColor(destructive ? .red : AppColors.textPrimary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .contentShape(Rectangle())
+            HStack {
+                Text(title)
+                    .foregroundColor(destructive ? .red : AppColors.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .foregroundColor(AppColors.accent)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        Divider().padding(.leading, 20)
+        Divider()
     }
 
     // MARK: - 设置面板构建块（统一尺寸 / 内边距 / 圆角）
