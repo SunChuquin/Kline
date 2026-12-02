@@ -1158,13 +1158,11 @@ struct KlineDetailView: View {
                     }
                 }
                 // 重置入口：放在菜单最底部红色区域
-                Button("重置当前标的联动视图配置", role: .destructive) {
+                Button("重置当前标的联动视图配置（恢复默认2视图、清除分隔线调整）", role: .destructive) {
                     let hint = (name: item.name, code: item.code, type: item.type)
                     LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
                 }
                 Button("取消", role: .cancel) {}
-            } message: {
-                Text("重置将恢复默认 2 视图（左日线、右周线），并清除所有分隔线宽度调整。")
             }
             .confirmationDialog("选择 K 线类型", isPresented: $showChartStylePicker,
                                 titleVisibility: .visible) {
