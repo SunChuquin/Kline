@@ -6,8 +6,10 @@
 //
 
 import Foundation
+import OSLog
 
 /// 轻量调试日志器：把关键运行状态写入日志文件，供外部工具读取后做文本分析。
+/// 同时也 os_log 输出，Xcode Console / Console.app 能直接看到。
 /// Release 构建同样写入，方便装到真机后离线读取；写入开销极小。
 ///
 /// 日志落点（2026-09-07 起统一写沙盒）：TrollStore 版（AppDataContainers 修复后）
@@ -50,7 +52,12 @@ nonisolated final class DebugLogger: @unchecked Sendable {
             }
             trimIfNeeded()
         }
+        // 同时 os_log 输出（Xcode Console / Console.app 可见，不受 devicectl 限制）
+        Self.oslogger.debug("\(message, privacy: .public)")
     }
+
+    /// os_log Logger：Xcode Console / Console.app 可见，过滤 subsystem="com.sunck.Kline"
+    private static let oslogger = Logger(subsystem: "com.sunck.Kline", category: "DebugLogger")
 
     /// 清空日志文件（只保留本次会话）
     func clear() {
