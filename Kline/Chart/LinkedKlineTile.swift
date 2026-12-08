@@ -39,6 +39,10 @@ struct LinkedKlineTile: View {
     var trainingSignalMarks: [Int: TrainSignalMark] = [:]
     /// 训练起始日（YYYYMMDD；nil = 非训练态）：透传给内部 K 线图，在本格画出训练区间左端竖轴
     var trainingStartDate: Int? = nil
+    /// 多周期联动范围框模式总开关：透传给内部 K 线图
+    var rangeLinkEnabled: Bool = false
+    /// 是否最右侧视图（初始范围基准视图）：只有它负责发布初始范围
+    var isRangeBaseTile: Bool = false
 
     @Binding var showCustomEditor: Bool
     @Binding var showSystemEditor: Bool
@@ -385,7 +389,10 @@ struct LinkedKlineTile: View {
                            if panned { linkedStore.markInfoRowPanned(owner: ownerMetaID, index: view.index) }
                        },
                        // 主格 = 第一格（index 0）：只有它消费悬浮按钮转圈发出的光标命令，其余格零响应
-                       isMainTile: view.index == 0)
+                       isMainTile: view.index == 0,
+                       // 多周期联动范围框：模式开关 + 是否最右侧基准视图
+                       rangeLinkEnabled: rangeLinkEnabled,
+                       isRangeBaseTile: isRangeBaseTile)
             .overlay {
                 // 副图二 🔍 覆盖式搜索栏：顶部锚定，正好落在本视图主图指标数值栏
                 // （KlineChartView 第一行 mainLegendRow）；overlay 默认居中会落在副图一指标栏区域

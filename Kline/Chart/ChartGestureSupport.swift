@@ -16,6 +16,11 @@ enum DragMode {
     case none, pan, zoom
 }
 
+/// 多周期联动范围框：当前拖动的是左边界还是右边界
+enum RangeDragEdge {
+    case left, right
+}
+
 /// 拖动手势过程变量容器：改用 class 引用存储，避免手势 onChanged 频繁写入 @State 触发整页重绘导致缓慢拖动卡顿
 final class DragState {
     var lastTouchX: CGFloat = 0
@@ -29,6 +34,12 @@ final class DragState {
     var twoFingerActive = false
     /// 联动非来源小周期（范围框）视图中：正在拖动纯本地「第二个十字光标」
     var secondCursorDragging = false
+    /// 多周期联动范围框：本次单指手势是否已判定过「起点是否命中范围框竖轴」
+    var rangeDragDecided = false
+    /// 多周期联动范围框：命中的边界；nil = 本次手势不是范围框编辑
+    var rangeDragEdge: RangeDragEdge? = nil
+    /// 多周期联动范围框：命中后是否已超过最小位移（避免轻点竖轴误改范围）
+    var rangeDragActive = false
     /// 惯性判定不做速度采样，只看「抬手前手指有没有停住」：
     /// 最后一次平移 onChanged 的时间戳；0 = 本次手势尚未发生平移
     var lastPanMoveTime: CFTimeInterval = 0

@@ -166,6 +166,10 @@ struct KlineChartView: View {
     /// 是否为主格（单图 / 联动多图的第一格）：只有主格消费悬浮按钮（新按钮）转圈发出的光标命令，
     /// 其余格完全不响应。默认 false，避免影响既有调用点。
     var isMainTile: Bool = false
+    /// 多周期联动范围框模式：本视图是否显示共享范围框（拖动编辑在 ChartGestureHandlers 中）
+    let rangeLinkEnabled: Bool
+    /// 是否最右侧视图：负责在模式开启且选区为空时发布初始范围（当前屏幕最右三根）
+    let isRangeBaseTile: Bool
 
     // 交互状态
     @State var selectedIndex: Int? = nil
@@ -295,7 +299,9 @@ struct KlineChartView: View {
          initialVisibleCount: CGFloat? = nil,
          onVisibleCountChange: (@MainActor (CGFloat) -> Void)? = nil,
          onInfoRowPanned: ((Bool) -> Void)? = nil,
-         isMainTile: Bool = false) {
+         isMainTile: Bool = false,
+         rangeLinkEnabled: Bool = false,
+         isRangeBaseTile: Bool = false) {
         self.series = series
         self.metaId = metaId
         self.period = period
@@ -329,6 +335,8 @@ struct KlineChartView: View {
         self.onVisibleCountChange = onVisibleCountChange
         self.onInfoRowPanned = onInfoRowPanned
         self.isMainTile = isMainTile
+        self.rangeLinkEnabled = rangeLinkEnabled
+        self.isRangeBaseTile = isRangeBaseTile
         self._chartStyle = chartStyle
         self._displaySettings = displaySettings
         self._showCustomEditor = showCustomEditor
@@ -696,10 +704,10 @@ struct KlineChartView: View {
                 // 截走触摸导致点在范围框区域内无法触发放置/取消第二光标。
                 // 所有触摸统一由下层 chartDragGesture 处理。
                 ZStack(alignment: .topLeading) {
-                    // 更大周期源的联动范围：两根无标签竖轴框出来源周期K线覆盖的范围（此时 renderCursorIndex 为 nil，不画十字光标）。
-                    // 纵向按图表面板分段（参考十字光标竖线）：跳过主图/各副图之间的指标栏，且在时间轴顶端截停，
-                    // 不贯穿三个副图指标栏、底部时间轴与行情数据栏
-                    if let rg = linkRangeIndices {
+                    // 范围框：光标联动模式用旧的双竖轴（来源大周期→本视图小周期）；
+                    // 多周期联动范围框模式用共享选区按日期映射出的可编辑范围框。
+                    // 两模式互斥：cursorLinkEnabled 与 rangeLinkEnabled 不会同时为真。
+                    if let rg = activeRangeIndices {
                         LinkRangeAxisOverlay(startIndex: startIndex, endIndex: endIndex,
                                              left: rg.left, right: rg.right, candleSpacing: candleSpacing,
                                              panOffset: panOffset,
@@ -864,6 +872,23 @@ struct KlineChartView: View {
             // 见 kickPrefetchAfterWarmup()（保证「先预热 → 再全量」的顺序与每格只跑一次）。
             if metaId != nil { startPrefetch() }
             notifyHasCursor()
+            // 多周期联动范围框：模式已开启且本格是最右侧基准视图时补发初始范围
+            // （模式开启瞬间由 onChange 触发；本处覆盖「tile 数据晚到、KlineChartView 后创建」的时序）
+            publishInitialLinkedRangeIfNeeded()
+        }
+        .onChange(of: rangeLinkEnabled) { on in
+            if on {
+                publishInitialLinkedRangeIfNeeded()
+            } else {
+                // 模式关闭：清掉可能残留的拖拽 latch（共享选区由外层清）
+                drag.rangeDragDecided = false
+                drag.rangeDragEdge = nil
+                drag.rangeDragActive = false
+            }
+        }
+        .onChange(of: isRangeBaseTile) { _ in
+            // 视图数量变化导致「谁是最右格」改变时，由新的最右格补发初始范围（仅选区为空时生效）
+            publishInitialLinkedRangeIfNeeded()
         }
         .onChange(of: visibleCount) { newValue in
             // 联动持久化缩放级别：把每次可见K线数变化上抛给外层（LinkedKlineTile 负责落盘）

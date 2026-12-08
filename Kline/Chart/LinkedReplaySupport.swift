@@ -599,6 +599,68 @@ extension KlineChartView {
         return (left, right)
     }
 
+    // MARK: - 多周期联动范围框（共享逻辑日期 → 本视图下标）
+
+    /// 当前生效的范围框下标：
+    /// - `rangeLinkEnabled`：共享选区按日期在**本视图自己的周期**上重新映射（可编辑）；
+    /// - 否则：旧的光标联动双竖轴范围（仅来源为更大周期时在更小周期视图生效）。
+    var activeRangeIndices: (left: Int, right: Int)? {
+        rangeLinkEnabled ? editableRangeIndices : linkRangeIndices
+    }
+
+    /// 共享逻辑范围 → 本视图要框的左右 K 线下标。按日期映射，绝不按 K 线数量/索引换算。
+    /// 数据边界按计划 D2 夹取：末端超出本视图数据时夹到最后一根，避免小周期视图整框消失。
+    var editableRangeIndices: (left: Int, right: Int)? {
+        guard rangeLinkEnabled, let sel = linkSync.rangeSelection,
+              !sortedData.isEmpty else { return nil }
+        guard let right = lastBarIndex(atOrBefore: sel.endDate),
+              let left = rangeLeftIndex(for: sel.startDate),
+              right >= left else { return nil }
+        return (left, right)
+    }
+
+    /// 左端：优先取「周期区间覆盖 startDate」的那根（周线含周三、月线含月中任意日）；
+    /// 否则取其后第一根；startDate 早于本视图首根 → 夹到首根；晚于末根周期 → nil。
+    private func rangeLeftIndex(for date: Int) -> Int? {
+        guard !sortedData.isEmpty else { return nil }
+        if date < sortedData[0].date { return 0 }
+        guard let ub = lastBarIndex(atOrBefore: date) else { return nil }
+        let (_, end) = KlinePeriod.periodDateRange(period, date: sortedData[ub].date)
+        if end >= date { return ub }
+        return lowerBound(date)
+    }
+
+    /// 最后一个 date ≤ target 的下标；target 早于首根返回 nil。
+    private func lastBarIndex(atOrBefore target: Int) -> Int? {
+        guard !sortedData.isEmpty, target >= sortedData[0].date else { return nil }
+        var lo = 0
+        var hi = sortedData.count - 1
+        var ans = 0
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if sortedData[mid].date <= target {
+                ans = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return ans
+    }
+
+    /// 模式开启且共享选区为空时，由最右侧视图用「当前屏幕最右三根 K 线」发布初始范围。
+    /// 只有 isRangeBaseTile 生效；其余视图即使先出现也不会抢发。
+    func publishInitialLinkedRangeIfNeeded() {
+        guard rangeLinkEnabled, isRangeBaseTile,
+              linkSync.rangeSelection == nil,
+              !sortedData.isEmpty else { return }
+        let right = min(endIndex, sortedData.count - 1)
+        let left = max(0, right - 2)
+        let start = KlinePeriod.periodDateRange(period, date: sortedData[left].date).0
+        let end = KlinePeriod.periodDateRange(period, date: sortedData[right].date).1
+        linkSync.rangeSelection = LinkedRangeSelection(startDate: start, endDate: end)
+    }
+
     /// 联动会话进行中（已有来源光标）且本视图**不是来源视图**：本视图的点击/拖动不得接管来源。
     /// 注意必须用 linkSync.sourceID 判定来源身份，而非"谁的 selectedIndex 非空"——
     /// 被联动视图不写 selectedIndex，且来源切换/取消后来源身份只由共享对象唯一维护。

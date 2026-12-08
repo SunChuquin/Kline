@@ -112,11 +112,21 @@ final class DetailRouter: ObservableObject {
     }
 }
 
+/// 多周期联动范围框的共享逻辑时间范围（起止日期，YYYYMMDD，含首尾）。
+/// 所有视图共用同一份；主图视口与单视图十字光标不经过它。
+struct LinkedRangeSelection: Equatable {
+    var startDate: Int
+    var endDate: Int
+}
+
 /// 多视图联动同步对象：联动多图中的 2~4 个 K 线图通过它按日期（YYYYMMDD 整数）同步十字光标。
 /// 所有视图共用同一个实例（KlineDetailView.linkSync → LinkedKlineTile.sharedLinkSync）。
 final class DualLinkSync: ObservableObject {
     /// 当前联动光标所指K线的日期（nil = 无活动联动光标）：来源视图 publish、其余视图 onChange 接收
     @Published var cursorDate: Int? = nil
+    /// 多周期联动范围框：所有视图共享同一段逻辑时间范围；nil = 未开启/未初始化。
+    /// 只有范围框的左右边界由它驱动，主图视口与单视图光标不经过这里。
+    @Published var rangeSelection: LinkedRangeSelection? = nil
     /// 【遗留字段】早期「左日线 / 右周线」双视图不对称联动时，标记 cursorDate 是否由右侧用户操作
     /// 产生、左视图据此决定是否居中。当前对称联动下所有视图一律居中，该字段已无读写方，仅保留定义。
     var lastCursorFromRightUser = false
@@ -194,6 +204,9 @@ struct KlineDetailView: View {
     /// 联动模式下的「光标联动开关」：关闭(灰)→ 各视图光标独立；开启(蓝)→ 任一视图的光标
     /// 按日期同步到所有视图；切换时自动清除屏幕上所有十字光标。
     @State private var cursorLinkEnabled = false
+    /// 「多周期联动范围框」模式开关：开启后所有视图显示可编辑的共享范围框；
+    /// 与 cursorLinkEnabled 互斥（两种模式不能同时开启）。
+    @State private var rangeLinkEnabled = false
     /// 广播清所有视图的十字光标：token 变化时每个 KlineChartView 在 onChange 内清空自身光标
     @State private var cursorClearToken = UUID()
     /// 「边」边线调节模式：开启后才显示可拖动的 DualSplitDivider 分界线，且禁止十字光标
@@ -242,8 +255,9 @@ struct KlineDetailView: View {
     }
     /// 从联动信息栏钻取到单图：nil=正常模式（单图 or 联动）；非 nil=正在显示某格子的钻取单图
     @State private var drillIn: (metaID: Int, period: KlinePeriod, name: String, code: String, type: String)? = nil
-    /// 钻取前联动页面的用户状态快照：cursorLinkEnabled/edgeAdjust/pinEnabled，返回联动时恢复
-    @State private var drillInSnapshot: (cursorLinkEnabled: Bool, edgeAdjust: Bool, pinEnabled: Bool)? = nil
+    /// 钻取前联动页面的用户状态快照：cursorLinkEnabled/edgeAdjust/pinEnabled/rangeLinkEnabled/选区，返回联动时恢复
+    @State private var drillInSnapshot: (cursorLinkEnabled: Bool, edgeAdjust: Bool, pinEnabled: Bool,
+                                         rangeLinkEnabled: Bool, rangeSelection: LinkedRangeSelection?)? = nil
     /// 钻取模式下的 chartSeries（因为钻取 metaID/周期 可能与主 item 不一致，单独加载）
     @State private var drillInSeries: ChartSeries? = nil
     /// 钻取加载中：进入时显示 loading 态，避免空白
@@ -573,6 +587,35 @@ struct KlineDetailView: View {
         .frame(width: totalWidth, height: height)
     }
 
+    /// 光标联动按钮颜色：光标联动开启=强调色；范围框模式开启（互斥禁用）=压暗；
+    /// 其余情况（未联动 / 单图入口）=三级文字色。
+    private func linkButtonColor(effectiveDual: Bool) -> Color {
+        guard effectiveDual else { return AppColors.textTertiary }
+        if rangeLinkEnabled { return AppColors.textTertiary.opacity(0.35) }
+        return cursorLinkEnabled ? AppColors.accent : AppColors.textTertiary
+    }
+
+    /// 「多周期联动范围框」模式开关：
+    /// 开启：清所有十字光标与光标联动残留，清空共享选区，由最右侧视图重新发布初始范围；
+    /// 关闭：清空选区与残余光标，恢复光标联动按钮可用（不自动开启光标联动）。
+    private func toggleRangeLinkMode() {
+        guard !cursorLinkEnabled else { return }
+        if rangeLinkEnabled {
+            rangeLinkEnabled = false
+            linkSync.rangeSelection = nil
+            cursorClearToken = UUID()
+        } else {
+            // 「边」会通过 suppressCrosshair 禁用单视图十字光标，与本模式冲突 → 先关掉
+            edgeAdjust = false
+            cursorClearToken = UUID()
+            linkSync.cursorDate = nil
+            linkSync.sourceRange = nil
+            linkSync.sourceID = nil
+            linkSync.rangeSelection = nil   // 由最右侧 tile 在 onChange/onAppear 重新发布
+            rangeLinkEnabled = true
+        }
+    }
+
     /// 顶部第一行：工具栏（返回 + 功能按钮）
     /// 联动时整体 + 内部所有按钮高度压缩到 22pt（与信息栏一致），单视图保持原 34pt 尺寸
     /// - Parameter compactWidth: 页面可用宽 < 600（手机竖屏）。训练态此时徽标**独立成行**
@@ -601,11 +644,15 @@ struct KlineDetailView: View {
                     drillInSeries = nil
                     drillInLoading = false
                     cursorClearToken = UUID()
-                    // 恢复快照：用户之前在联动页面打开的 cursorLinkEnabled / edgeAdjust / pinEnabled
+                    // 恢复快照：用户之前在联动页面打开的 cursorLinkEnabled / edgeAdjust / pinEnabled / 范围框模式
                     if let snap = drillInSnapshot {
                         cursorLinkEnabled = snap.cursorLinkEnabled
                         edgeAdjust = snap.edgeAdjust
                         pinEnabled = snap.pinEnabled
+                        // 先写选区再写开关：开关 on 时 base tile 的 onChange 会检查选区是否为空，
+                        // 选区已恢复则不会被误判为「未初始化」而覆盖旧范围
+                        linkSync.rangeSelection = snap.rangeSelection
+                        rangeLinkEnabled = snap.rangeLinkEnabled
                     }
                     drillInSnapshot = nil
                 } else {
@@ -681,6 +728,9 @@ struct KlineDetailView: View {
                         linkSync.cursorDate = nil
                         linkSync.sourceRange = nil
                         linkSync.sourceID = nil
+                        // 与范围框模式互斥：两套可拖覆盖层不能同时存在（见计划 D5）
+                        rangeLinkEnabled = false
+                        linkSync.rangeSelection = nil
                     }
                 }) {
                     // trapezoid.and.line.vertical 没有激活态语义，用强调色区分
@@ -691,6 +741,20 @@ struct KlineDetailView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(edgeAdjust ? "关闭边线调节" : "开启边线调节")
+
+                // 「多周期联动范围框」模式按钮：与光标联动互斥；开启后高亮，再次点击关闭
+                Button(action: { toggleRangeLinkMode() }) {
+                    Image(systemName: "arrow.left.and.right.square")
+                        .font(.system(size: iconSize, weight: .bold))
+                        .foregroundColor(rangeLinkEnabled
+                                         ? AppColors.accent
+                                         : (cursorLinkEnabled ? AppColors.textTertiary.opacity(0.35) : AppColors.textTertiary))
+                        .frame(width: normW, height: btnH)
+                        .contentShape(Rectangle())
+                }
+                .disabled(cursorLinkEnabled)
+                .accessibilityLabel(rangeLinkEnabled ? "关闭多周期联动范围框" : "开启多周期联动范围框")
+                .accessibilityIdentifier("kline.rangeLinkButton")
             } else {
                 // 单图（含钻取）：始终显示📌按钮
                 Button(action: {
@@ -716,6 +780,8 @@ struct KlineDetailView: View {
             //     简单起见，钻取单图时此按钮点进入联动=直接退出钻取+进入联动，我们先保持与单图一致即可；
             //   联动 → 切换光标联动开关 cursorLinkEnabled；
             Button(action: {
+                // 与范围框模式互斥：范围框开启期间本按钮禁用（此处再兜底一次）
+                guard !rangeLinkEnabled else { return }
                 if !effectiveDual {
                     // 单图（含钻取） → 进入联动；若是钻取先清钻取状态+快照
                     if drillIn != nil {
@@ -726,6 +792,8 @@ struct KlineDetailView: View {
                     }
                     cursorLinkEnabled = false
                     pinEnabled = false
+                    rangeLinkEnabled = false
+                    linkSync.rangeSelection = nil
                     withAnimation { dualLink = true }
                 } else {
                     // 联动 → 切换光标联动开/关
@@ -739,10 +807,11 @@ struct KlineDetailView: View {
                 // personalhotspot 没有 .fill 变体：激活态由强调色区分
                 Image(systemName: "personalhotspot")
                     .font(.system(size: iconSize, weight: .bold))
-                    .foregroundColor(effectiveDual ? (cursorLinkEnabled ? AppColors.accent : AppColors.textTertiary) : AppColors.textTertiary)
+                    .foregroundColor(linkButtonColor(effectiveDual: effectiveDual))
                     .frame(width: normW, height: btnH)
                     .contentShape(Rectangle())
             }
+            .disabled(effectiveDual && rangeLinkEnabled)
             .accessibilityLabel(
                 !effectiveDual ? "进入联动模式"
                                : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）" : "开启光标联动（所有视图按日期同步）"))
@@ -1049,7 +1118,8 @@ struct KlineDetailView: View {
                     ForEach(Array(views.enumerated()), id: \.element.index) { i, v in
                         let left = CGFloat(bounds[i]) * totalWidth
                         let right = CGFloat(bounds[i + 1]) * totalWidth
-                        tile(v)
+                        // 最右侧视图 = 初始范围基准视图（用已取到的 views 判断，body 期不再读 store）
+                        tile(v, isRangeBaseTile: i == views.count - 1)
                             .frame(width: right - left, alignment: .leading)
                     }
                 }
@@ -1081,7 +1151,7 @@ struct KlineDetailView: View {
 
     /// 单个联动视图块
     @ViewBuilder
-    private func tile(_ v: LinkedViewConfig) -> some View {
+    private func tile(_ v: LinkedViewConfig, isRangeBaseTile: Bool) -> some View {
         LinkedKlineTile(view: v,
                         ownerMetaID: item.id,
                         linkAutoCenter: v.index == 0,
@@ -1098,6 +1168,9 @@ struct KlineDetailView: View {
                         trainingSignalMarks: trainingActive ? trainer.signalMarks : [:],
                         // 训练态：各格主图同样画出训练起始日竖轴（图表内部按本格周期聚合）
                         trainingStartDate: trainingActive ? trainer.startDate : nil,
+                        // 多周期联动范围框：所有 tile 共享开关；只有最右侧视图发布初始范围
+                        rangeLinkEnabled: rangeLinkEnabled,
+                        isRangeBaseTile: isRangeBaseTile,
                         showCustomEditor: $showCustomEditor,
                         showSystemEditor: $showSystemEditor,
                         editorOwnerIndex: $editorOwnerIndex,
@@ -1600,16 +1673,20 @@ struct KlineDetailView: View {
         //    先 snapshot 再清，保证 snapshot 记录的是进入前的真实联动状态
         drillInSnapshot = (cursorLinkEnabled: cursorLinkEnabled,
                            edgeAdjust: edgeAdjust,
-                           pinEnabled: pinEnabled)
+                           pinEnabled: pinEnabled,
+                           rangeLinkEnabled: rangeLinkEnabled,
+                           rangeSelection: linkSync.rangeSelection)
         drillIn = (metaID, period, name, code, type)
         drillInLoading = true
         drillInSeries = nil
-        // 2. 清联动残留状态（光标、边调、禁止的 pin）；dualLink 本身保留（用于返回联动时恢复）
+        // 2. 清联动残留状态（光标、边调、禁止的 pin、范围框）；dualLink 本身保留（用于返回联动时恢复）
         edgeAdjust = false
         pinEnabled = false
+        rangeLinkEnabled = false
         linkSync.cursorDate = nil
         linkSync.sourceRange = nil
         linkSync.sourceID = nil
+        linkSync.rangeSelection = nil
         cursorClearToken = UUID()
 
         guard databaseManager.isLoaded else { return }   // DB 就绪后 onChange 会重试
