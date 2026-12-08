@@ -1056,7 +1056,13 @@ struct KlineDetailView: View {
                                                  name: v.name,
                                                  code: v.displayCode,
                                                  type: v.type)
-                               })
+                               },
+                               onFitRange: rangeLinkEnabled ? {
+                                    // 只广播给匹配 index 的 tile；该 tile 自行调整视口，不触碰共享选区
+                                    NotificationCenter.default.post(name: .klineFitRange, object: nil,
+                                                                    userInfo: ["idx": v.index])
+                               } : nil,
+                               fitID: "linked.fitRangeButton.\(v.index)")
                     .frame(width: CGFloat(cellW), height: 22, alignment: .leading)
             }
         }
@@ -1781,6 +1787,10 @@ private struct LinkedInfoCell: View {
     var resetID: String = "linked.resetButton"
     /// 点击最右侧 chevron 按钮时触发；nil 时不显示钻取按钮
     var onDrillIn: (() -> Void)? = nil
+    /// 适配范围框（仅「多周期联动范围框模式」下由外层传入非 nil）；nil 时不显示该按钮
+    var onFitRange: (() -> Void)? = nil
+    /// 适配范围框按钮的 UI 测试定位标识（按视图索引区分）
+    var fitID: String = "linked.fitRangeButton"
 
     var body: some View {
         HStack(spacing: 4) {
@@ -1812,6 +1822,19 @@ private struct LinkedInfoCell: View {
                 .disabled(!isModified)
                 .accessibilityIdentifier(resetID)
                 // 默认（未修改）不高亮但保持可见的灰色禁用态，与副图一 arrow.right 按钮一致
+            }
+            if let onFitRange {
+                // 适配范围框：仅调整本视图视口，让共享选区对应的双竖线范围完整入屏
+                Button(action: onFitRange) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppColors.textTertiary.opacity(0.7))
+                        .frame(width: 22, height: 22, alignment: .center)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("适配范围框")
+                .accessibilityIdentifier(fitID)
             }
             if let onDrillIn {
                 Button(action: onDrillIn) {

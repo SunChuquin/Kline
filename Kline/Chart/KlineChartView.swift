@@ -890,6 +890,13 @@ struct KlineChartView: View {
             // 视图数量变化导致「谁是最右格」改变时，由新的最右格补发初始范围（仅选区为空时生效）
             publishInitialLinkedRangeIfNeeded()
         }
+        // 信息栏「适配范围框」按钮：按视图 index 广播，只有匹配的 tile 调整自己的视口
+        .onReceive(NotificationCenter.default.publisher(for: .klineFitRange)) { note in
+            guard rangeLinkEnabled,
+                  let idx = note.userInfo?["idx"] as? Int,
+                  idx == selfIndex else { return }
+            fitLinkedRangeToViewport()
+        }
         .onChange(of: visibleCount) { newValue in
             // 联动持久化缩放级别：把每次可见K线数变化上抛给外层（LinkedKlineTile 负责落盘）
             onVisibleCountChange?(newValue)
