@@ -206,7 +206,12 @@ extension KlineChartView {
                     drag.beginLogged = false
                     drag.twoFingerActive = false
                     linkUserDragging = false
+                    drag.needsRefreshAfterDrag = false
                     panOffset = 0
+                    // 与普通手势收尾同一口径：范围框拖动期间被 isDragging 推迟的后台指标提交，
+                    // 在这里一次性补提交/恢复预取；视口与数据都没变，命中缓存时开销极低
+                    refreshCurves()
+                    startPrefetch()
                     return
                 }
                 // 惯性判定：仅「主图区平移拖动」抬手时触发；四条件（停顿/距离/末段同向/末段未明显减速）见 releaseDirection。
@@ -421,6 +426,11 @@ extension KlineChartView {
         // 双指手势接管：复位单指光标拖动状态，避免粘滞导致联动被忽略
         linkUserDragging = false
         drag.cursorDragging = false
+        // 双指接管同时作废「范围框单指拖动」latch：单指手势被双指打断时 onEnded 未必会来，
+        // 残留的 rangeDragEdge 会让下一次单指触摸被误判为范围框拖动
+        drag.rangeDragDecided = false
+        drag.rangeDragEdge = nil
+        drag.rangeDragActive = false
         selectedIndex = nil; crosshairY = nil
         clearSecondCursor()
         zoomBase = visibleCount
