@@ -22,6 +22,10 @@ Kline（iOS）功能开发与修复标准打法：**小步分阶段，每阶段�
 - **Windows（公司，git提交当前项目所有改动 + GitHub Actions 构建 + TrollStore 部署到 iPad mini 4）**：
   `python c:/Users/sunck/home/projects/ios/TrollRestore/build_and_deploy.py "<提交描述>"`
   退出码 **0=部署成功 / 6=云端构建成功 / 7=云端构建中网络抖动（稍后重试）** 均可交付；其它退出码自行排查。
+  必须**前台阻塞执行**：Shell 的 `timeout` 设为最大值（600000ms）；若被平台移到后台，就等它的完成通知，
+  期间不做任何替代部署。**禁止绕开脚本的手动路径**（手动 `curl`/`gh` 下载 IPA、手动 usbmux 端口转发、
+  手动 `/upload`+`/install-local`）——脚本会在构建成功后自动拉起 `deploy_gui.py` 部署助手完成下载、
+  USB 上传与 TrollStore 安装。脚本非预期退出码先按提示修环境再重跑同一命令，不要改用手动部署。
 
 不确定平台时先执行 `uname -s`（Darwin = macOS）。
 
