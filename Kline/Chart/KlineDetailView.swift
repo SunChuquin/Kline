@@ -188,10 +188,9 @@ struct KlineDetailView: View {
     @State private var pinEnabled = false
     /// 图表当前是否已有任意十字光标（单视图下控制 📌 按钮可用性）
     @State private var chartHasCursor = false
-    /// 单视图 / 联动多图模式：默认联动多图（打开标的即联动，多视图并排、可按日期同步光标）；
-    /// 需要单图时从联动视图进入：联动下点返回进入主标的单图，或点联动格子信息栏右侧 › 钻取该格单图。
-    /// 训练态是专注单标的的训练场景，仍从单图起步。
-    @State private var dualLink: Bool
+    /// 单视图 / 联动多图模式：打开标的（含训练态）一律默认联动多图，多视图并排、可按日期同步光标；
+    /// 单图模式通过联动信息栏各格子最右侧的 › 钻取进入，钻取页返回回到联动页面。
+    @State private var dualLink = true
     /// 联动模式下的「光标联动开关」：关闭(灰)→ 各视图光标独立；开启(蓝)→ 任一视图的光标
     /// 按日期同步到所有视图；切换时自动清除屏幕上所有十字光标。
     @State private var cursorLinkEnabled = false
@@ -274,8 +273,6 @@ struct KlineDetailView: View {
         self.isTraining = isTraining
         self.onOpenQuickPanel = onOpenQuickPanel
         self.onClose = onClose
-        // 打开标的默认进入联动多图模式；训练态保持单图起步（需要联动时仍可点工具栏「进入联动模式」）
-        self._dualLink = State(initialValue: !isTraining)
     }
 
     private var currentSeries: ChartSeries? {
@@ -594,22 +591,12 @@ struct KlineDetailView: View {
         // 边线调节图标：trapezoid.and.line.vertical 为 iOS 15+，激活态用强调色区分
 
         let bar = HStack(spacing: gap) {
-            // 返回按钮三级语义：
-            //   1. 联动状态（effectiveDual）= 先退联动，回到主标的单图
-            //   2. 钻取单图（drillIn != nil）= 清 drillIn，恢复联动页面快照
-            //   3. 普通单图 = 关闭详情页
+            // 返回按钮两级语义：
+            //   1. 钻取单图（drillIn != nil）= 清 drillIn，恢复联动页面快照
+            //   2. 联动多图（默认）= 关闭标的回到列表（单图模式由联动信息栏各格右侧 › 钻取进入）
             Button(action: {
-                if effectiveDual {
-                    // 1. 联动状态：先清理联动态，再退 dualLink
-                    cursorLinkEnabled = false
-                    edgeAdjust = false
-                    pinEnabled = false
-                    linkSync.cursorDate = nil
-                    linkSync.sourceRange = nil
-                    linkSync.sourceID = nil
-                    withAnimation { dualLink = false }
-                } else if drillIn != nil {
-                    // 2. 钻取单图 → 恢复联动页面（dualLink 本身未被清，仍是 true）
+                if drillIn != nil {
+                    // 1. 钻取单图 → 恢复联动页面（dualLink 本身未被清，仍是 true）
                     drillIn = nil
                     drillInSeries = nil
                     drillInLoading = false
@@ -622,7 +609,7 @@ struct KlineDetailView: View {
                     }
                     drillInSnapshot = nil
                 } else {
-                    // 3. 普通单图：关闭页面
+                    // 2. 联动多图（默认）：关闭标的，回到自选/行情列表
                     onClose()
                 }
             }) {

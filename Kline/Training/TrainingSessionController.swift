@@ -220,6 +220,10 @@ final class TrainingSessionController: ObservableObject {
         let anchor = sorted.last(where: { $0.date <= startDate })?.date ?? sorted[0].date
 
         bars = sorted
+        // 训练页与非训练详情页一致：打开标的即联动多图，先建好该标的联动视图配置
+        // （避免详情页首帧 body 里 configs(for:) 建档写 @Published 触发「Modifying state during view update」）
+        _ = LinkedViewStore.shared.configs(for: meta.id,
+                                           nameHint: (meta.name, meta.code, meta.type))
         self.meta = meta
         self.accountType = accountType
         // 百分比账户用名义本金做「仓位比例 → 股数」的换算基，不参与资金校验
