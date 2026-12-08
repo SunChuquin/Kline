@@ -659,6 +659,7 @@ extension KlineChartView {
         let start = KlinePeriod.periodDateRange(period, date: sortedData[left].date).0
         let end = KlinePeriod.periodDateRange(period, date: sortedData[right].date).1
         linkSync.rangeSelection = LinkedRangeSelection(startDate: start, endDate: end)
+        DebugLogger.shared.log("[LinkedRange] 初始范围 period=\(period.rawValue) bars=\(left)...\(right) start=\(start) end=\(end) baseIdx=\(selfIndex)")
     }
 
     /// 多周期联动范围框：手指起点是否命中某根**可见**竖轴的容差范围。
@@ -706,6 +707,7 @@ extension KlineChartView {
         }
         if sel != linkSync.rangeSelection {
             linkSync.rangeSelection = sel
+            DebugLogger.shared.log("[LinkedRange] 拖动\(edge == .left ? "左" : "右")边界 period=\(period.rawValue) idx=\(idx) date=\(sortedData[idx].date) → [\(sel.startDate), \(sel.endDate)]")
         }
     }
 

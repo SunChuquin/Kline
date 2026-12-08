@@ -47,9 +47,15 @@ extension KlineChartView {
                                                              startIndex: startIndex,
                                                              candleSpacing: candleSpacing,
                                                              panOffset: panOffset)
+                        // 命中范围框竖轴：终止可能仍在跑的光标贴边自动滚动，
+                        // 否则它会在范围框拖动期间持续移动主图视口（违反视口/选区隔离）
+                        if drag.rangeDragEdge != nil {
+                            stopEdgeAutoScroll()
+                        }
                     }
                     if let edge = drag.rangeDragEdge {
                         drag.isDragging = true
+                        drag.lastTouchX = value.location.x
                         // 3pt 阈值：轻点竖轴不改范围
                         if abs(value.translation.width) >= 3 || abs(value.translation.height) >= 3 {
                             drag.rangeDragActive = true

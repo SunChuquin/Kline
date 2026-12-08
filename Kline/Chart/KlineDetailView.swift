@@ -603,6 +603,10 @@ struct KlineDetailView: View {
         if rangeLinkEnabled {
             rangeLinkEnabled = false
             linkSync.rangeSelection = nil
+            // 兜底清一次光标联动残留：新模式期间它们本应为 nil
+            linkSync.cursorDate = nil
+            linkSync.sourceRange = nil
+            linkSync.sourceID = nil
             cursorClearToken = UUID()
         } else {
             // 「边」会通过 suppressCrosshair 禁用单视图十字光标，与本模式冲突 → 先关掉
@@ -614,6 +618,7 @@ struct KlineDetailView: View {
             linkSync.rangeSelection = nil   // 由最右侧 tile 在 onChange/onAppear 重新发布
             rangeLinkEnabled = true
         }
+        DebugLogger.shared.log("[LinkedRange] 模式\(rangeLinkEnabled ? "开启" : "关闭") selection=\(String(describing: linkSync.rangeSelection))")
     }
 
     /// 顶部第一行：工具栏（返回 + 功能按钮）
