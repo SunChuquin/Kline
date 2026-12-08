@@ -86,6 +86,10 @@ final class DetailRouter: ObservableObject {
 
     /// 从列表打开：记录候选列表与当前位置，便于第二副图左右滑动切换标的
     func open(_ item: MetaItem, in list: [MetaItem]) {
+        // 打开标的默认进入联动多图：提前建好该标的的联动视图配置（首次默认 2 视图：日线/周线），
+        // 避免详情页首帧 body 里 configs(for:) 建档写 @Published 触发「Modifying state during view update」
+        _ = LinkedViewStore.shared.configs(for: item.id,
+                                           nameHint: (item.name, item.code, item.type))
         navItems = list
         navIndex = list.firstIndex(where: { $0.id == item.id }) ?? 0
         self.item = item
@@ -184,8 +188,10 @@ struct KlineDetailView: View {
     @State private var pinEnabled = false
     /// 图表当前是否已有任意十字光标（单视图下控制 📌 按钮可用性）
     @State private var chartHasCursor = false
-    /// 单视图 / 双联动模式：双联动时多视图并排，可按日期同步光标
-    @State private var dualLink = false
+    /// 单视图 / 联动多图模式：默认联动多图（打开标的即联动，多视图并排、可按日期同步光标）；
+    /// 需要单图时从联动视图进入：联动下点返回进入主标的单图，或点联动格子信息栏右侧 › 钻取该格单图。
+    /// 训练态是专注单标的的训练场景，仍从单图起步。
+    @State private var dualLink: Bool
     /// 联动模式下的「光标联动开关」：关闭(灰)→ 各视图光标独立；开启(蓝)→ 任一视图的光标
     /// 按日期同步到所有视图；切换时自动清除屏幕上所有十字光标。
     @State private var cursorLinkEnabled = false
@@ -268,6 +274,8 @@ struct KlineDetailView: View {
         self.isTraining = isTraining
         self.onOpenQuickPanel = onOpenQuickPanel
         self.onClose = onClose
+        // 打开标的默认进入联动多图模式；训练态保持单图起步（需要联动时仍可点工具栏「进入联动模式」）
+        self._dualLink = State(initialValue: !isTraining)
     }
 
     private var currentSeries: ChartSeries? {
