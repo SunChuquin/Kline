@@ -50,6 +50,8 @@ struct LinkedKlineTile: View {
     @Binding var editorOwnerIndex: Int?
 
     let onCursorChange: (Bool) -> Void
+    /// 图钉开关：仅「多周期联动范围框模式」传入真实绑定；其它联动模式保持 .constant(false)
+    var pinEnabled: Binding<Bool> = .constant(false)
 
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var linkedStore = LinkedViewStore.shared
@@ -363,7 +365,7 @@ struct LinkedKlineTile: View {
                        canSwitchItem: { dir in
                            linkedStore.canSwitchItem(current: view, dir: dir)
                        },
-                       pinEnabled: .constant(false),
+                       pinEnabled: pinEnabled,
                        onHasCursorChange: onCursorChange,
                        suppressCrosshair: suppressCrosshair,
                        swapSubSwipeRoles: false,
