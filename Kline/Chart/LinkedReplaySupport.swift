@@ -661,6 +661,54 @@ extension KlineChartView {
         linkSync.rangeSelection = LinkedRangeSelection(startDate: start, endDate: end)
     }
 
+    /// 多周期联动范围框：手指起点是否命中某根**可见**竖轴的容差范围。
+    /// 只考虑当前窗口内实际画出来的轴（与 LinkRangeAxisOverlay 的 showLAxis/showRAxis 口径一致）。
+    func linkedRangeEdge(atX x: CGFloat, startIndex: Int,
+                         candleSpacing: CGFloat, panOffset: CGFloat) -> RangeDragEdge? {
+        guard let rg = editableRangeIndices else { return nil }
+        let xl = (CGFloat(rg.left - startIndex) + 0.5) * candleSpacing + panOffset
+        let xr = (CGFloat(rg.right - startIndex) + 0.5) * candleSpacing + panOffset
+        // 容差随K线间距自适应：密集时收窄，避免左右两根轴的命中区重叠过多
+        let tol = max(6, min(12, candleSpacing * 0.6))
+        let leftVisible = rg.left >= startIndex && rg.left <= endIndex
+        let rightVisible = rg.right >= startIndex && rg.right <= endIndex
+        let dl = leftVisible ? abs(x - xl) : CGFloat.greatestFiniteMagnitude
+        let dr = rightVisible ? abs(x - xr) : CGFloat.greatestFiniteMagnitude
+        guard min(dl, dr) <= tol else { return nil }
+        return dl <= dr ? .left : .right
+    }
+
+    /// 多周期联动范围框：拖动一侧边界 → 更新共享逻辑日期（YYYYMMDD）。
+    /// 只改被拖动的那一端，另一端日期保持不动；其他视图在各自 editableRangeIndices 中按日期重映射。
+    func dragLinkedRange(edge: RangeDragEdge, toX x: CGFloat,
+                         startIndex: Int, candleSpacing: CGFloat) {
+        guard rangeLinkEnabled, var sel = linkSync.rangeSelection,
+              let rg = editableRangeIndices, !sortedData.isEmpty else { return }
+        // 手指 x → 本视图 K 线下标；夹在可见窗口与数据边界内（计划 D4）
+        var idx = startIndex + Int((x / candleSpacing).rounded(.down))
+        idx = min(max(idx, startIndex), endIndex)
+        idx = min(max(idx, 0), sortedData.count - 1)
+        // 仍在当前边界所在K线内：保持原逻辑日期不动。
+        // 避免「共享边界来自更小周期（如周三）→ 在本粗周期视图轻拖就被吸附到周期起点（周一）」的跳变。
+        switch edge {
+        case .left:
+            guard idx != rg.left else { return }
+            idx = min(idx, rg.right)          // 不允许越过右边界
+        case .right:
+            guard idx != rg.right else { return }
+            idx = max(idx, rg.left)           // 不允许越过左边界
+        }
+        // 边界日期取该 K 线所属周期的起/止：日线=当天，周线=周一/周日，月线=月初/月末……
+        let (periodStart, periodEnd) = KlinePeriod.periodDateRange(period, date: sortedData[idx].date)
+        switch edge {
+        case .left:  sel.startDate = periodStart
+        case .right: sel.endDate = periodEnd
+        }
+        if sel != linkSync.rangeSelection {
+            linkSync.rangeSelection = sel
+        }
+    }
+
     /// 联动会话进行中（已有来源光标）且本视图**不是来源视图**：本视图的点击/拖动不得接管来源。
     /// 注意必须用 linkSync.sourceID 判定来源身份，而非"谁的 selectedIndex 非空"——
     /// 被联动视图不写 selectedIndex，且来源切换/取消后来源身份只由共享对象唯一维护。

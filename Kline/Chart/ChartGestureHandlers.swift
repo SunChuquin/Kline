@@ -38,6 +38,29 @@ extension KlineChartView {
                     drag.beginLogged = true
                     DebugLogger.shared.log("[惯性手势] 开始 起点y=\(String(format: "%.0f", sy)) 面板=\(startInMain ? "主图" : (startInS1 ? "副图1" : "副图2")) twoFinger=\(drag.twoFingerActive) frozen=\(isLinkedFrozenView) 光标=\(selectedIndex != nil)")
                 }
+                // 多周期联动范围框：起点命中竖轴 → 本次手势只编辑该侧边界。
+                // 命中后全程 return，绝不进入光标/平移/缩放/副图滑动分支（与主图视口严格隔离）。
+                if rangeLinkEnabled {
+                    if !drag.rangeDragDecided {
+                        drag.rangeDragDecided = true
+                        drag.rangeDragEdge = linkedRangeEdge(atX: value.startLocation.x,
+                                                             startIndex: startIndex,
+                                                             candleSpacing: candleSpacing,
+                                                             panOffset: panOffset)
+                    }
+                    if let edge = drag.rangeDragEdge {
+                        drag.isDragging = true
+                        // 3pt 阈值：轻点竖轴不改范围
+                        if abs(value.translation.width) >= 3 || abs(value.translation.height) >= 3 {
+                            drag.rangeDragActive = true
+                        }
+                        if drag.rangeDragActive {
+                            dragLinkedRange(edge: edge, toX: value.location.x,
+                                            startIndex: startIndex, candleSpacing: candleSpacing)
+                        }
+                        return
+                    }
+                }
                 // 联动会话中非来源的**同周期**视图：忽略一切单指操作
                 // （不接管来源、不平移缩放、不放光标；双指平移/缩放在独立手势层，不受影响）
                 if isLinkedFrozenView { return }
@@ -167,6 +190,25 @@ extension KlineChartView {
                 // 松开后 startPrefetch 会因 token 仍在（任务在跑）而直接跳过，不会重复启动
             }
             .onEnded { value in
+                // 多周期联动范围框：本次手势若命中竖轴，抬手只复位手势状态；
+                // 不触发轻点放/清光标、不启动惯性、不重算窗口（视口没有变化）
+                let wasRangeDrag = drag.rangeDragEdge != nil
+                drag.rangeDragDecided = false
+                drag.rangeDragEdge = nil
+                drag.rangeDragActive = false
+                if wasRangeDrag {
+                    drag.isDragging = false
+                    drag.cursorDragging = false
+                    drag.secondCursorDragging = false
+                    drag.dragMode = .none
+                    drag.lastPanWidth = 0
+                    drag.lastPanHeight = 0
+                    drag.beginLogged = false
+                    drag.twoFingerActive = false
+                    linkUserDragging = false
+                    panOffset = 0
+                    return
+                }
                 // 惯性判定：仅「主图区平移拖动」抬手时触发；四条件（停顿/距离/末段同向/末段未明显减速）见 releaseDirection。
                 // 光标拖动（dragMode == .none）、副图滑动切换、垂直缩放均不产生惯性。
                 let wasPan = drag.dragMode == .pan
