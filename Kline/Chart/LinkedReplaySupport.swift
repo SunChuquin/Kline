@@ -711,6 +711,35 @@ extension KlineChartView {
         }
     }
 
+    /// 「适配范围框」：只调整本视图的可见窗口与缩放，让共享选区的双竖线范围完整入屏并留边。
+    /// 不修改 linkSync.rangeSelection，也不影响其他视图的视口/缩放/光标/数据。
+    func fitLinkedRangeToViewport() {
+        guard rangeLinkEnabled, !drag.twoFingerActive,
+              let rg = editableRangeIndices, !sortedData.isEmpty else { return }
+        let maxEnd = sortedData.count - 1
+        guard rg.left >= 0, rg.right >= rg.left, rg.right <= maxEnd else { return }
+        let span = rg.right - rg.left + 1
+        // 两侧留边：至少 2 根、最多 20 根，约为跨度的 10%，避免范围框紧贴屏幕左右边缘
+        let margin = max(2, min(20, span / 10))
+        let desired = span + margin * 2
+        let current = count
+        // 当前比例已能容纳「范围 + 留边」→ 保持缩放，只做水平定位（避免不必要的明显缩放变化）；
+        // 否则缩小 K 线（增大可见数量）到刚好容纳。
+        let need = desired <= current ? current : min(desired, capVisibleCount)
+        let slack = need - span
+        // 范围中心对准屏幕中心：目标右缘 = right + slack/2，再夹到合法区间
+        let targetEnd = min(maxEnd, max(need - 1, rg.right + slack / 2))
+        let newOffset = max(0, maxEnd - targetEnd)
+        guard need != current || newOffset != endOffset else { return }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            if need != current { visibleCount = CGFloat(need) }
+            if newOffset != endOffset { endOffset = newOffset }
+        }
+        refreshCurves()
+        startPrefetch()
+        DebugLogger.shared.log("[LinkedRange] 适配范围框 period=\(period.rawValue) range=[\(rg.left),\(rg.right)] span=\(span) need=\(need) endOffset=\(newOffset)")
+    }
+
     /// 联动会话进行中（已有来源光标）且本视图**不是来源视图**：本视图的点击/拖动不得接管来源。
     /// 注意必须用 linkSync.sourceID 判定来源身份，而非"谁的 selectedIndex 非空"——
     /// 被联动视图不写 selectedIndex，且来源切换/取消后来源身份只由共享对象唯一维护。

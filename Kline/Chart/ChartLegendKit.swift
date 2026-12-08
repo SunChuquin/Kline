@@ -245,6 +245,23 @@ extension KlineChartView {
                     ? "显示两个光标之间的K线"
                     : (mainFullscreen ? (count < maxVisibleCount ? "重新显示全部 K 线" : "退出主图放大") : "放大主图"))
                 }
+                // 多周期联动范围框：适配范围框按钮（每个视图独立，仅调整本视图视口/缩放）
+                if rangeLinkEnabled {
+                    // 裸K时信息区没有可扩展的 InfoPanner，补一个 Spacer 把按钮推到栏最右侧
+                    if isBareK { Spacer(minLength: 0) }
+                    Button {
+                        fitLinkedRangeToViewport()
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(AppColors.textTertiary)
+                            .frame(width: 22, height: 22, alignment: .center)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("适配范围框")
+                    .accessibilityIdentifier("kline.fitRangeButton")
+                }
             }
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
