@@ -29,25 +29,6 @@ struct FloatingAccessoryCursorAdvance: Equatable {
     let candles: Int
 }
 
-/// 动态摇杆会话阶段。began / changed / ended 共用同一个会话 ID，
-/// 图表据此把同一次按压中的所有目标绑定到「激活时的光标基准」，而不是逐帧累计。
-enum FloatingAccessoryJoystickPhase: Equatable {
-    case began
-    case changed
-    case ended
-}
-
-/// 摇杆绝对目标命令：`candles` 是相对本次激活基准的带符号偏移（-10...10），
-/// 不是「这一帧再走几根」。同一会话内偏移回到相同值时仍会携带新 seq，
-/// 但图表可按目标索引去重，避免高频发布引起无意义重绘。
-struct FloatingAccessoryJoystickCommand: Equatable {
-    let seq: Int
-    let session: Int
-    let phase: FloatingAccessoryJoystickPhase
-    /// 相对 activationStartIndex 的目标根数；0 表示回到激活基准
-    let candles: Int
-}
-
 /// 吸附请求：要求指定按钮立即吸附到某一侧（纵向保持）。
 /// 带单调递增 `seq`：同一目标侧的连续两次请求也是两条不同请求，不会被按值去重
 struct FloatingAccessorySnapRequest: Equatable {
@@ -96,10 +77,6 @@ final class FloatingAccessoryCoordinator: ObservableObject {
     /// 最新窗口平移命令。与 cursorAdvance 同样开放订阅投影值 `$windowNudge`，故不设 private(set)
     @Published var windowNudge: FloatingAccessoryWindowNudge?
 
-    /// 最新动态摇杆命令。只有真正改变目标偏移或会话阶段时才发布；
-    /// 图表只订阅这一条投影值，不观察整个协调对象。
-    @Published private(set) var joystickCommand: FloatingAccessoryJoystickCommand?
-
     /// 「清除屏幕上全部视图所有光标」请求计数（点击 B' 的第 1 步）。
     /// 用自增 Int 而非 Bool：每次点击都是一次**新**请求，订阅方按值变化触发即可（配 dropFirst 挡掉订阅重放）。
     /// 由 `KlineDetailView` 消费 —— 它才是 `cursorClearToken` 与 `linkSync` 的持有者，能一次清掉**所有**格
@@ -108,8 +85,6 @@ final class FloatingAccessoryCoordinator: ObservableObject {
     /// 序号自增源（只增不减，保证同值命令也能被识别为新命令）
     private var advanceSeq = 0
     private var nudgeSeq = 0
-    private var joystickSeq = 0
-    private var joystickSession = 0
 
     /// 最新吸附请求（订阅方按 owner 认领；带 seq 区分同目标侧的连续请求）
     @Published private(set) var snapRequest: FloatingAccessorySnapRequest?
@@ -195,47 +170,6 @@ final class FloatingAccessoryCoordinator: ObservableObject {
         guard candles != 0 else { return }
         advanceSeq += 1
         cursorAdvance = FloatingAccessoryCursorAdvance(seq: advanceSeq, candles: candles)
-    }
-
-    // MARK: - 动态摇杆绝对目标命令
-
-    /// 开始一次摇杆会话。会话号与命令序号都单调递增，防止视图重建/订阅重放把旧命令当成新触摸。
-    @discardableResult
-    func beginJoystickSession() -> Int {
-        joystickSession += 1
-        joystickSeq += 1
-        joystickCommand = FloatingAccessoryJoystickCommand(seq: joystickSeq,
-                                                           session: joystickSession,
-                                                           phase: .began,
-                                                           candles: 0)
-        return joystickSession
-    }
-
-    /// 更新本次会话相对激活基准的目标根数。candles 未变时不发布：
-    /// 手指静止或仅纵向移动时，不产生任何图表命令。
-    func updateJoystick(session: Int, candles: Int) {
-        guard let current = joystickCommand,
-              current.session == session,
-              current.phase != .ended,
-              current.candles != candles else { return }
-        joystickSeq += 1
-        joystickCommand = FloatingAccessoryJoystickCommand(seq: joystickSeq,
-                                                           session: session,
-                                                           phase: .changed,
-                                                           candles: candles)
-    }
-
-    /// 结束/取消会话。即使 candles 仍为最后一帧的非零值，也只承担收尾语义；
-    /// 图表不会在 ended 阶段再计算目标，更不会启动连续移动。
-    func endJoystick(session: Int) {
-        guard let current = joystickCommand,
-              current.session == session,
-              current.phase != .ended else { return }
-        joystickSeq += 1
-        joystickCommand = FloatingAccessoryJoystickCommand(seq: joystickSeq,
-                                                           session: session,
-                                                           phase: .ended,
-                                                           candles: current.candles)
     }
 
     // MARK: - 窗口平移命令（点击 B'）

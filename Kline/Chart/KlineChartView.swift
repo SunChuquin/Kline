@@ -222,15 +222,6 @@ struct KlineChartView: View {
     @State var lastAccessoryAdvanceSeq = 0
     /// 已消费的「点击新按钮 B' → 窗口平移」命令序号（第二层去重，同上）
     @State var lastAccessoryNudgeSeq = 0
-    /// 已消费的动态摇杆命令序号（与 session 一起防止旧命令/订阅重放被重复执行）
-    @State var lastJoystickSeq = 0
-    /// 本次摇杆会话号；0 = 无会话
-    @State var joystickSession = 0
-    /// 激活时的光标索引。后续目标永远由它 + 绝对偏移得到，不累加每一帧。
-    /// 无光标起手时，首次非零步进会按边缘生成规则反推出一个虚拟基准。
-    @State var joystickBaseIndex: Int?
-    /// 上一次应用到图表的摇杆目标（仅用于调试/异常排查，不参与计算）
-    @State var joystickTargetIndex: Int?
     /// 上一次观察到的「转圈中」状态：只在 true → false 的边沿做收尾，
     /// 订阅时的初始 false / 转圈中的 true 都不写任何状态（空转期零副作用）
     @State var accessoryWasRotating = false
@@ -962,11 +953,6 @@ struct KlineChartView: View {
         .onReceive(FloatingAccessoryCoordinator.shared.$windowNudge.dropFirst()) { cmd in
             applyAccessoryWindowNudge(cmd)
         }
-        // 动态摇杆：命令携带「相对本次激活基准的绝对根数」，不是逐帧增量。
-        // 只由主格消费；dropFirst + seq 去重，空转期不写图表状态。
-        .onReceive(FloatingAccessoryCoordinator.shared.$joystickCommand.dropFirst()) { cmd in
-            applyJoystickCommand(cmd)
-        }
         // 转圈结束收尾：只在 true → false 的边沿动作（订阅时的初始 false 与转圈中的 true 都不写状态），
         // isRotating 由按钮侧在 onEnded / onDisappear 置 false，故视图销毁也走这条收尾
         .onReceive(FloatingAccessoryCoordinator.shared.$isRotating) { rotating in
@@ -1096,112 +1082,6 @@ struct KlineChartView: View {
         endOffset = newEndOffset
         // 窗口已平移 → endIndex / startIndex 随之变化，把光标重新锁回该方向的新边缘
         selectedIndex = dir > 0 ? endIndex : startIndex
-    }
-
-    /// 消费动态摇杆命令（仅主格）。
-    ///
-    /// 与旧转圈的「相对增量」不同，`cmd.candles` 始终是相对本次激活基准的绝对偏移：
-    ///     targetIndex = joystickBaseIndex + cmd.candles
-    /// 因此 30% → 50% → 30% 会得到 103 → 105 → 103，而不是在 103 上继续累加。
-    /// 目标索引只在整数档位变化时由按钮发布；这里再对相同 target 做一次守卫。
-    private func applyJoystickCommand(_ cmd: FloatingAccessoryJoystickCommand?) {
-        guard isMainTile, let cmd else { return }
-        guard cmd.seq != lastJoystickSeq else { return }
-        lastJoystickSeq = cmd.seq
-
-        // 新会话：固化激活时的光标索引。若当前是联动接收态，selectedIndex 可能为空，
-        // 先把 renderCursorIndex 物化到本地，避免进入本地拖动模式的一瞬间光标消失。
-        if cmd.phase == .began {
-            // 正常新会话 ID 必递增。若上一会话因视图生命周期没收到 ended，
-            // 这里也必须先释放旧的本地拖动标记，不能直接 return 造成状态粘滞。
-            if joystickSession != 0, joystickSession != cmd.session {
-                drag.cursorDragging = false
-                linkUserDragging = false
-            }
-            cancelPanInertia()
-            if drag.edgeAutoScrollDir != 0 || drag.edgeAutoScroller != nil {
-                stopEdgeAutoScroll()
-            }
-            if selectedIndex == nil, let rendered = renderCursorIndex {
-                selectedIndex = rendered
-            }
-            joystickSession = cmd.session
-            joystickBaseIndex = selectedIndex
-            joystickTargetIndex = selectedIndex
-            drag.cursorDragging = true
-            linkUserDragging = true
-            if crosshairY == nil, accessoryMainCenterY > 0 {
-                crosshairY = accessoryMainCenterY
-            }
-            return
-        }
-
-        guard cmd.session == joystickSession, joystickSession != 0 else { return }
-
-        if cmd.phase == .ended {
-            finishJoystickSession()
-            return
-        }
-
-        guard cmd.phase == .changed, !sortedData.isEmpty else { return }
-
-        // 无光标起手 + 首次非零步进：沿用旧命令「在对应可见边缘生成光标」的规则。
-        // 反推一个虚拟基准 edge - dir，使 m=1 时 target=edge（第一根消耗在生成上），
-        // 之后仍严格满足 target=base+dir*m，反向回中也不会产生累计误差。
-        if joystickBaseIndex == nil, selectedIndex == nil, cmd.candles != 0 {
-            let dir = cmd.candles > 0 ? 1 : -1
-            let edge = dir > 0 ? endIndex : startIndex
-            joystickBaseIndex = edge - dir
-        }
-        guard let base = joystickBaseIndex else { return }
-
-        // 训练态不得越过训练日；普通模式不得越过全部数据的首尾。
-        let upper = max(0, maxEndIndexUpperBound)
-        let target = clamp(base + cmd.candles, 0, upper)
-        guard target != joystickTargetIndex || target != selectedIndex else { return }
-
-        linkUserDragging = true
-        drag.cursorDragging = true
-        if crosshairY == nil, accessoryMainCenterY > 0 {
-            crosshairY = accessoryMainCenterY
-        }
-
-        // 目标离开当前可见窗口时，按旧转圈贴边推进的方向移窗，并把光标放在新的对应边缘。
-        // 这样绝对索引映射不变，同时光标始终可见；移窗量由目标与窗口边缘的差确定，不用定时器。
-        var newEndOffset = endOffset
-        if target > endIndex {
-            newEndOffset -= target - endIndex
-        } else if target < startIndex {
-            newEndOffset += startIndex - target
-        }
-        if newEndOffset != endOffset {
-            let maxEndOffset = max(0, sortedData.count - count)
-            newEndOffset = clamp(newEndOffset, minPanEndOffset, maxEndOffset)
-            if newEndOffset != endOffset { endOffset = newEndOffset }
-        }
-
-        // 数据边界夹住目标后，后续帧仍以原始 base+offset 计算，不修改基准；
-        // 因此从边界往回拖时，无需先「偿还」越界距离，光标会立即按绝对比例回移。
-        selectedIndex = target
-        joystickTargetIndex = target
-    }
-
-    /// 摇杆松手/系统中断后的一次性收尾：只复位本地光标会话标记并刷新可见指标，
-    /// 不改变最终光标索引，也不启动惯性或连续滚动。
-    private func finishJoystickSession() {
-        // 显式发布最终位置：极快松手时 selectedIndex 的 onChange 可能还没执行，
-        // 若先复位来源标记，联动端会漏掉最后一帧。publishLinkCursor 只在联动态生效。
-        if let index = selectedIndex {
-            publishLinkCursor(index: index)
-        }
-        joystickSession = 0
-        joystickBaseIndex = nil
-        joystickTargetIndex = nil
-        panOffset = 0
-        drag.cursorDragging = false
-        linkUserDragging = false
-        refreshCurves()
-        startPrefetch()
     }
 
     /// 清掉本视图的所有十字光标（可交互光标 / 固定光标 / 联动第二光标与范围框）并上报。

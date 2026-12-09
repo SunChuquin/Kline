@@ -597,26 +597,6 @@ struct KlineDetailView: View {
         return cursorLinkEnabled ? AppColors.accent : AppColors.textTertiary
     }
 
-    /// 📌 图钉按钮：单图与「联动多图 + 范围框模式」共用同一套状态与视觉。
-    /// 无光标时灰、不可点；有光标后可点固定；再次点击取消固定（并通过 pinEnabled 绑定清掉各视图的固定光标）。
-    private func pinToolbarButton(iconSize: CGFloat, btnH: CGFloat, width: CGFloat) -> some View {
-        Button(action: {
-            if pinEnabled {
-                pinEnabled = false
-            } else if chartHasCursor {
-                pinEnabled = true
-            }
-        }) {
-            Image(systemName: pinEnabled ? "pin.fill" : "pin")
-                .font(.system(size: iconSize))
-                .foregroundColor(pinEnabled ? AppColors.accent : AppColors.textTertiary)
-                .frame(width: width, height: btnH)
-                .contentShape(Rectangle())
-        }
-        .disabled(!pinEnabled && !chartHasCursor)
-        .accessibilityLabel(pinEnabled ? "取消固定光标" : "固定光标")
-    }
-
     /// 「多周期联动范围框」模式开关：
     /// 开启：清所有十字光标与光标联动残留，清空共享选区，由最右侧视图重新发布初始范围；
     /// 关闭：清空选区与残余光标，恢复光标联动按钮可用（不自动开启光标联动）。
@@ -625,7 +605,6 @@ struct KlineDetailView: View {
         rangeFallbackToken += 1
         if rangeLinkEnabled {
             rangeLinkEnabled = false
-            pinEnabled = false          // 退出范围框模式：图钉按钮消失，固定光标一并清除
             linkSync.rangeSelection = nil
             // 兜底清一次光标联动残留：新模式期间它们本应为 nil
             linkSync.cursorDate = nil
@@ -635,7 +614,6 @@ struct KlineDetailView: View {
         } else {
             // 「边」会通过 suppressCrosshair 禁用单视图十字光标，与本模式冲突 → 先关掉
             edgeAdjust = false
-            pinEnabled = false          // 进入范围框模式：图钉从「未固定」开始
             cursorClearToken = UUID()
             linkSync.cursorDate = nil
             linkSync.sourceRange = nil
@@ -827,7 +805,20 @@ struct KlineDetailView: View {
                 .accessibilityIdentifier("kline.rangeLinkButton")
             } else {
                 // 单图（含钻取）：始终显示📌按钮
-                pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW)
+                Button(action: {
+                    if pinEnabled {
+                        pinEnabled = false
+                    } else if chartHasCursor {
+                        pinEnabled = true
+                    }
+                }) {
+                    Image(systemName: pinEnabled ? "pin.fill" : "pin")
+                        .font(.system(size: iconSize))
+                        .foregroundColor(pinEnabled ? AppColors.accent : AppColors.textTertiary)
+                        .frame(width: normW, height: btnH)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!pinEnabled && !chartHasCursor)
             }
 
             // 联动按钮（personalhotspot）：
@@ -836,11 +827,7 @@ struct KlineDetailView: View {
             //     实际上钻取时 drillIn != nil，按当前需求：此按钮保持原样点击行为（进入联动会清理 drillIn 语义未定），
             //     简单起见，钻取单图时此按钮点进入联动=直接退出钻取+进入联动，我们先保持与单图一致即可；
             //   联动 → 切换光标联动开关 cursorLinkEnabled；
-            //   联动 + 范围框模式 → 本按钮替换为单图同款📌图钉按钮（一直到退出范围框模式）
-            if effectiveDual && rangeLinkEnabled {
-                pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW)
-            } else {
-                Button(action: {
+            Button(action: {
                 // 与范围框模式互斥：范围框开启期间本按钮禁用（此处再兜底一次）
                 guard !rangeLinkEnabled else { return }
                 if !effectiveDual {
@@ -877,7 +864,6 @@ struct KlineDetailView: View {
             .accessibilityLabel(
                 !effectiveDual ? "进入联动模式"
                                : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）" : "开启光标联动（所有视图按日期同步）"))
-            }
 
             // 镜像按钮：airplane.departure（正常）/ airplane.arrival（空头镜像）
             Button(action: {
@@ -1245,9 +1231,7 @@ struct KlineDetailView: View {
                         editorOwnerIndex: $editorOwnerIndex,
                         onCursorChange: { has in
                             chartHasCursor = has
-                        },
-                        // 范围框模式下把真实图钉绑定交给各 tile；其它联动模式保持禁用（.constant(false)）
-                        pinEnabled: rangeLinkEnabled ? $pinEnabled : .constant(false))
+                        })
     }
 
     private var loadingView: some View {
