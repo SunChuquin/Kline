@@ -18,8 +18,8 @@ import Combine
 /// - 几何：A' = B' + 2 × 环 Z'，B' = 旧按钮 A × 1.3，环 Z' 宽 = 旧按钮 D 直径，C' = 环宽 − 1；
 ///   全部由 FloatingAccessoryMetrics 派生（派生式与自洽性校验见该处注释）
 /// - 外观：A' / B' 仅用语义色 label 描边，环 Z' 透明，C' 用同一语义色实心（+1pt 外描边走满环宽）
-/// - 状态：摁住 / 拖动 / 转圈中整体 +15% 并降到 50% 透明度；抬手后 0.5 秒未触碰降到 25%
-///   且 C' 隐藏（计时令牌自增防泄漏）
+/// - 状态：摁住 / 拖动 / 转圈中整体 +15% 并降到 50% 透明度；抬手后 0.5 秒未触碰降到 25%；
+///   C' 只在环上转圈（touchMode == .ring）时显示
 /// - 手势分区：落点半径 ≤ B' 半径 → 整钮模式（点击=把被驱动那一格朝更新方向平移一根，并在其最右侧可见 K 线上放光标；
 ///   拖动吸附到更近一侧并持久化）；
 ///   落点半径 > B' 半径（即环 Z'）→ 转圈模式，C' 跳到落点角度后随手指滑动
@@ -51,7 +51,7 @@ struct FloatingAccessoryWheel: View {
     @State private var dragDelta: CGSize = .zero
     /// 手指是否仍按在按钮上（摁住 / 拖动 / 转圈中）：控制 15% 放大与 50% 透明度
     @State private var isPressing = false
-    /// 是否已进入「3 秒未触碰」的低透明度状态（该状态下 C' 隐藏）
+    /// 是否已进入「3 秒未触碰」的低透明度状态（C' 另有规则：只在环上转圈时显示，见 dot）
     @State private var isDimmed = false
     /// 点击时的果冻缩放（与 isPressing 的放大叠乘）
     @State private var jellyScale: CGFloat = 1
@@ -75,8 +75,8 @@ struct FloatingAccessoryWheel: View {
     /// C' 的显示角（度）= 里程表 + 显示偏移（cos / sin 本身周期，无需再对 360 取模）
     private var displayAngleDegrees: Double { odometer + displayAngleOffset }
 
-    /// 是否临时呈现「旧按钮拖动状态」的外观：B' 被操作（点击 / 摁着 / 拖着）时置 true，
-    /// 静止 3 秒（与闲置淡出同一时刻）或自己被外部强制闲置时还原为新按钮自身的稳定态
+    /// 是否临时呈现「旧按钮拖动状态」的外观：仅「整钮拖动超过点击容差」时置 true，
+    /// 抬手立即还原（点击不切换），自己被外部强制闲置时也一并还原
     @State private var showsOldLook = false
 
     /// 整体透明度：摁住 / 拖动 / 转圈中 50%；3 秒未触碰后 25%；其余（含触碰后 3 秒内）100%
@@ -91,8 +91,8 @@ struct FloatingAccessoryWheel: View {
                                                           bottomClearance: bottomClearance)
             let base = FloatingAccessoryPlacement.clamped(center ?? resolvedCenter(in: geo.size, bounds: bounds), in: bounds)
             let shown = FloatingAccessoryPlacement.clamped(CGPoint(x: base.x + dragDelta.width, y: base.y + dragDelta.height), in: bounds)
-            // B' 被操作（点击 / 摁着 / 拖着）期间，整个按钮临时呈现「旧按钮拖动状态」的外观；
-            // 环上转圈与稳定态都用新按钮自身的三圆图形。
+            // 整钮拖动期间，整个按钮临时呈现「旧按钮拖动状态」的外观；点击、环上转圈与稳定态
+            // 都用新按钮自身的三圆图形（点击不切换，避免旧外观的黑色圆盘遮挡图表）。
             // 外层 frame 恒取 A' 直径：命中区始终是 A' 圆盘、不随外观切换而缩小；
             // 56pt 的旧按钮图形居中在同一个盘心，故圆心与落点判定口径不变
             ZStack {
@@ -129,6 +129,14 @@ struct FloatingAccessoryWheel: View {
                             let mode = touchMode ?? beginTouch(at: value.startLocation, center: shown)
                             if mode == .whole {
                                 dragDelta = value.translation
+                                // 只有「真正拖动整钮」（超过点击容差）才切换旧按钮外观：
+                                // 点击（含本次 B' 推进光标）保持三圆外观，避免黑色四环圆盘遮挡图表
+                                if !showsOldLook {
+                                    let t = value.translation
+                                    if max(abs(t.width), abs(t.height)) > FloatingAccessoryMetrics.tapSlop {
+                                        showsOldLook = true
+                                    }
+                                }
                                 // 同侧互斥每帧判定（廉价读字典，不发布）：中心越过屏幕中线时请求另一按钮反向吸附
                                 let dragged = FloatingAccessoryPlacement.clamped(CGPoint(x: base.x + value.translation.width,
                                                                                         y: base.y + value.translation.height),
@@ -143,6 +151,8 @@ struct FloatingAccessoryWheel: View {
                             withAnimation(.easeOut(duration: 0.15)) { isPressing = false }
                             let wasWhole = touchMode == .whole
                             touchMode = nil
+                            // 拖动结束立即还原三圆外观（不再等 0.5 秒闲置淡出）；点击本就未切换
+                            showsOldLook = false
                             FloatingAccessoryCoordinator.shared.setRotating(false)
                             FloatingAccessoryCoordinator.shared.endGesture(.secondary)
                             if wasWhole {
@@ -261,8 +271,10 @@ struct FloatingAccessoryWheel: View {
             // 圆心走在环的中径上：右下为正 x / 正 y，故 -90° 落在 12 点方向
             .offset(x: FloatingAccessoryMetrics.wheelDotTrackRadius * cos(radians),
                     y: FloatingAccessoryMetrics.wheelDotTrackRadius * sin(radians))
-            // 闲置态 C' 隐藏（A' / B' 与环 Z' 仍按 25% 显示）
-            .opacity(isDimmed ? 0 : 1)
+            // C' 只在「环上转圈」期间显示：
+            // 按下/抬手（点击中心 B'、拖动整钮）以及静止态都不出现，避免中心区操作时
+            // 这颗实心小圆点突然冒出又消失（用户反馈遮挡/干扰）
+            .opacity(touchMode == .ring ? 1 : 0)
     }
 
     // MARK: - 触摸状态机
@@ -275,9 +287,9 @@ struct FloatingAccessoryWheel: View {
         FloatingAccessoryCoordinator.shared.beginGesture(.secondary)
         let mode = resolveTouchMode(at: startLocation, center: center)
         touchMode = mode
-        // 只有 B'（整钮模式）触发临时旧外观；环上转圈保留新按钮自身外观 ——
-        // 否则 C' 不可见、转圈时看不到任何反馈
-        showsOldLook = (mode == .whole)
+        // 按下阶段一律保持三圆外观：点击不切换旧外观（避免黑色四环圆盘遮挡图表）；
+        // 整钮拖动超过 tapSlop 后由 onChanged 再切入；环上转圈始终用新外观，否则 C' 不可见
+        showsOldLook = false
         guard mode == .ring else { return mode }
         FloatingAccessoryCoordinator.shared.setRotating(true)
         // 落点即接管：C' 立即跳到落点角度（改显示偏移而非里程表，理由见 displayAngleOffset）
@@ -311,8 +323,13 @@ struct FloatingAccessoryWheel: View {
     /// 取整用向零取整，逆时针（负角度）同样只差出整数根数
     private func publishCursorAdvance() {
         let want = Int((odometer / degreesPerCandle).rounded(.towardZero))
-        let delta = want - deliveredCandles
-        guard delta != 0 else { return }
+        let gap = want - deliveredCandles
+        guard gap != 0 else { return }
+        // 单次回调最多推进 1 根：手指贴近圆心 / 穿越 8pt 死区时，一次回调可能折算
+        // 出十几度甚至 ±180°（最多 10 根），图表侧若照单全收就是「一下跳过一大段」。
+        // 规则：差值 > 1 一律按 1 根处理（方向保持不变，绝不能变成 0 根 = 无反应）；
+        // 超出的部分直接作废（deliveredCandles 对齐 want），避免后续微小抖动把欠账集中追回来。
+        let delta = gap > 0 ? 1 : -1
         deliveredCandles = want
         FloatingAccessoryCoordinator.shared.advanceCursor(by: delta)
     }
