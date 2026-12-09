@@ -32,6 +32,28 @@ PY_MM="${PYTHON_VERSION%.*}"    # 3.14.7  -> 3.14
 RAW_URL="https://github.com/beeware/Python-Apple-support/releases/download/${BEEWARE_TAG}/Python-${PY_MM}-iOS-support.${BNUM}.tar.gz"
 RAW_TGZ="$RAW_DIR/Python-${PY_MM}-iOS-support.${BNUM}.tar.gz"
 
+# ---- 系统代理探测 -----------------------------------------------------------
+# curl 不读 macOS 系统代理设置（只认 http_proxy/https_proxy 等环境变量），
+# 未显式设置环境变量时从 `scutil --proxy` 取代理，避免国内网络直连 GitHub 龟速。
+# 优先级：HTTPS → HTTP → SOCKS；均未启用或非 macOS 时输出空串（直连）。
+system_proxy_url() {
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  local dump key en host port
+  dump="$(scutil --proxy 2>/dev/null)" || return 0
+  for key in HTTPS HTTP SOCKS; do
+    en="$(printf '%s\n' "$dump" | awk -v k="${key}Enable" '$1==k {print $3}')"
+    [ "$en" = "1" ] || continue
+    host="$(printf '%s\n' "$dump" | awk -v k="${key}Proxy" '$1==k {print $3}')"
+    port="$(printf '%s\n' "$dump" | awk -v k="${key}Port" '$1==k {print $3}')"
+    [ -n "$host" ] && [ -n "$port" ] || continue
+    case "$key" in
+      SOCKS) echo "socks5://$host:$port" ;;
+      *)     echo "http://$host:$port" ;;
+    esac
+    return 0
+  done
+}
+
 # ---- 参数解析 ---------------------------------------------------------------
 
 FORCE=0
@@ -52,7 +74,16 @@ if [ "$FORCE" = "1" ] || [ ! -f "$RAW_TGZ" ]; then
   fi
   mkdir -p "$RAW_DIR"
   # --http1.1：本机代理对 HTTP/2 framing 偶发 curl(16)，GitHub releases 双协议均支持，固定 1.1 更稳
-  curl --http1.1 -L --fail --retry 3 -o "$RAW_TGZ" "$RAW_URL"
+  CURL_ARGS=(--http1.1 -L --fail --retry 3 -o "$RAW_TGZ")
+  # 已有代理环境变量时交给 curl 自己读，不覆盖；否则回退系统代理
+  if [ -z "${HTTP_PROXY:-}${http_proxy:-}${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ]; then
+    PROXY_URL="$(system_proxy_url)"
+    if [ -n "$PROXY_URL" ]; then
+      echo "    使用系统代理：$PROXY_URL"
+      CURL_ARGS+=(-x "$PROXY_URL")
+    fi
+  fi
+  curl "${CURL_ARGS[@]}" "$RAW_URL"
   tar -tzf "$RAW_TGZ" > /dev/null   # 完整性冒烟
 else
   echo "==> 原始包已缓存，跳过下载：$RAW_TGZ"
