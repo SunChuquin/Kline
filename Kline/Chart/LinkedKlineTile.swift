@@ -50,6 +50,8 @@ struct LinkedKlineTile: View {
     @Binding var editorOwnerIndex: Int?
 
     let onCursorChange: (Bool) -> Void
+    /// 📌 固定光标开关：联动多图里由详情页工具条传入真实绑定（固定各视图现有光标）
+    var pinEnabled: Binding<Bool> = .constant(false)
 
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var linkedStore = LinkedViewStore.shared
@@ -120,6 +122,9 @@ struct LinkedKlineTile: View {
         // onAppear 入口：优先查共享槽 → 已有命中或已在飞 → 0 次 DB 查询；无则发起一次。
         // 完全绕开 onChange/self.view 旧快照坑。
         .onAppear { tryLoadOnAppear() }
+        // 视图销毁 / .id 重建时上报「本视图已无光标」：否则父层按视图下标聚合的光标集合
+        // 会残留旧下标，把工具条一直卡在图钉态（新实例会按自己的状态重新上报）
+        .onDisappear { onCursorChange(false) }
         // ⚠️ 配置变化驱动重载（单视图重置按钮等外部改配置的通道）：
         // 实测 .id 重建在「父级原地更新 tile（ForEach identity 不变）」时**不可靠**——
         // 重建不一定发生，onAppear 不一定触发（reset 后只出现图表 period 参数变了、
@@ -363,7 +368,7 @@ struct LinkedKlineTile: View {
                        canSwitchItem: { dir in
                            linkedStore.canSwitchItem(current: view, dir: dir)
                        },
-                       pinEnabled: .constant(false),
+                       pinEnabled: pinEnabled,
                        onHasCursorChange: onCursorChange,
                        suppressCrosshair: suppressCrosshair,
                        swapSubSwipeRoles: false,

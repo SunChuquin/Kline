@@ -198,6 +198,9 @@ struct KlineDetailView: View {
     @State private var pinEnabled = false
     /// 图表当前是否已有任意十字光标（单视图下控制 📌 按钮可用性）
     @State private var chartHasCursor = false
+    /// 联动多图：哪些视图（下标）当前存在十字光标（含固定光标）。
+    /// 联动下每个 tile 各自上报，必须做集合聚合——只用一个 Bool 会被后上报的 tile 覆盖。
+    @State private var linkedCursorTiles: Set<Int> = []
     /// 单视图 / 联动多图模式：打开标的（含训练态）一律默认联动多图，多视图并排、可按日期同步光标；
     /// 单图模式通过联动信息栏各格子最右侧的 › 钻取进入，钻取页返回回到联动页面。
     @State private var dualLink = true
@@ -589,6 +592,47 @@ struct KlineDetailView: View {
         .frame(width: totalWidth, height: height)
     }
 
+    /// 联动多图：是否至少有一个视图存在十字光标（含固定光标）。
+    /// 只统计当前存在的 tile 下标，避免视图数量减少后残留下标把按钮卡在图钉态。
+    private var linkedHasCursor: Bool {
+        let count = linkedViews.count
+        guard count > 0 else { return false }
+        return linkedCursorTiles.contains { $0 < count }
+    }
+
+    /// 屏幕上是否存在共享范围框（范围框模式开启且共享选区非空时各视图都会画出可编辑范围框）
+    private var linkedRangeBoxVisible: Bool {
+        rangeLinkEnabled && linkSync.rangeSelection != nil
+    }
+
+    /// 联动多图工具条：把「调整视图分割线（边）」按钮换成 📌 图钉的条件。
+    /// 联动多图 + 未开光标联动 + 屏幕上还有十字光标或范围框；
+    /// 两者都消失后才恢复边线调节按钮。
+    private var showsPinInLinkedToolbar: Bool {
+        effectiveDual && !cursorLinkEnabled && (linkedHasCursor || linkedRangeBoxVisible)
+    }
+
+    /// 📌 图钉按钮：单图与「联动多图 + 有光标」共用同一套状态与视觉。
+    /// canPin = 当前屏幕上是否存在可固定的光标；无光标时灰、不可点。
+    private func pinToolbarButton(iconSize: CGFloat, btnH: CGFloat, width: CGFloat,
+                                  canPin: Bool) -> some View {
+        Button(action: {
+            if pinEnabled {
+                pinEnabled = false
+            } else if canPin {
+                pinEnabled = true
+            }
+        }) {
+            Image(systemName: pinEnabled ? "pin.fill" : "pin")
+                .font(.system(size: iconSize))
+                .foregroundColor(pinEnabled ? AppColors.accent : AppColors.textTertiary)
+                .frame(width: width, height: btnH)
+                .contentShape(Rectangle())
+        }
+        .disabled(!pinEnabled && !canPin)
+        .accessibilityLabel(pinEnabled ? "取消固定光标" : "固定光标")
+    }
+
     /// 光标联动按钮颜色：光标联动开启=强调色；范围框模式开启（互斥禁用）=压暗；
     /// 其余情况（未联动 / 单图入口）=三级文字色。
     private func linkButtonColor(effectiveDual: Bool) -> Color {
@@ -605,6 +649,7 @@ struct KlineDetailView: View {
         rangeFallbackToken += 1
         if rangeLinkEnabled {
             rangeLinkEnabled = false
+            pinEnabled = false          // 退出范围框模式：范围框消失，图钉一并复位
             linkSync.rangeSelection = nil
             // 兜底清一次光标联动残留：新模式期间它们本应为 nil
             linkSync.cursorDate = nil
@@ -614,6 +659,7 @@ struct KlineDetailView: View {
         } else {
             // 「边」会通过 suppressCrosshair 禁用单视图十字光标，与本模式冲突 → 先关掉
             edgeAdjust = false
+            pinEnabled = false          // 进入范围框模式：图钉从「未固定」开始
             cursorClearToken = UUID()
             linkSync.cursorDate = nil
             linkSync.sourceRange = nil
@@ -759,10 +805,17 @@ struct KlineDetailView: View {
             }
 
             // 「边」/📌 按钮：
-            //   联动状态：永远显示「边」（不出图钉），限制每个视图最多一个十字光标；
+            //   联动 + 光标联动开启：永远显示「边」（不出图钉）；
+            //   联动 + 光标联动关闭：屏幕上有十字光标或范围框 → 显示📌（替换「边」，直到两者都消失）；
             //   单图状态（包括钻取单图）：始终显示📌，无光标时灰、不可点；有任意光标后可点→钉住第一个光标。
             if effectiveDual {
-                // 联动：永远显示边线调节图标（trapezoid.and.line.vertical）
+                if showsPinInLinkedToolbar {
+                    // 屏幕上有十字光标或范围框：把「调整视图分割线」按钮临时换成📌，
+                    // 直到十字光标与范围框都消失才恢复边线调节按钮
+                    pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW,
+                                     canPin: linkedHasCursor)
+                } else {
+                // 联动：显示边线调节图标（trapezoid.and.line.vertical）
                 Button(action: {
                     let turningOn = !edgeAdjust
                     edgeAdjust = turningOn
@@ -772,6 +825,7 @@ struct KlineDetailView: View {
                     // 不依赖本地状态，必须在此显式清空——否则它们会在边线调节期间残留显示，
                     // 且期间点击被 suppressCrosshair 拦截、用户无法取消。关闭「边」不恢复。
                     if turningOn {
+                        pinEnabled = false
                         linkSync.cursorDate = nil
                         linkSync.sourceRange = nil
                         linkSync.sourceID = nil
@@ -789,6 +843,7 @@ struct KlineDetailView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(edgeAdjust ? "关闭边线调节" : "开启边线调节")
+                }
 
                 // 「多周期联动范围框」模式按钮：与光标联动互斥；开启后高亮，再次点击关闭
                 Button(action: { toggleRangeLinkMode() }) {
@@ -805,20 +860,8 @@ struct KlineDetailView: View {
                 .accessibilityIdentifier("kline.rangeLinkButton")
             } else {
                 // 单图（含钻取）：始终显示📌按钮
-                Button(action: {
-                    if pinEnabled {
-                        pinEnabled = false
-                    } else if chartHasCursor {
-                        pinEnabled = true
-                    }
-                }) {
-                    Image(systemName: pinEnabled ? "pin.fill" : "pin")
-                        .font(.system(size: iconSize))
-                        .foregroundColor(pinEnabled ? AppColors.accent : AppColors.textTertiary)
-                        .frame(width: normW, height: btnH)
-                        .contentShape(Rectangle())
-                }
-                .disabled(!pinEnabled && !chartHasCursor)
+                pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW,
+                                 canPin: chartHasCursor)
             }
 
             // 联动按钮（personalhotspot）：
@@ -847,6 +890,8 @@ struct KlineDetailView: View {
                 } else {
                     // 联动 → 切换光标联动开/关
                     cursorLinkEnabled.toggle()
+                    // 切换会清掉所有光标，固定光标状态一并复位（图钉只存在于「光标联动关闭」）
+                    pinEnabled = false
                     cursorClearToken = UUID()
                     linkSync.cursorDate = nil
                     linkSync.sourceRange = nil
@@ -1230,8 +1275,12 @@ struct KlineDetailView: View {
                         showSystemEditor: $showSystemEditor,
                         editorOwnerIndex: $editorOwnerIndex,
                         onCursorChange: { has in
+                            // 联动多图：按视图下标聚合「是否有光标」，供工具条决定显示📌 还是「边」
+                            if has { linkedCursorTiles.insert(v.index) } else { linkedCursorTiles.remove(v.index) }
                             chartHasCursor = has
-                        })
+                        },
+                        // 图钉开关交给各 tile：联动多图里由工具条的📌 按钮驱动（固定各视图现有光标）
+                        pinEnabled: $pinEnabled)
     }
 
     private var loadingView: some View {
