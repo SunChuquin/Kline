@@ -252,16 +252,16 @@ struct LocalUpdateView: View {
     }
 
     private var remoteTitle: String {
-        let latest = remoteBuildNumber.map { "#\($0)" } ?? "#?"
+        let latest = remoteBuildNumber.map { "最新#\($0)" } ?? "远程未知"
         let current = GitHubUpdateService.currentBuildNumber.map { "#\($0)" } ?? "#?"
-        return "检查新版（最新\(latest) 当前 \(current)）"
+        return "检查新版（\(latest) 当前 \(current)）"
     }
 
     /// 引擎行标题：远程构建号取引擎 Release，当前取已装 Engine.app 的 CFBundleVersion
     private var engineTitle: String {
-        let latest = engineRemoteBuildNumber.map { "#\($0)" } ?? "#?"
+        let latest = engineRemoteBuildNumber.map { "最新#\($0)" } ?? "远程未知"
         let current = PythonEngineHost.shared.installedEngineBuildNumber.map { "#\($0)" } ?? "#?"
-        return "更新引擎（最新\(latest) 当前 \(current)）"
+        return "更新引擎（\(latest) 当前 \(current)）"
     }
 
     /// 检查/下载进行中
@@ -330,16 +330,21 @@ struct LocalUpdateView: View {
                 DebugLogger.shared.log("检查新版失败：\(err)")
                 return
             }
+            guard let n = info?.buildNumber else {
+                // fetchRelease 正常路径必带构建号；缺失即远程未知，绝不能显示成"已是最新"
+                self.remoteState = .failed
+                DebugLogger.shared.log("检查新版失败：远程构建号缺失")
+                return
+            }
             let cur = GitHubUpdateService.currentBuildNumber
-            self.remoteBuildNumber = info?.buildNumber
+            self.remoteBuildNumber = n
             self.remoteIPASHA256 = info?.ipaSHA256
-            if let n = info?.buildNumber, let c = cur, n > c {
+            if let c = cur, n > c {
                 self.remoteState = .outdated
                 DebugLogger.shared.log("发现新版本 #\(n)（当前 #\(c)）")
             } else {
                 self.remoteState = .latest
-                let remoteText = info?.buildNumber.map(String.init) ?? "?"
-                DebugLogger.shared.log("已是最新（远程 #\(remoteText)，当前 #\(cur.map(String.init) ?? "?")）")
+                DebugLogger.shared.log("已是最新（远程 #\(n)，当前 #\(cur.map(String.init) ?? "?")）")
             }
         }
     }

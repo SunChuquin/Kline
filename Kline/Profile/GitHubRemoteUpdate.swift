@@ -87,9 +87,16 @@ enum GitHubUpdateService {
                     completion(nil, err.localizedDescription)
                     return
                 }
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
                 guard let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    completion(nil, "响应解析失败（HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)）")
+                    completion(nil, "响应解析失败（HTTP \(status)）")
+                    return
+                }
+                // 非 2xx：GitHub API 的 message 比"空 Release"更有诊断价值（限流 / 代理拦截 / 404）
+                guard (200..<300).contains(status) else {
+                    let message = (obj["message"] as? String) ?? Self.bodySnippet(data)
+                    completion(nil, "GitHub API HTTP \(status)：\(message)")
                     return
                 }
                 // 构建号提取：优先 notes 里的 "#N"（gh release --notes 写入），title/tag 兜底
@@ -102,6 +109,13 @@ enum GitHubUpdateService {
                         num = Int(src[r].dropFirst())
                         break
                     }
+                }
+                // 2xx 但没有构建号：同样按失败上报——绝不能把"远程未知"当成"已是最新"
+                guard let buildNumber = num else {
+                    let hint = [title, body, tag].first { !$0.isEmpty } ?? ""
+                    completion(nil, "Release 响应缺少构建号（HTTP \(status)"
+                        + (hint.isEmpty ? "" : "，\(hint.prefix(60))") + "）")
+                    return
                 }
                 // 指定资产的官方 sha256（assets[].digest 形如 "sha256:hex..."）：
                 // 下载完成后据此做完整性校验（防 CDN 缓存旧包/代理截断——TrollStore 解包失败的根因）
@@ -121,9 +135,17 @@ enum GitHubUpdateService {
                     f.dateFormat = "MM-dd HH:mm"
                     publishedText = f.string(from: d)
                 }
-                completion(GitHubReleaseInfo(buildNumber: num, publishedText: publishedText, ipaSHA256: assetSHA256), nil)
+                completion(GitHubReleaseInfo(buildNumber: buildNumber, publishedText: publishedText, ipaSHA256: assetSHA256), nil)
             }
         }.resume()
+    }
+
+    /// 原始响应片段（错误信息兜底）：压成单行并截断，避免日志被劫持页/错误页刷爆
+    private static func bodySnippet(_ data: Data) -> String {
+        let text = String(decoding: data.prefix(200), as: UTF8.self)
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        return text.isEmpty ? "（空响应）" : text
     }
 
     /// 下载最新 IPA 到沙盒 Documents/Downloads（App 容器内，必然可写）。
