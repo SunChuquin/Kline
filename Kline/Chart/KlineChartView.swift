@@ -228,6 +228,9 @@ struct KlineChartView: View {
     /// 主图面板竖直中线（由 body 内的 mainCenterY 同步而来）：转圈生成光标且无手指位置时，
     /// 横线停在这里。不在 body 内直接读它——那个 mainCenterY 是 GeometryReader 闭包的局部量
     @State var accessoryMainCenterY: CGFloat = 0
+    /// 主图面板高度（同样由 body 内的 mainHeight 同步而来）：悬浮按钮点击推进光标时，
+    /// 需要把该根 K 线收盘价换算成横线 y（priceToY 依赖 mainTop/mainHeight）
+    @State var accessoryMainHeight: CGFloat = 0
     /// 指标/预计算状态域（跳空缺口、主图曲线、覆盖区间、预计算 token 等）：
     /// 从 7 个散落 @State 收敛为 ObservableObject（IndicatorPipeline.swift）。
     /// 全部低频写入、无 .onChange 挂钩，写入触发本视图重绘（与原 @State 行为一致，性能中性）
@@ -821,10 +824,14 @@ struct KlineChartView: View {
                 }
                 notifyHasCursor()
             }
-            // 把主图竖直中线同步给 @State（供悬浮按钮转圈生成光标时取用）：
+            // 把主图竖直中线与高度同步给 @State（供悬浮按钮点击/转圈生成光标时取用）：
             // 只在本视图自己读写，旋转 / 切换主图放大都会经 onChange 更新
-            .onAppear { accessoryMainCenterY = mainCenterY }
+            .onAppear {
+                accessoryMainCenterY = mainCenterY
+                accessoryMainHeight = mainHeight
+            }
             .onChange(of: mainCenterY) { accessoryMainCenterY = $0 }
+            .onChange(of: mainHeight) { accessoryMainHeight = $0 }
         }
         .background(AppColors.pageBackground)
         .onAppear {
@@ -1093,8 +1100,11 @@ struct KlineChartView: View {
         notifyHasCursor()
     }
 
-    /// 消费「点击新按钮 B'」：**先**（按需）清除屏幕上全部视图的光标，**再**把可见窗口朝**更新**方向平移
-    /// candles 根（屏幕上 K 线整体左移、右缘进来一根更晚的），**最后**把光标放在平移后的**最右侧可见 K 线**上。
+    /// 消费「点击新按钮 B'」，分两种语义：
+    /// - **主格已存在普通可交互光标**（`selectedIndex != nil`）：以该光标当前位置为基准向右推进 candles 根，
+    ///   不清任何光标、也不把光标重放到最右缘（贴边时改为平移窗口并锁回新边缘）；见 `advanceExistingCursor`。
+    /// - **主格没有可交互光标**：**先**（按需）清除屏幕上全部视图的光标，**再**把可见窗口朝**更新**方向平移
+    ///   candles 根（屏幕上 K 线整体左移、右缘进来一根更晚的），**最后**把光标放在平移后的**最右侧可见 K 线**上。
     ///
     /// **第 0 步为什么按需清、以及按什么顺序清**：若本视图**已是联动驱动来源**（或联动未开启）且
     /// **光标已在最右侧可见 K 线**上（`selectedIndex == endIndex`），当前状态就已经是本次点击的终态，
@@ -1115,6 +1125,12 @@ struct KlineChartView: View {
         guard isMainTile, let cmd else { return }
         guard cmd.seq != lastAccessoryNudgeSeq else { return }
         lastAccessoryNudgeSeq = cmd.seq
+        // ⓪-0 已有普通可交互光标：本点击改为「以现有光标为基准向右推进」，不走下面的清场+贴右缘逻辑。
+        //      否则会把用户当前看着的那个光标清掉再在最右缘重放，表现为「点一下光标就跳到屏幕最右」。
+        if let cur = selectedIndex {
+            advanceExistingCursor(from: cur, by: cmd.candles)
+            return
+        }
         // ⓪ 按需清光标：只有「光标已在最右侧可见 K 线上」**且**「本视图已是联动驱动来源、或联动未开启」时才省。
         //    省掉的理由：那正是本次点击的终态，再清一轮纯属多余，而且会把横线一并清掉、随后又重置到
         //    主图中线，表现为「横线无端跳回中线」的闪烁。
@@ -1139,8 +1155,9 @@ struct KlineChartView: View {
         // ② 放光标：本地光标模式标记 + 显式发布 + 立即复位（理由见上方注释）
         linkUserDragging = true
         drag.cursorDragging = true
-        if crosshairY == nil, accessoryMainCenterY > 0 { crosshairY = accessoryMainCenterY }
         selectedIndex = endIndex
+        // 横线贴住这根 K 线的收盘价（无主图几何时退回主图中线）
+        snapCrosshairToClose(at: endIndex)
         publishLinkCursor(index: endIndex)
         linkUserDragging = false
         drag.cursorDragging = false
@@ -1149,6 +1166,85 @@ struct KlineChartView: View {
             refreshCurves()
             startPrefetch()
         }
+    }
+
+    /// 主图面板区域的上下边界（与 body 内 mainTop/mainBottom 同口径，由缓存的中线与高度派生）
+    private var accessoryMainTop: CGFloat { accessoryMainCenterY - accessoryMainHeight / 2 }
+    private var accessoryMainBottom: CGFloat { accessoryMainCenterY + accessoryMainHeight / 2 }
+
+    /// 把可交互光标的横线贴到指定索引那根 K 线的收盘价上。
+    /// 取值与绘制严格同源（复盘取合成K线、训练态右缘取形成中K线、镜像取负），再用 priceToY 反算 y；
+    /// 主图几何尚未同步（高度为 0）时退回主图中线。
+    private func snapCrosshairToClose(at index: Int) {
+        guard index >= 0, index < sortedData.count else { return }
+        guard accessoryMainHeight > 0 else {
+            if accessoryMainCenterY > 0 { crosshairY = accessoryMainCenterY }
+            return
+        }
+        let close = mir(cursorDisplayItem(at: index).close)
+        crosshairY = priceToY(close, mainTop: accessoryMainTop,
+                              mainBottom: accessoryMainBottom, mainHeight: accessoryMainHeight)
+    }
+
+    /// 横轴是否已经贴住该索引 K 线的收盘价（容差 0.5pt：同一套 priceToY 计算出的值才视为「已贴紧」）。
+    /// 主图几何未同步时无法判定，直接视为「已贴紧」，保持原有推进行为。
+    private func isCrosshairAtClose(at index: Int) -> Bool {
+        guard accessoryMainHeight > 0, index >= 0, index < sortedData.count else { return true }
+        guard let y = crosshairY else { return false }
+        let close = mir(cursorDisplayItem(at: index).close)
+        let closeY = priceToY(close, mainTop: accessoryMainTop,
+                              mainBottom: accessoryMainBottom, mainHeight: accessoryMainHeight)
+        return abs(y - closeY) <= 0.5
+    }
+
+    /// 点击 B' 但主格已有普通可交互光标：以该光标当前位置为基准推进 candles 根。
+    /// **前置条件**：横轴必须已经贴住当前光标的收盘价；未贴住时本次点击只做「贴近收盘价」，不推进光标。
+    /// - 光标仍在可见窗口内：只移光标，不动窗口（与转圈分支②同一口径）；
+    /// - 光标已贴住推进方向的边缘：改为平移可见窗口并把光标锁回新边缘（与转圈分支③同一口径），
+    ///   这样「点一下 = 向右一根」在贴边时也能继续前进；
+    /// - 已到数据边界：窗口移不动，光标原地不动（不过冲）。
+    /// 所有写入都在「有光标」之后；不清任何光标（与无光标路径的按需清场互斥）。
+    private func advanceExistingCursor(from cur: Int, by candles: Int) {
+        // 横轴还没贴住收盘价：本次点击只负责「贴近」，不推进（用户口径：先贴紧，下一次点击才平移）
+        guard isCrosshairAtClose(at: cur) else {
+            snapCrosshairToClose(at: cur)
+            return
+        }
+        let dir = candles > 0 ? 1 : -1
+        // 方向语义与转圈一致：正 = 朝更晚的数据（屏幕右）
+        let target = clamp(cur + candles, startIndex, endIndex)
+        linkUserDragging = true
+        drag.cursorDragging = true
+        if target != cur {
+            selectedIndex = target
+            // 横线贴住目标这根 K 线的收盘价
+            snapCrosshairToClose(at: target)
+            // selectedIndex 的 onChange 要到下一帧才触发，那时标记已复位会被守卫挡掉 → 这里同步发布一次
+            publishLinkCursor(index: target)
+            linkUserDragging = false
+            drag.cursorDragging = false
+            return
+        }
+        // 贴边：光标已在推进方向边缘，改为平移窗口 N 根并锁回新边缘
+        let steps = abs(candles)
+        let maxEndOffset = max(0, sortedData.count - count)
+        let newEndOffset = clamp(endOffset + (dir > 0 ? -steps : steps), minPanEndOffset, maxEndOffset)
+        guard newEndOffset != endOffset else {
+            // 数据边界：光标已到首/尾，保持原位（横线仍贴回该根收盘价）
+            snapCrosshairToClose(at: cur)
+            linkUserDragging = false
+            drag.cursorDragging = false
+            return
+        }
+        endOffset = newEndOffset
+        let edge = dir > 0 ? endIndex : startIndex
+        selectedIndex = edge
+        snapCrosshairToClose(at: edge)
+        publishLinkCursor(index: edge)
+        linkUserDragging = false
+        drag.cursorDragging = false
+        refreshCurves()
+        startPrefetch()
     }
 
     /// 转圈结束（`isRotating` true → false）收尾，口径对齐既有贴边自动滚动的 onFinish：
