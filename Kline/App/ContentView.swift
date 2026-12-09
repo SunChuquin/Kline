@@ -8,7 +8,8 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var selectedTab = 2
+    /// 启动默认落在「自选」页（tab 下标 1：首页 0 / 自选 1 / 行情 2 / 模拟 3）
+    @State private var selectedTab = 1
     @State private var isSearching = false
     @State private var isProfilePresented = false
     @State private var isTestPresented = false
