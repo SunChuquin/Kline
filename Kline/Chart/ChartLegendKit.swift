@@ -183,67 +183,22 @@ extension KlineChartView {
                 }
                 // 主图放大开关：进入后主图全屏裸K、显示全部 K 线；放大期间若双指缩放导致 K 线数变少，
                 // 再次点击只重新全显（保持放大）；仅当全部 K 线都在屏幕内时才退出放大并恢复最新 100 根。
-                // 存在两个十字光标时（无论放大还是非放大），点击不切换放大状态，只定位到两个光标之间的 K 线
-                if !hideMainZoomButton {
+                // 存在两个十字光标时（无论放大还是非放大），点击不切换放大状态，只定位到两个光标之间的 K 线。
+                // 联动 tile（portal.hideInChart=true）：按钮由外层信息栏第一行（LinkedInfoCell）渲染，
+                // 图内指标数值栏（第二行）不再重复显示。
+                if !(mainLegendPortal?.hideInChart ?? false) {
+                    let z = mainZoomButtonState()
                     Button {
-                    let hasTwoCursors = pinnedIndex != nil && renderCursorIndex != nil && pinnedIndex != renderCursorIndex
-                    if hasTwoCursors {
-                        // 存在两个十字光标：不切换放大/取消放大状态，
-                        // 只让屏幕显示两个光标之间的 K 线（A前10 + A与B之间 + B + B后10）
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            applyExitWindowFromCursors()
-                        }
-                    } else if mainFullscreen {
-                        if count < maxVisibleCount {
-                            // 放大模式下双指缩放后非全显：重新让所有 K 线进入屏幕，保持放大
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                visibleCount = CGFloat(maxVisibleCount)
-                                endOffset = 0
-                            }
-                        } else {
-                            // 所有 K 线都在屏幕内：退出放大，按十字光标位置设定可见窗口
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                mainFullscreen = false
-                                applyExitWindowFromCursors()
-                            }
-                        }
-                    } else {
-                        // 进入放大：主图全屏裸K，所有 K 线进入屏幕
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            mainFullscreen = true
-                            visibleCount = CGFloat(maxVisibleCount)
-                            endOffset = 0
-                        }
+                        handleMainZoomTap()
+                    } label: {
+                        Image(systemName: z.icon)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(z.active ? AppColors.accent : AppColors.textTertiary)
+                            .frame(width: 22, height: 22, alignment: .center)
+                            .contentShape(Rectangle())
                     }
-                    // 放大状态下双指缩放时，DragGesture 可能被 MagnificationGesture 抢占而 onEnded 未触发，
-                    // 导致 drag.isDragging 残留 true 拦截后续指标重算；这里强制重置并 force 重算，
-                    // 保证退出放大后主图和副图指标立即恢复计算
-                    drag.isDragging = false
-                    drag.needsRefreshAfterDrag = false
-                    // 放大模式主图裸K、副图隐藏，无需预计算；退出放大后恢复预计算
-                    if mainFullscreen {
-                        computation.prefetchToken = nil
-                    } else {
-                        startPrefetch()
-                    }
-                    refreshCurves(force: true)
-                } label: {
-                    // 图标语义：存在两个十字光标时显示"放大镜"（点击只定位到两光标之间的 K 线，
-                    // 不切换放大状态）；否则未放大或放大中需重新全显时显示"指向外"（点击进入放大/重新全显），
-                    // 全部 K 线已全显可关闭时显示"指向内"（点击退出放大）
-                    let hasTwoCursors = pinnedIndex != nil && renderCursorIndex != nil && pinnedIndex != renderCursorIndex
-                    let needShowAll = mainFullscreen && count < maxVisibleCount
-                    Image(systemName: hasTwoCursors ? "magnifyingglass"
-                        : (needShowAll ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(hasTwoCursors ? AppColors.accent : (mainFullscreen ? AppColors.accent : AppColors.textTertiary))
-                        .frame(width: 22, height: 22, alignment: .center)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel((pinnedIndex != nil && renderCursorIndex != nil && pinnedIndex != renderCursorIndex)
-                    ? "显示两个光标之间的K线"
-                    : (mainFullscreen ? (count < maxVisibleCount ? "重新显示全部 K 线" : "退出主图放大") : "放大主图"))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(z.accessibilityLabel)
                 }
             }
             .padding(.horizontal, 6)
@@ -252,6 +207,69 @@ extension KlineChartView {
             .background(AppColors.pageBackground)
         }
         .frame(height: height)
+    }
+
+    /// 主图放大按钮展示状态（单图行内按钮与联动信息栏第一行按钮共用）：
+    /// 图标语义：存在两个十字光标时显示"放大镜"（点击只定位到两光标之间的 K 线，
+    /// 不切换放大状态）；否则未放大或放大中需重新全显时显示"指向外"（点击进入放大/重新全显），
+    /// 全部 K 线已全显可关闭时显示"指向内"（点击退出放大）
+    func mainZoomButtonState() -> MainZoomButtonState {
+        let hasTwoCursors = pinnedIndex != nil && renderCursorIndex != nil && pinnedIndex != renderCursorIndex
+        let needShowAll = mainFullscreen && count < maxVisibleCount
+        let icon = hasTwoCursors ? "magnifyingglass"
+            : (needShowAll ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+        let label = hasTwoCursors
+            ? "显示两个光标之间的K线"
+            : (mainFullscreen ? (count < maxVisibleCount ? "重新显示全部 K 线" : "退出主图放大") : "放大主图")
+        return MainZoomButtonState(show: true, icon: icon,
+                                   active: hasTwoCursors || mainFullscreen,
+                                   accessibilityLabel: label)
+    }
+
+    /// 主图放大按钮点击行为（单图行内按钮与联动信息栏第一行按钮共用）：
+    /// 两光标 → 只定位两光标之间；放大中未全显 → 重新全显；放大中已全显 → 退出放大；未放大 → 进入放大
+    func handleMainZoomTap() {
+        let hasTwoCursors = pinnedIndex != nil && renderCursorIndex != nil && pinnedIndex != renderCursorIndex
+        if hasTwoCursors {
+            // 存在两个十字光标：不切换放大/取消放大状态，
+            // 只让屏幕显示两个光标之间的 K 线（A前10 + A与B之间 + B + B后10）
+            withAnimation(.easeInOut(duration: 0.25)) {
+                applyExitWindowFromCursors()
+            }
+        } else if mainFullscreen {
+            if count < maxVisibleCount {
+                // 放大模式下双指缩放后非全显：重新让所有 K 线进入屏幕，保持放大
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    visibleCount = CGFloat(maxVisibleCount)
+                    endOffset = 0
+                }
+            } else {
+                // 所有 K 线都在屏幕内：退出放大，按十字光标位置设定可见窗口
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    mainFullscreen = false
+                    applyExitWindowFromCursors()
+                }
+            }
+        } else {
+            // 进入放大：主图全屏裸K，所有 K 线进入屏幕
+            withAnimation(.easeInOut(duration: 0.25)) {
+                mainFullscreen = true
+                visibleCount = CGFloat(maxVisibleCount)
+                endOffset = 0
+            }
+        }
+        // 放大状态下双指缩放时，DragGesture 可能被 MagnificationGesture 抢占而 onEnded 未触发，
+        // 导致 drag.isDragging 残留 true 拦截后续指标重算；这里强制重置并 force 重算，
+        // 保证退出放大后主图和副图指标立即恢复计算
+        drag.isDragging = false
+        drag.needsRefreshAfterDrag = false
+        // 放大模式主图裸K、副图隐藏，无需预计算；退出放大后恢复预计算
+        if mainFullscreen {
+            computation.prefetchToken = nil
+        } else {
+            startPrefetch()
+        }
+        refreshCurves(force: true)
     }
 
     /// 主图指标名称按钮：固定显示当前时间周期，如"日线: MA"、"周线: 裸K"
@@ -272,10 +290,18 @@ extension KlineChartView {
     /// - 联动：portal.hideInChart == true（按钮渲染在信息栏格子里）→ 只显示周期 "日线"
     func syncMainLegendPortal() {
         guard let portal = mainLegendPortal else { return }
-        portal.title = portal.hideInChart ? period.rawValue : mainLegendTitle
+        let newTitle = portal.hideInChart ? period.rawValue : mainLegendTitle
+        if portal.title != newTitle { portal.title = newTitle }
         portal.onTap = {
             self.editorUI.showSubSheet = false
             withAnimation { self.editorUI.showMainSheet = !self.editorUI.showMainSheet }
+        }
+        // 联动 tile：主图栏第一行（信息栏格子）承载主图放大按钮，同步图标/高亮/无障碍文案与点击行为；
+        // 单图仍由图内主图指标栏右侧按钮渲染，无需同步
+        if portal.hideInChart {
+            let state = mainZoomButtonState()
+            if portal.zoomState != state { portal.zoomState = state }
+            portal.onZoomTap = { self.handleMainZoomTap() }
         }
     }
 

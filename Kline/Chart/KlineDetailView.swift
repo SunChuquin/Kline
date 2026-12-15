@@ -148,14 +148,33 @@ final class DualLinkSync: ObservableObject {
 /// hideInChart 控制图内是否隐藏该按钮：
 ///   - true：联动 tile 场景，按钮在信息栏格子里显示，图表内部不重复渲染；
 ///   - false：单图场景，按钮保持在图表主图指标栏左侧，信息栏不重复显示。
+///
+/// 主图放大按钮同理：联动场景主图栏分两行（第一行信息栏格子、第二行图内指标数值栏），
+/// 按钮渲染在信息栏第一行，由图表把图标/高亮/无障碍文案同步到 zoomState。
 final class MainLegendPortal: ObservableObject {
     /// 按钮标题；图表未就绪/加载中时为空串
     @Published var title: String = ""
     /// 点击行为（打开主图指标选择面板）；由图表同步注入
     var onTap: (() -> Void)? = nil
+    /// 主图放大按钮展示状态（show=false 时不显示；由图表同步注入）
+    @Published var zoomState = MainZoomButtonState()
+    /// 主图放大按钮点击行为（由图表同步注入）
+    var onZoomTap: (() -> Void)? = nil
     /// true=按钮在信息栏显示、图内跳过；false=按钮在图内指标栏显示、信息栏跳过
     let hideInChart: Bool
     init(hideInChart: Bool) { self.hideInChart = hideInChart }
+}
+
+/// 主图放大按钮展示状态：单图行内按钮与联动信息栏第一行按钮共用同一套图标/高亮/文案语义
+struct MainZoomButtonState: Equatable {
+    /// 是否显示按钮（图表未就绪/加载中时为 false）
+    var show: Bool = false
+    /// SF Symbol 名称
+    var icon: String = "arrow.down.right.and.arrow.up.left"
+    /// 是否高亮（放大中或存在两个十字光标）
+    var active: Bool = false
+    /// 无障碍朗读文案
+    var accessibilityLabel: String = "放大主图"
 }
 
 struct KlineDetailView: View {
@@ -1095,6 +1114,7 @@ struct KlineDetailView: View {
                                     resetLinkedView(v)
                                },
                                resetID: "linked.resetButton.\(v.index)",
+                               zoomID: "linked.zoomButton.\(v.index)",
                                onDrillIn: {
                                     startDrillIn(metaID: v.metaID,
                                                  period: v.period,
@@ -1834,6 +1854,8 @@ private struct LinkedInfoCell: View {
     var onReset: (() -> Void)? = nil
     /// 重置按钮的 UI 测试定位标识（按视图索引区分，如 "linked.resetButton.0"）
     var resetID: String = "linked.resetButton"
+    /// 主图放大按钮的 UI 测试定位标识（按视图索引区分）
+    var zoomID: String = "linked.zoomButton"
     /// 点击最右侧 chevron 按钮时触发；nil 时不显示钻取按钮
     var onDrillIn: (() -> Void)? = nil
     /// 适配范围框（仅「多周期联动范围框模式」下由外层传入非 nil）；nil 时不显示该按钮
@@ -1884,6 +1906,20 @@ private struct LinkedInfoCell: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("适配范围框")
                 .accessibilityIdentifier(fitID)
+            }
+            if portal.zoomState.show, let onZoomTap = portal.onZoomTap {
+                // 主图放大按钮：与单图主图栏同一图标/高亮/无障碍语义，仅作用于本格
+                // （放大 = 隐藏本格副图、主图裸K占满本格并全显本格全部K线）
+                Button(action: onZoomTap) {
+                    Image(systemName: portal.zoomState.icon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(portal.zoomState.active ? AppColors.accent : AppColors.textTertiary)
+                        .frame(width: 22, height: 22, alignment: .center)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(portal.zoomState.accessibilityLabel)
+                .accessibilityIdentifier(zoomID)
             }
             if let onDrillIn {
                 Button(action: onDrillIn) {

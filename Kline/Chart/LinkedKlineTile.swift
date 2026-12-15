@@ -238,6 +238,8 @@ struct LinkedKlineTile: View {
         chartSeries = nil
         isLoading = true
         mainLegendPortal.title = ""
+        // 加载期间图表尚未就绪：同步隐藏信息栏第一行的主图放大按钮（新图表 onAppear 会重新同步）
+        mainLegendPortal.zoomState = MainZoomButtonState()
         DispatchQueue.global(qos: .userInitiated).async {
             let rows = databaseManager.fetchBars(metaId: targetMetaID, period: targetPeriod)
             DispatchQueue.main.async {

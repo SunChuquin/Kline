@@ -79,8 +79,6 @@ struct KlineChartView: View {
     let period: KlinePeriod
     /// 是否使用独立的副图模型实例（双联动左右视图各用一套，避免共享模型被不同数据长度的曲线互相覆盖）
     let isolatedSubs: Bool
-    /// 隐藏主图指标数值栏右侧的「放大/缩放」按钮（默认显示：联动多图每格同样提供主图放大）
-    let hideMainZoomButton: Bool
     /// 是否为联动多图 tile（影响时间轴周期数显示等联动专属样式）
     let isLinkedTile: Bool
     /// 历史保留的透传参数：早期左右视图不对称联动时，仅部分视图据此决定是否居中。
@@ -265,7 +263,6 @@ struct KlineChartView: View {
          metaId: Int? = nil,
          period: KlinePeriod = .daily,
          isolatedSubs: Bool = false,
-         hideMainZoomButton: Bool = false,
          isLinkedTile: Bool = false,
          linkAutoCenter: Bool = false,
          cursorLinkEnabled: Bool = false,
@@ -300,7 +297,6 @@ struct KlineChartView: View {
         self.metaId = metaId
         self.period = period
         self.isolatedSubs = isolatedSubs
-        self.hideMainZoomButton = hideMainZoomButton
         self.isLinkedTile = isLinkedTile
         self.linkAutoCenter = linkAutoCenter
         self.cursorLinkEnabled = cursorLinkEnabled
@@ -915,6 +911,12 @@ struct KlineChartView: View {
             // 指标配置/裸K/放大模式等引起标题变化时，同步给外层信息栏按钮
             syncMainLegendPortal()
         }
+        // 联动 tile：主图放大按钮在信息栏第一行渲染，下列状态变化会影响其图标/高亮/文案，
+        // 需同步给 portal（单图场景 portal 不渲染该按钮，同步为空操作）
+        .onChange(of: mainFullscreen) { _ in syncMainLegendPortal() }
+        .onChange(of: pinnedIndex) { _ in syncMainLegendPortal() }
+        .onChange(of: renderCursorIndex) { _ in syncMainLegendPortal() }
+        .onChange(of: count) { _ in syncMainLegendPortal() }
         .onDisappear {
             // 视图被移除（切换周期/退出详情页）时停止本视图的预计算任务：
             // 否则任务会继续向「共享的副图模型」写曲线，与切换后的新视图抢写，
