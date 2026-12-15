@@ -156,7 +156,12 @@ extension KlineChartView {
                         withAnimation { editorUI.showMainSheet = !editorUI.showMainSheet }
                     })
                 }
-                if isBareK { legendText("裸K") }
+                if isBareK {
+                    legendText("裸K")
+                    // 裸K/主图放大态同样需要占位把右侧放大按钮推到行尾：
+                    // 缺此 Spacer 时，点击放大后按钮会从行尾跳到「裸K」右侧（视觉上整行往左挤）
+                    Spacer()
+                }
                 if !isBareK {
                     if isLinkedTile {
                         // 多图(联动 tile)：指标数值区可单指横向拖动查看完整数据；
