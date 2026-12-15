@@ -306,7 +306,9 @@ struct LinkedKlineTile: View {
                        // 避免多个 tile 用相同 metaID 并行预计算互相污染缓存（方向相关的副图空白根因）。
                        // 每次周期/标的切换，.id 变化触发全新图表状态，前台完整重算主图+副图。
                        metaId: nil, period: view.period,
-                       isolatedSubs: true, hideMainZoomButton: true, isLinkedTile: true, linkAutoCenter: linkAutoCenter,
+                       // 主图放大按钮：联动多图每格主图指标栏右侧与单图一致显示「放大/退出放大」，
+                       // 仅作用于本格（放大 = 隐藏本格三个副图、主图裸K占满本格并全显本格数据）
+                       isolatedSubs: true, isLinkedTile: true, linkAutoCenter: linkAutoCenter,
                        cursorLinkEnabled: cursorLinkEnabled,
                        cursorClearToken: cursorClearToken,
                        // 联动复盘：本视图标的 metaID，供大周期视图用本标的来源周期数据合成"形成中K线"

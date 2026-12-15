@@ -79,7 +79,7 @@ struct KlineChartView: View {
     let period: KlinePeriod
     /// 是否使用独立的副图模型实例（双联动左右视图各用一套，避免共享模型被不同数据长度的曲线互相覆盖）
     let isolatedSubs: Bool
-    /// 隐藏主图指标数值栏右侧的「放大/缩放」按钮（联动多视图场景不提供主图放大）
+    /// 隐藏主图指标数值栏右侧的「放大/缩放」按钮（默认显示：联动多图每格同样提供主图放大）
     let hideMainZoomButton: Bool
     /// 是否为联动多图 tile（影响时间轴周期数显示等联动专属样式）
     let isLinkedTile: Bool
@@ -896,8 +896,12 @@ struct KlineChartView: View {
             fitLinkedRangeToViewport()
         }
         .onChange(of: visibleCount) { newValue in
-            // 联动持久化缩放级别：把每次可见K线数变化上抛给外层（LinkedKlineTile 负责落盘）
-            onVisibleCountChange?(newValue)
+            // 联动持久化缩放级别：把每次可见K线数变化上抛给外层（LinkedKlineTile 负责落盘）。
+            // 主图放大期间不上报：放大态是"临时全显本格全部K线"，若写进缩放记忆，
+            // 退出页面后再次进入该格会被恢复成全显（用户视角=缩放记忆被污染）。
+            if !mainFullscreen {
+                onVisibleCountChange?(newValue)
+            }
         }
         // 外层传入的默认可见数变化（典型：改动联动视图数量 → 各格默认 = 单图默认 ÷ 视图数量）
         // → **立即应用**，让布局改动即时生效，而不是等该格图表实例被重建。
