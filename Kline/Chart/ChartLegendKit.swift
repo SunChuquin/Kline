@@ -186,8 +186,8 @@ extension KlineChartView {
                         Spacer()
                     }
                 }
-                // 主图放大开关：进入后主图全屏裸K、显示全部 K 线；放大期间若双指缩放导致 K 线数变少，
-                // 再次点击只重新全显（保持放大）；仅当全部 K 线都在屏幕内时才退出放大并恢复最新 100 根。
+                // 主图放大开关：进入后主图全屏裸K、显示全部 K 线；放大期间若手势缩放/拖动改变了视口，
+                // 再次点击一律退出放大（恢复默认可见数或按十字光标定位）。
                 // 存在两个十字光标时（无论放大还是非放大），点击不切换放大状态，只定位到两个光标之间的 K 线。
                 // 联动 tile（portal.hideInChart=true）：按钮由外层信息栏第一行（LinkedInfoCell）渲染，
                 // 图内指标数值栏（第二行）不再重复显示。
@@ -215,24 +215,21 @@ extension KlineChartView {
     }
 
     /// 主图放大按钮展示状态（单图行内按钮与联动信息栏第一行按钮共用）：
-    /// 图标语义：存在两个十字光标时显示"放大镜"（点击只定位到两光标之间的 K 线，
-    /// 不切换放大状态）；否则未放大或放大中需重新全显时显示"指向外"（点击进入放大/重新全显），
-    /// 全部 K 线已全显可关闭时显示"指向内"（点击退出放大）
+    /// 图标语义：存在两个十字光标时显示"放大镜"（点击只定位到两光标之间的 K 线，不切换放大状态）；
+    /// 否则未放大显示"放大主图"，放大态显示"退出主图放大"（无论当前是否全显）
     func mainZoomButtonState() -> MainZoomButtonState {
         let hasTwoCursors = pinnedIndex != nil && renderCursorIndex != nil && pinnedIndex != renderCursorIndex
-        let needShowAll = mainFullscreen && count < maxVisibleCount
-        let icon = hasTwoCursors ? "magnifyingglass"
-            : (needShowAll ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+        let icon = hasTwoCursors ? "magnifyingglass" : "arrow.down.right.and.arrow.up.left"
         let label = hasTwoCursors
             ? "显示两个光标之间的K线"
-            : (mainFullscreen ? (count < maxVisibleCount ? "重新显示全部 K 线" : "退出主图放大") : "放大主图")
+            : (mainFullscreen ? "退出主图放大" : "放大主图")
         return MainZoomButtonState(show: true, icon: icon,
                                    active: hasTwoCursors || mainFullscreen,
                                    accessibilityLabel: label)
     }
 
     /// 主图放大按钮点击行为（单图行内按钮与联动信息栏第一行按钮共用）：
-    /// 两光标 → 只定位两光标之间；放大中未全显 → 重新全显；放大中已全显 → 退出放大；未放大 → 进入放大
+    /// 两光标 → 只定位两光标之间；放大中 → 退出放大；未放大 → 进入放大
     func handleMainZoomTap() {
         let hasTwoCursors = pinnedIndex != nil && renderCursorIndex != nil && pinnedIndex != renderCursorIndex
         if hasTwoCursors {
@@ -242,18 +239,11 @@ extension KlineChartView {
                 applyExitWindowFromCursors()
             }
         } else if mainFullscreen {
-            if count < maxVisibleCount {
-                // 放大模式下双指缩放后非全显：重新让所有 K 线进入屏幕，保持放大
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    visibleCount = CGFloat(maxVisibleCount)
-                    endOffset = 0
-                }
-            } else {
-                // 所有 K 线都在屏幕内：退出放大，按十字光标位置设定可见窗口
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    mainFullscreen = false
-                    applyExitWindowFromCursors()
-                }
+            // 处于放大态：即使放大后被手势缩放/拖动导致非全显，再次点击也直接退出放大，
+            // 按十字光标位置（或默认可见数）恢复窗口
+            withAnimation(.easeInOut(duration: 0.25)) {
+                mainFullscreen = false
+                applyExitWindowFromCursors()
             }
         } else {
             // 进入放大：主图全屏裸K，所有 K 线进入屏幕
