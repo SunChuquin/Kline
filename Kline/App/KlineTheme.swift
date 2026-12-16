@@ -67,21 +67,10 @@ struct KlineThemeDropdownButton: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.15)) { isOpen.toggle() }
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "circle.lefthalf.filled")
-                    .font(.system(size: 12))
-                Text(title)
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-            }
-            .foregroundColor(AppColors.accent)
-        }
-        .buttonStyle(.plain)
-        .frame(height: 28)
-        .accessibilityIdentifier("profile.theme.dropdown")
+        OptionsTriggerButton(icon: "circle.lefthalf.filled",
+                             title: title,
+                             isOpen: $isOpen,
+                             accessibilityIdentifier: "profile.theme.dropdown")
     }
 }
 
@@ -93,49 +82,11 @@ struct KlineThemeOptionsPanel: View {
     let onClose: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(KlineTheme.allCases) { item in
-                        let on = theme == item
-                        Button {
-                            theme = item
-                        } label: {
-                            HStack {
-                                Text(item.title)
-                                    .foregroundColor(AppColors.textPrimary)
-                                Spacer()
-                                if on {
-                                    Image(systemName: "checkmark").foregroundColor(AppColors.accent)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Divider()
-                    }
-                }
-            }
-            .frame(maxHeight: 320)
-
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) { onClose() }
-            } label: {
-                Text("完成")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(AppColors.accent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .frame(width: 210)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
-        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+        OptionListPanel(items: KlineTheme.allCases,
+                        titleFor: { $0.title },
+                        isSelected: { $0 == theme },
+                        onToggle: { theme = $0 },
+                        onClose: onClose)
     }
 }
 
@@ -147,12 +98,8 @@ struct KlineThemeSettingRow: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("Kline 主题")
-                .font(.system(size: 16))
-            Spacer(minLength: 12)
+        SettingsControlRow(title: "Kline 主题") {
             KlineThemeDropdownButton(title: store.theme.title, isOpen: $isOpen)
         }
-        .frame(minHeight: 36)
     }
 }

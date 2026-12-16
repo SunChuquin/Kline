@@ -882,29 +882,20 @@ struct FavoritesTableBody: View {
     }
 
     private var formulaGroupEmptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "function")
-                .font(.system(size: 46)).foregroundColor(AppColors.accent)
-            Text(model.currentGroup.cachedMatches == nil
-                 ? "尚未选股" : "暂无符合条件的股票")
-                .font(.system(size: 15)).foregroundColor(AppColors.textPrimary)
-            Text(model.currentGroup.cachedMatches == nil
-                 ? "点击右上角「刷新选股」即可按公式计算所有股票的最新一期信号"
-                 : "可以修改公式阈值或再次刷新查看最新结果")
-                .font(.system(size: 13)).foregroundColor(AppColors.textSecondary)
-                .multilineTextAlignment(.center).padding(.horizontal, 24)
-            Button {
-                model.refreshFormulaGroup(id: model.currentGroup.id)
-            } label: {
-                Label("立即刷新选股", systemImage: "arrow.clockwise")
-                    .font(.system(size: 14, weight: .medium))
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(AppColors.accent).foregroundColor(.white)
-                    .cornerRadius(10)
-            }
-            .buttonStyle(.plain)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let hasMatches = model.currentGroup.cachedMatches != nil
+        return EmptyStateView(icon: "function",
+                              title: hasMatches ? "暂无符合条件的股票" : "尚未选股",
+                              subtitle: hasMatches
+                                  ? "可以修改公式阈值或再次刷新查看最新结果"
+                                  : "点击右上角「刷新选股」即可按公式计算所有股票的最新一期信号",
+                              style: .fullScreen,
+                              iconColor: AppColors.accent,
+                              actionTitle: "立即刷新选股",
+                              actionIcon: "arrow.clockwise",
+                              actionFilled: true,
+                              action: {
+            model.refreshFormulaGroup(id: model.currentGroup.id)
+        })
     }
 
     private var loadingView: some View {
@@ -1047,7 +1038,7 @@ struct FavoritesSheets: ViewModifier {
     @ViewBuilder
     private var rowMenuLayers: some View {
         if let target = model.rowMenuTarget {
-            FavoritesOverlayCard(onDismiss: { closeRowMenu() }) {
+            DismissibleOverlayCard(onDismiss: { closeRowMenu() }) {
                 FavoritesRowMenuPanel(title: target.meta.name,
                                       subtitle: target.meta.displayCode,
                                       items: model.rowMenuItems(for: target,
@@ -1061,7 +1052,7 @@ struct FavoritesSheets: ViewModifier {
             }
         }
         if let target = model.noteEditorTarget {
-            FavoritesOverlayCard(onDismiss: { closeNoteEditor() }) {
+            DismissibleOverlayCard(onDismiss: { closeNoteEditor() }) {
                 FavoritesNoteSheet(meta: target.meta,
                                    initialText: model.fav.note(for: target.meta.id) ?? "",
                                    onSave: { text in
@@ -1076,7 +1067,7 @@ struct FavoritesSheets: ViewModifier {
             }
         }
         if let target = model.batchNoteTarget, let first = target.metas.first {
-            FavoritesOverlayCard(onDismiss: { closeBatchNote() }) {
+            DismissibleOverlayCard(onDismiss: { closeBatchNote() }) {
                 FavoritesNoteSheet(meta: first,
                                    initialText: "",
                                    titleOverride: "批量备注 · \(target.count) 只",
@@ -1093,7 +1084,7 @@ struct FavoritesSheets: ViewModifier {
             }
         }
         if let target = model.batchAlertTarget {
-            FavoritesOverlayCard(onDismiss: { closeBatchAlert() }) {
+            DismissibleOverlayCard(onDismiss: { closeBatchAlert() }) {
                 FavoritesBatchAlertSheet(metas: target.metas,
                                          onApply: { compareUp, price in
                                              closeBatchAlert()

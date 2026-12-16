@@ -232,27 +232,14 @@ private struct MarketTileModeSwitch: View {
     @ObservedObject var model: MarketPageModel
 
     var body: some View {
-        HStack(spacing: 2) {
-            segment("磁贴", active: model.showsTileMode) { model.toggleTileMode(true) }
-            segment("表格", active: !model.showsTileMode) { model.toggleTileMode(false) }
+        SegmentedBar(options: [
+            SegmentedOption(id: "tile", title: "磁贴"),
+            SegmentedOption(id: "table", title: "表格")
+        ], selectedID: model.showsTileMode ? "tile" : "table", style: .blueFill, itemWidth: 54) { id in
+            model.toggleTileMode(id == "tile")
         }
         .background(AppColors.sidebarBackground)
         .cornerRadius(10)
-    }
-
-    /// 分段按钮：视觉 36pt，纵向补 4pt → 命中区 44pt
-    private func segment(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(active ? .white : AppColors.textSecondary)
-                .frame(width: 54, height: 36)
-                .background(RoundedRectangle(cornerRadius: 8)
-                    .fill(active ? AppColors.accent : Color.clear))
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 

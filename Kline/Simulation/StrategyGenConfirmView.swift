@@ -290,17 +290,8 @@ struct StrategyGenConfirmView: View {
     // MARK: - 通用卡片
 
     private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(AppColors.textPrimary)
-            VStack(alignment: .leading, spacing: 10) {
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(AppColors.cardBackground)
-            .cornerRadius(12)
+        ContentPanelCard(title) {
+            content()
         }
     }
 

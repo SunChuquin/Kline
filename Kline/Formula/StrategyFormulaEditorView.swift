@@ -1272,45 +1272,14 @@ struct StrategyFormulaEditorView: View {
 
     /// 交易指令里的二/三选一分段（选中态白色药丸 + 选中色文字，命中区 ≥44pt）
     private func tradeSegment(_ options: [TradeChipOption], onTap: @escaping (String) -> Void) -> some View {
-        HStack(spacing: 4) {
-            ForEach(options) { opt in
-                Button {
-                    onTap(opt.id)
-                } label: {
-                    Text(opt.title)
-                        .font(.system(size: 13, weight: opt.selected ? .semibold : .regular))
-                        .foregroundColor(opt.selected ? (opt.tint ?? AppColors.textPrimary) : AppColors.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .background(opt.selected ? AppColors.pageBackground : Color.clear)
-                        .cornerRadius(8)
-                        .shadow(color: opt.selected ? Color.black.opacity(0.1) : Color.clear,
-                                radius: 2, y: 1)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(Color(uiColor: .systemGray6))
-        .cornerRadius(8)
+        SegmentedBar(options: options.map { opt in
+            SegmentedOption(id: opt.id, title: opt.title, selected: opt.selected, tint: opt.tint)
+        }, style: .tradePill) { onTap($0) }
     }
 
     /// 小 chip（选中蓝底白字，命中区 ≥44pt）
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .white : AppColors.textPrimary)
-                .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(selected ? AppColors.accent : Color(uiColor: .systemGray6))
-                .cornerRadius(8)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        SelectableChip(title: title, isSelected: selected, style: .rounded, action: action)
     }
 
     /// 纯数值文案：整数不带小数，非整数最多两位且去掉尾随 0（金额输入框回显用）

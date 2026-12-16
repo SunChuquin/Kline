@@ -418,18 +418,14 @@ struct TrainingSetupSheet: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("trainingSetup.cancel")
 
-            Button { Task { await startTraining() } } label: {
-                Text("开始训练")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(canStart ? .white : AppColors.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(canStart ? AppColors.accent : AppColors.cardHoverBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            PrimaryActionButton(title: "开始训练",
+                                isEnabled: canStart,
+                                height: 44,
+                                cornerRadius: 12,
+                                fontSize: 15,
+                                accessibilityIdentifier: "trainingSetup.start") {
+                Task { await startTraining() }
             }
-            .buttonStyle(.plain)
-            .disabled(!canStart)
-            .accessibilityIdentifier("trainingSetup.start")
         }
         .padding(16)
     }
@@ -437,22 +433,11 @@ struct TrainingSetupSheet: View {
     // MARK: - 小组件
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundColor(AppColors.textSecondary)
+        SettingsSectionTitle(text)
     }
 
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .white : AppColors.textPrimary)
-                .padding(.horizontal, 14)
-                .frame(height: 32)
-                .background(selected ? AppColors.accent : AppColors.pageBackground)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        SelectableChip(title: title, isSelected: selected, style: .capsule, action: action)
     }
 
     /// 卡片滚动区高度：随屏幕自适应，避免小屏溢出

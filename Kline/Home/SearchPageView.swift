@@ -210,16 +210,7 @@ struct SearchPageView: View {
     /// 选中态用于「股票类型」（蓝底白字），热门搜索恒为未选中态。
     private func chip(_ title: String, selected: Bool = false,
                       action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .foregroundColor(selected ? .white : AppColors.textPrimary)
-                .padding(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                .background(selected ? AppColors.accent : AppColors.cardHoverBackground)
-                .cornerRadius(20)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        SelectableChip(title: title, isSelected: selected, style: .search, action: action)
     }
 
     // MARK: - 关键字结果
@@ -316,16 +307,7 @@ struct SearchPageView: View {
 
     /// 空态：加载中给转圈，已完成给纯文案
     private func emptyState(_ text: String, showsSpinner: Bool) -> some View {
-        VStack(spacing: 16) {
-            if showsSpinner {
-                ProgressView()
-                    .padding()
-            }
-            Text(text)
-                .foregroundColor(AppColors.textTertiary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 50)
+        EmptyStateView(icon: nil, title: text, style: .search, showsSpinner: showsSpinner)
     }
 
     // MARK: - 长按面板 / 弹窗（与行情页同一套组件与文案）
@@ -333,7 +315,7 @@ struct SearchPageView: View {
     @ViewBuilder
     private var rowMenuLayers: some View {
         if let target = model.rowMenuTarget {
-            FavoritesOverlayCard(onDismiss: { closeRowMenu() }) {
+            DismissibleOverlayCard(onDismiss: { closeRowMenu() }) {
                 FavoritesRowMenuPanel(title: target.meta.name,
                                       subtitle: target.meta.displayCode,
                                       items: model.rowMenuItems(for: target),
@@ -345,7 +327,7 @@ struct SearchPageView: View {
             }
         }
         if let target = model.noteEditorTarget {
-            FavoritesOverlayCard(onDismiss: { closeNoteEditor() }) {
+            DismissibleOverlayCard(onDismiss: { closeNoteEditor() }) {
                 FavoritesNoteSheet(meta: target.meta,
                                    initialText: FavoritesStore.shared.note(for: target.meta.id) ?? "",
                                    onSave: { text in
@@ -360,7 +342,7 @@ struct SearchPageView: View {
             }
         }
         if !model.alertSheetTargets.isEmpty {
-            FavoritesOverlayCard(onDismiss: { closeAlertSheet() }) {
+            DismissibleOverlayCard(onDismiss: { closeAlertSheet() }) {
                 FavoritesBatchAlertSheet(metas: model.alertSheetTargets,
                                          onApply: { compareUp, price in
                                              let targets = model.alertSheetTargets

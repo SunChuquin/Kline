@@ -22,20 +22,7 @@ struct LayoutDropdownButton: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.15)) { isOpen.toggle() }
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "rectangle.split.3x1")
-                    .font(.system(size: 12))
-                Text(title)
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-            }
-            .foregroundColor(AppColors.accent)
-        }
-        .buttonStyle(.plain)
-        .frame(height: 28)
+        OptionsTriggerButton(icon: "rectangle.split.3x1", title: title, isOpen: $isOpen)
     }
 }
 
@@ -70,13 +57,9 @@ struct QuickPanelLayoutSettingRow: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("快捷面板布局")
-                .font(.system(size: 16))
-            Spacer(minLength: 12)
+        SettingsControlRow(title: "快捷面板布局") {
             LayoutDropdownButton(title: store.panelLayout.shortTitle, isOpen: $isOpen)
         }
-        .frame(minHeight: 36)
     }
 }
 
@@ -86,13 +69,9 @@ struct SimulationLayoutSettingRow: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("模拟页布局")
-                .font(.system(size: 16))
-            Spacer(minLength: 12)
+        SettingsControlRow(title: "模拟页布局") {
             LayoutDropdownButton(title: store.simulationLayout.shortTitle, isOpen: $isOpen)
         }
-        .frame(minHeight: 36)
     }
 }
 
@@ -102,13 +81,9 @@ struct FavoritesLayoutSettingRow: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("自选页布局")
-                .font(.system(size: 16))
-            Spacer(minLength: 12)
+        SettingsControlRow(title: "自选页布局") {
             LayoutDropdownButton(title: store.favoritesLayout.shortTitle, isOpen: $isOpen)
         }
-        .frame(minHeight: 36)
     }
 }
 
@@ -118,13 +93,9 @@ struct MarketLayoutSettingRow: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("行情页布局")
-                .font(.system(size: 16))
-            Spacer(minLength: 12)
+        SettingsControlRow(title: "行情页布局") {
             LayoutDropdownButton(title: store.marketLayout.shortTitle, isOpen: $isOpen)
         }
-        .frame(minHeight: 36)
     }
 }
 
@@ -134,13 +105,9 @@ struct HomeLayoutSettingRow: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("首页布局")
-                .font(.system(size: 16))
-            Spacer(minLength: 12)
+        SettingsControlRow(title: "首页布局") {
             LayoutDropdownButton(title: store.homeLayout.shortTitle, isOpen: $isOpen)
         }
-        .frame(minHeight: 36)
     }
 }
 
@@ -149,10 +116,7 @@ struct LayoutEditorSettingRow: View {
     var onOpen: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("布局编辑器")
-                .font(.system(size: 16))
-            Spacer(minLength: 12)
+        SettingsControlRow(title: "布局编辑器", minHeight: 44) {
             HStack(spacing: 3) {
                 Text("首页")
                     .font(.system(size: 12))
@@ -161,7 +125,6 @@ struct LayoutEditorSettingRow: View {
             }
             .foregroundColor(AppColors.accent)
         }
-        .frame(minHeight: 44)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }
     }

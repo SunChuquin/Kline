@@ -17,65 +17,6 @@ struct TopBarHeightPreferenceKey: PreferenceKey {
     }
 }
 
-/// 双联动分界线：独立持有拖动状态。
-/// 拖动中只更新本视图自身的 @State（只重画这条分隔线，实时跟随手指），
-/// 不触碰左右 K 线图宽度，因此不影响图表手势、也不会因拖动反复重渲染重型图表；
-/// 松手才通过 onCommit 把最终比例一次性写回 config（图表随之调整）。
-struct DualSplitDivider: View {
-    /// 左右总宽
-    let totalWidth: CGFloat
-    /// 当前已提交的该分隔线位置（手势开始基准）
-    let committed: Double
-    /// 该分隔线允许的最小/最大位置（由相邻分隔线约束，避免越界翻转）
-    let minLimit: Double
-    let maxLimit: Double
-    /// 松手回调：把最终位置写回持久状态
-    let onCommit: (Double) -> Void
-
-    /// 分界线宽度
-    private let handleWidth: CGFloat = 14
-    /// 拖动中实时显示的位置（持久提交前的临时值）；非拖动时保持 committed
-    @State private var dragRatio: Double?
-
-    var body: some View {
-        let shownRatio = dragRatio ?? committed
-        GeometryReader { geo in
-            let posY = geo.size.height / 2
-            Rectangle()
-                .fill(AppColors.textTertiary.opacity(0.35))
-                .overlay(
-                    Image(systemName: "circle.fill")
-                        .font(.system(size: 5))
-                        .foregroundColor(AppColors.textTertiary.opacity(0.7))
-                )
-                // 关键顺序：先固定手柄条 14pt 宽（高填满父）
-                .frame(width: handleWidth, height: geo.size.height)
-                // 命中区 = 这个 14pt × fullHeight 的手柄条本身（精确、不越界）
-                .contentShape(Rectangle())
-                // 手势绑定在手柄条上：每条分隔线只响应自己手柄区域的拖动
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            let usable = max(totalWidth - handleWidth, 1.0)
-                            let delta = Double(value.translation.width / usable)
-                            dragRatio = clamp(committed + delta, minLimit, maxLimit)
-                        }
-                        .onEnded { value in
-                            let usable = max(totalWidth - handleWidth, 1.0)
-                            let delta = Double(value.translation.width / usable)
-                            onCommit(clamp(committed + delta, minLimit, maxLimit))
-                            dragRatio = nil
-                        }
-                )
-                // 最后再定位：把上面那块 14pt 手柄条（带着它自己的手势）平移到对应 x
-                .position(x: totalWidth * CGFloat(shownRatio), y: posY)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { min(hi, max(lo, v)) }
-}
-
 /// 全局详情页路由：在根视图以全屏 overlay 呈现 K 线详情，避免 fullScreenCover 偶发白屏
 final class DetailRouter: ObservableObject {
     static let shared = DetailRouter()
@@ -1378,7 +1319,7 @@ struct KlineDetailView: View {
     private func settingsOverlay(geometry: GeometryProxy) -> some View {
         ZStack {
             VStack(spacing: 0) {
-                settingsHeader(title: "K线设置") {
+                SettingsPanelHeader(title: "K线设置") {
                     withAnimation { showSettings = false }
                 }
 
@@ -1418,7 +1359,7 @@ struct KlineDetailView: View {
     }
 
     private func settingsSidebar(width: CGFloat) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        PageSidebar(width: width, background: AppColors.sidebarBackground) {
             VStack(spacing: 4) {
                 ForEach(SettingsSection.allCases) { section in
                     settingsSidebarItem(section)
@@ -1427,36 +1368,32 @@ struct KlineDetailView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 12)
         }
-        .frame(width: width)
-        .background(AppColors.sidebarBackground)
     }
 
     /// 单个分类项：线性图标 + 名称；选中项蓝色文字/图标 + 深蓝灰圆角底
     private func settingsSidebarItem(_ section: SettingsSection) -> some View {
-        let selected = selectedSettingsSection == section
-        return Button {
+        SidebarRow(icon: section.icon,
+                   title: section.title,
+                   isSelected: selectedSettingsSection == section,
+                   height: 56,
+                   horizontalPadding: 12,
+                   cornerRadius: 12,
+                   spacing: 10,
+                   iconSize: 16,
+                   iconWeight: .medium,
+                   iconWidth: 22,
+                   fontSize: 15,
+                   unselectedWeight: .regular,
+                   selectedWeight: .semibold,
+                   selectedBackground: AppColors.selectedBackground,
+                   selectedTitleColor: AppColors.accent,
+                   unselectedTitleColor: AppColors.textPrimary,
+                   selectedIconColor: AppColors.accent,
+                   unselectedIconColor: AppColors.textPrimary,
+                   minimumScaleFactor: 0.8,
+                   action: {
             withAnimation(.easeOut(duration: 0.15)) { selectedSettingsSection = section }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: section.icon)
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 22)
-                Text(section.title)
-                    .font(.system(size: 15, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
-            }
-            .foregroundColor(selected ? AppColors.accent : AppColors.textPrimary)
-            .padding(.horizontal, 12)
-            .frame(height: 56)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(selected ? AppColors.selectedBackground : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        })
     }
 
     /// 窄屏：顶部横向分类条（替代左侧栏，功能不丢）
@@ -1522,46 +1459,46 @@ struct KlineDetailView: View {
     private var settingsSectionGroups: some View {
         switch selectedSettingsSection {
         case .general:
-            stGroupedCard {
-                stSelectionRow(title: "行情周期",
-                               value: config.selectedPeriod.rawValue) {
+            SettingsGroupCard {
+                SettingsSelectionRow(title: "行情周期",
+                                     value: config.selectedPeriod.rawValue) {
                     DebugLogger.shared.log("[settings] 点击「行情周期」行")
                     activeSettingsPicker = .period
                 }
-                stDivider()
-                stSelectionRow(title: "联动视图数量",
-                               value: linkedViewCount.label) {
+                SettingsInsetDivider(leadingInset: 20)
+                SettingsSelectionRow(title: "联动视图数量",
+                                     value: linkedViewCount.label) {
                     DebugLogger.shared.log("[settings] 点击「联动视图数量」行")
                     activeSettingsPicker = .viewCount
                 }
             }
         case .display:
-            stGroupedCard {
-                stSelectionRow(title: "K线类型",
-                               value: config.chartStyle.rawValue) {
+            SettingsGroupCard {
+                SettingsSelectionRow(title: "K线类型",
+                                     value: config.chartStyle.rawValue) {
                     DebugLogger.shared.log("[settings] 点击「K线类型」行")
                     activeSettingsPicker = .chartStyle
                 }
-                stDivider()
-                stToggleRow(title: "跳空缺口",
-                            subtitle: "在 K 线之间标出跳空缺口区域",
-                            isOn: $config.displaySettings.showGap)
-                stDivider()
-                stToggleRow(title: "缺口回补后消失",
-                            subtitle: "开启时缺口被回补后整体隐藏；关闭时仅截止，保留形成区",
-                            isOn: $config.displaySettings.gapDisappearAfterFill)
-                stDivider()
-                stToggleRow(title: "最新价线",
-                            subtitle: "在最新收盘价位置绘制水平虚线",
-                            isOn: $config.displaySettings.showLatestPriceLine)
-                stDivider()
-                stToggleRow(title: "指标不挤压K线",
-                            subtitle: "主图价格范围仅按 K 线计算；关闭后指标线会撑大范围",
-                            isOn: $config.displaySettings.indicatorNotSqueezeKline)
-                stDivider()
-                stToggleRow(title: "裸 K",
-                            subtitle: "开启后只显示 K 线、隐藏全部主图指标",
-                            isOn: $config.showBareK)
+                SettingsInsetDivider(leadingInset: 20)
+                SettingsToggleRow(title: "跳空缺口",
+                                  subtitle: "在 K 线之间标出跳空缺口区域",
+                                  isOn: $config.displaySettings.showGap)
+                SettingsInsetDivider(leadingInset: 20)
+                SettingsToggleRow(title: "缺口回补后消失",
+                                  subtitle: "开启时缺口被回补后整体隐藏；关闭时仅截止，保留形成区",
+                                  isOn: $config.displaySettings.gapDisappearAfterFill)
+                SettingsInsetDivider(leadingInset: 20)
+                SettingsToggleRow(title: "最新价线",
+                                  subtitle: "在最新收盘价位置绘制水平虚线",
+                                  isOn: $config.displaySettings.showLatestPriceLine)
+                SettingsInsetDivider(leadingInset: 20)
+                SettingsToggleRow(title: "指标不挤压K线",
+                                  subtitle: "主图价格范围仅按 K 线计算；关闭后指标线会撑大范围",
+                                  isOn: $config.displaySettings.indicatorNotSqueezeKline)
+                SettingsInsetDivider(leadingInset: 20)
+                SettingsToggleRow(title: "裸 K",
+                                  subtitle: "开启后只显示 K 线、隐藏全部主图指标",
+                                  isOn: $config.showBareK)
             }
         }
     }
@@ -1615,97 +1552,6 @@ struct KlineDetailView: View {
                 onClose: { activeSettingsPicker = nil }
             )
         }
-    }
-
-    // MARK: - 设置面板构建块（统一尺寸 / 内边距 / 圆角）
-
-    /// 顶部导航栏：左「完成」/ 中标题（18 semibold）/ 右留空，底部 1px 低对比分割线
-    private func settingsHeader(title: String, onClose: @escaping () -> Void) -> some View {
-        ZStack {
-            Text(title)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(AppColors.textPrimary)
-                .frame(maxWidth: .infinity, alignment: .center)
-            HStack {
-                Button(action: onClose) {
-                    Text("完成")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(AppColors.accent)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            .padding(.horizontal, 22)
-        }
-        .frame(height: 64)
-        .background(AppColors.pageBackground)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(AppColors.separator).frame(height: 0.5)
-        }
-    }
-
-    /// 分组卡片：深灰蓝底 + 圆角 12、无阴影；左右边距由内容区统一控制（此处不再叠加）
-    private func stGroupedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            content()
-        }
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
-    }
-
-    /// 卡片内分隔线：统一使用语义分割色，左侧缩进 20 与行内容对齐
-    private func stDivider() -> some View {
-        Rectangle()
-            .fill(AppColors.separator)
-            .frame(height: 0.5)
-            .padding(.leading, 20)
-    }
-
-    /// 普通选择行：名称 + 当前值 + 右箭头，整行可点，行高 64
-    private func stSelectionRow(title: String, value: String, onTap: @escaping () -> Void) -> some View {
-        Button(action: onTap) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 17))
-                    .foregroundColor(AppColors.textPrimary)
-                Spacer(minLength: 12)
-                Text(value)
-                    .font(.system(size: 15))
-                    .foregroundColor(AppColors.textSecondary)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AppColors.textTertiary)
-            }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 64)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// 开关行：左两行（名称 + 说明）+ 右侧 Switch（蓝色开启），行高约 74
-    private func stToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.system(size: 17))
-                    .foregroundColor(AppColors.textPrimary)
-                Text(subtitle)
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 12)
-            Toggle("", isOn: isOn.animation())
-                .labelsHidden()
-                .tint(AppColors.accent)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        .frame(minHeight: 74)
     }
 
     private func chartView(series: ChartSeries, period: KlinePeriod, linked: Bool, isolated: Bool = false,

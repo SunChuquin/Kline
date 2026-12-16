@@ -224,13 +224,8 @@ struct CommonListCard: View {
 /// 条目为空时的可诊断提示（不静默空白）
 private struct CommonEmptyHint: View {
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "rectangle.dashed")
-                .font(.system(size: 13))
-            Text("暂无条目：在检查器里填写「条目」（每行一条）")
-                .font(.system(size: 12))
-        }
-        .foregroundColor(AppColors.textSecondary)
-        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        EmptyStateView(icon: "rectangle.dashed",
+                       title: "暂无条目：在检查器里填写「条目」（每行一条）",
+                       style: .inline)
     }
 }

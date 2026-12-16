@@ -620,24 +620,16 @@ struct SimCondEditorView: View {
     // MARK: - 通用行容器 / 输入控件
 
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) { content() }
-            .padding(.horizontal, 14)
-            .background(RoundedRectangle(cornerRadius: 10).fill(AppColors.cardBackground))
-            .padding(.horizontal, 16)
+        SettingsGroupCard(cornerRadius: 10,
+                          outerHorizontalPadding: 16,
+                          contentHorizontalPadding: 14,
+                          spacing: 0) {
+            content()
+        }
     }
 
     private func hintRow(_ text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "info.circle")
-                .font(.system(size: 10))
-                .foregroundColor(AppColors.textTertiary)
-            Text(text)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 7)
+        SettingsHintRow(text: text)
     }
 
     private func segmentedRow(_ label: String, options: [TradeSegOption], width: CGFloat = 240,

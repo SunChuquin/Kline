@@ -45,29 +45,11 @@ struct HomeView: View {
                 // 配置不可用 → 回落硬编码布局视图（保底）
                 switch layoutStore.homeLayout {
                 case .b:
-                    HomeLayoutBView(model: model, onSelectTab: onSelectTab, onSearch: onSearch,
-                                    onOpenFormula: onOpenFormula, onOpenCondOrder: onOpenCondOrder,
-                                    onOpenAlertRecords: onOpenAlertRecords,
-                                    onOpenLayoutEditor: onOpenLayoutEditor,
-                                    onOpenLANSync: { overlayTarget = .lanSync },
-                                    onOpenPythonLab: { overlayTarget = .pythonLab },
-                                    onProfile: onProfile)
+                    HomeLayoutBView(model: model, actions: entryActions)
                 case .c:
-                    HomeLayoutCView(model: model, onSelectTab: onSelectTab, onSearch: onSearch,
-                                    onOpenFormula: onOpenFormula, onOpenCondOrder: onOpenCondOrder,
-                                    onOpenAlertRecords: onOpenAlertRecords,
-                                    onOpenLayoutEditor: onOpenLayoutEditor,
-                                    onOpenLANSync: { overlayTarget = .lanSync },
-                                    onOpenPythonLab: { overlayTarget = .pythonLab },
-                                    onProfile: onProfile)
+                    HomeLayoutCView(model: model, actions: entryActions)
                 case .d:
-                    HomeLayoutDView(model: model, onSelectTab: onSelectTab, onSearch: onSearch,
-                                    onOpenFormula: onOpenFormula, onOpenCondOrder: onOpenCondOrder,
-                                    onOpenAlertRecords: onOpenAlertRecords,
-                                    onOpenLayoutEditor: onOpenLayoutEditor,
-                                    onOpenLANSync: { overlayTarget = .lanSync },
-                                    onOpenPythonLab: { overlayTarget = .pythonLab },
-                                    onProfile: onProfile)
+                    HomeLayoutDView(model: model, actions: entryActions)
                 }
             }
         }
@@ -89,29 +71,26 @@ struct HomeView: View {
                             for: PageLayoutConfigStore.homePage)?.root
     }
 
+    /// 三档硬编码布局与配置渲染共用的入口动作集合
+    private var entryActions: HomeEntryActions {
+        HomeEntryActions(onSelectTab: onSelectTab,
+                         onSearch: onSearch,
+                         onOpenFormula: onOpenFormula,
+                         onOpenCondOrder: onOpenCondOrder,
+                         onOpenAlertRecords: onOpenAlertRecords,
+                         onOpenLayoutEditor: onOpenLayoutEditor,
+                         onOpenLANSync: { overlayTarget = .lanSync },
+                         onOpenPythonLab: { overlayTarget = .pythonLab },
+                         onProfile: onProfile)
+    }
+
     /// 构建配置渲染上下文（数据模型 + 容器注入的入口闭包）
     private func makeContext() -> HomeLayoutContext {
         HomeLayoutContext(model: model, onProfile: onProfile,
-                          onEntry: perform, onSelectTab: onSelectTab)
+                          onEntry: { entryActions.perform($0) }, onSelectTab: onSelectTab)
     }
 
     // MARK: - 入口动作（三档共用；索引与 ContentView.menuItems 一致：自选 1 / 行情 2 / 模拟 3）
-
-    /// 快捷入口动作映射（与各档布局视图的 perform(_:) 逐项一致）
-    private func perform(_ kind: HomeEntryKind) {
-        switch kind {
-        case .search: onSearch()
-        case .tech, .picker, .strategy:
-            if let fk = kind.formulaKind { onOpenFormula(fk) }
-        case .condOrder: onOpenCondOrder()
-        case .profile: onProfile()
-        case .alertRecords: onOpenAlertRecords()
-        case .training: TrainingSetupRouter.shared.isPresented = true
-        case .layoutEditor: onOpenLayoutEditor()
-        case .lanSync: overlayTarget = .lanSync
-        case .pythonLab: overlayTarget = .pythonLab
-        }
-    }
 
     private func onSelectTab(_ index: Int) {
         selectedTab = index

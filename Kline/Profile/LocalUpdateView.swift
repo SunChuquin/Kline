@@ -133,39 +133,30 @@ struct LocalUpdateView: View {
 
     /// 「本地更新」卡片组（原有两条状态行，规格不变）
     private var localUpdateSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // 卡片组标题：与行情表设置的分组标题同规格（13 semibold 灰、左对齐卡片边缘）
-            Text("本地更新")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(AppColors.textSecondary)
-
-            VStack(spacing: 0) {
-                statusRow(title: "在线服务",
-                          enabled: !serverOK && !serverProbing,
-                          action: reconnectServer) {
-                    Image(systemName: serverIcon.0)
-                        .font(.system(size: 18))
-                        .foregroundColor(serverIcon.1)
-                }
-
-                Divider()
-
-                statusRow(title: remoteTitle,
-                          enabled: remoteTappable,
-                          action: onRemoteRowTap) {
-                    remoteStatusIcon
-                }
-
-                Divider()
-
-                statusRow(title: engineTitle,
-                          enabled: engineTappable,
-                          action: onEngineRowTap) {
-                    engineStatusIcon
-                }
+        SettingsGroupCard(title: "本地更新") {
+            statusRow(title: "在线服务",
+                      enabled: !serverOK && !serverProbing,
+                      action: reconnectServer) {
+                Image(systemName: serverIcon.0)
+                    .font(.system(size: 18))
+                    .foregroundColor(serverIcon.1)
             }
-            .background(AppColors.cardBackground)
-            .cornerRadius(12)
+
+            SettingsInsetDivider(leadingInset: 0, usesSystemDivider: true)
+
+            statusRow(title: remoteTitle,
+                      enabled: remoteTappable,
+                      action: onRemoteRowTap) {
+                remoteStatusIcon
+            }
+
+            SettingsInsetDivider(leadingInset: 0, usesSystemDivider: true)
+
+            statusRow(title: engineTitle,
+                      enabled: engineTappable,
+                      action: onEngineRowTap) {
+                engineStatusIcon
+            }
         }
     }
 
@@ -175,20 +166,9 @@ struct LocalUpdateView: View {
     private func statusRow<Icon: View>(title: String, enabled: Bool,
                                        action: @escaping () -> Void,
                                        @ViewBuilder icon: () -> Icon) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Text(title)
-                    .font(.system(size: 16))
-                Spacer(minLength: 12)
-                icon()
-                    .frame(width: 24, height: 24)
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 48)
-            .contentShape(Rectangle())
+        SettingsStatusRow(title: title, enabled: enabled, action: action) {
+            icon()
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
     }
 
     /// 在线服务行：黄「=」探测中 / 绿勾在线 / 红叉离线

@@ -610,50 +610,18 @@ struct FormulaCenterView: View {
     // MARK: - 通用小组件
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundColor(AppColors.textTertiary)
+        SettingsSectionTitle(text, color: AppColors.textTertiary)
     }
 
     private func infoBanner(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11))
-            .foregroundColor(AppColors.textTertiary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(AppColors.cardBackground)
-            .cornerRadius(8)
+        InfoBanner(text: text)
     }
 
     private func emptyCard(_ title: String, _ subtitle: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: "function")
-                .font(.system(size: 32)).foregroundColor(AppColors.textTertiary.opacity(0.5))
-            Text(title)
-                .font(.system(size: 15)).foregroundColor(AppColors.textTertiary)
-            Text(subtitle)
-                .font(.system(size: 12)).foregroundColor(AppColors.textTertiary.opacity(0.8))
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28).padding(.horizontal, 16)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
+        EmptyStateView(icon: "function", title: title, subtitle: subtitle, style: .card)
     }
 
     private func newButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "plus").font(.system(size: 14, weight: .semibold))
-                Text(title).font(.system(size: 15, weight: .medium))
-            }
-            .foregroundColor(AppColors.accent)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .background(AppColors.cardBackground)
-            .cornerRadius(12)
-        }
-        .buttonStyle(.plain)
+        CardActionButton(title: title, icon: "plus", action: action)
     }
 }

@@ -140,16 +140,7 @@ struct MarketEmptyStateView: View {
     let message: String
     var subtitle: String? = nil
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 46)).foregroundColor(AppColors.textTertiary)
-            Text(message).font(.system(size: 15)).foregroundColor(AppColors.textPrimary)
-            if let s = subtitle {
-                Text(s).font(.system(size: 13)).foregroundColor(AppColors.textSecondary)
-                    .multilineTextAlignment(.center).padding(.horizontal, 24)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyStateView(icon: icon, title: message, subtitle: subtitle)
     }
 }
 

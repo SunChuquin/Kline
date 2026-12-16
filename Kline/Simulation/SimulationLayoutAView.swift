@@ -361,27 +361,9 @@ struct SimulationLayoutAView: View {
     /// 「新建账户」弹窗挂在本行（与工作区的「修改委托价」弹窗分开宿主，避免同视图多 alert 冲突）
     private var accountAnchorRow: some View {
         HStack(spacing: 8) {
-            Button {
+            CompactDrawerAnchor(title: store.accountName(id: store.queryAccountID), spacing: 5) {
                 accountDrawerActive.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(AppColors.textSecondary)
-                    Text(store.accountName(id: store.queryAccountID))
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(AppColors.textPrimary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(AppColors.textSecondary)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            // 低布局优先级：空间不足时优先压缩账户名（截断显示），行内其余内容保持完整
-            .layoutPriority(-1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)

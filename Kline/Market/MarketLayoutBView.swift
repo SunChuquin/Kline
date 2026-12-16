@@ -175,7 +175,9 @@ struct MarketCategorySidebar: View {
     static let width: CGFloat = 200
 
     var body: some View {
-        ScrollView {
+        PageSidebar(width: Self.width,
+                    background: AppColors.cardBackground,
+                    showsIndicators: true) {
             VStack(spacing: 0) {
                 ForEach(TopField.allCases) { field in
                     sectionHeader(field)
@@ -186,7 +188,6 @@ struct MarketCategorySidebar: View {
             }
             .padding(.vertical, 6)
         }
-        .background(AppColors.cardBackground)
     }
 
     /// 一级分区标题行：小字灰色，非「条目」语义；保留 `market.topMenu.<一级名>` 标识，
@@ -238,26 +239,27 @@ private struct MarketCategoryRow: View {
     let selected: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: Self.icon(for: item))
-                .font(.system(size: 14))
-                .foregroundColor(selected ? AppColors.accent : AppColors.textSecondary)
-                .frame(width: 24)
-            Text(item.title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(selected ? AppColors.accent : AppColors.textPrimary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Text(item.badge ?? "-")
-                .font(.system(size: 11.5))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 44)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? AppColors.accent.opacity(0.12) : Color.clear)
-        .cornerRadius(9)
+        SidebarRow(icon: Self.icon(for: item),
+                   title: item.title,
+                   isSelected: selected,
+                   badge: item.badge ?? "-",
+                   height: 44,
+                   horizontalPadding: 10,
+                   cornerRadius: 9,
+                   spacing: 8,
+                   iconSize: 14,
+                   iconWeight: .regular,
+                   iconWidth: 24,
+                   fontSize: 13,
+                   unselectedWeight: .semibold,
+                   selectedWeight: .semibold,
+                   selectedBackground: AppColors.accent.opacity(0.12),
+                   selectedTitleColor: AppColors.accent,
+                   unselectedTitleColor: AppColors.textPrimary,
+                   selectedIconColor: AppColors.accent,
+                   unselectedIconColor: AppColors.textSecondary,
+                   badgeColor: AppColors.textSecondary,
+                   badgeFontSize: 11.5)
     }
 
     /// 条目图标（按二级分类区分）
@@ -312,27 +314,11 @@ private struct MarketWorkspaceBar: View {
     /// 收进抽屉，标识移驻入口（与自选 B 把 favorites.title 移驻分组入口同一处理）：
     /// 点「市场」即展开分类抽屉，语义与 A 档「点一级菜单展开二级」一致，UITest 锚点不丢
     private var categoryDrawerAnchor: some View {
-        Button {
+        CompactDrawerAnchor(title: model.currentCategoryTitle,
+                            spacing: 4,
+                            accessibilityIdentifier: "market.topMenu.\(model.topMenu.rawValue)") {
             drawerActive.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AppColors.textSecondary)
-                Text(model.currentCategoryTitle)
-                    .font(.system(size: 15, weight: .bold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(AppColors.textSecondary)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("market.topMenu.\(model.topMenu.rawValue)")
-        // 低布局优先级：空间不足时优先压缩分类名（截断显示），右侧工具按钮保持完整可点
-        .layoutPriority(-1)
     }
 }
 

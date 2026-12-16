@@ -68,30 +68,7 @@ struct FavoritesRowMenuItem: Identifiable {
 
 // MARK: - 容器层浮层包装
 
-/// 面板 / 弹窗的容器层包装：25% 黑遮罩（可点关闭）+ 居中卡片 + 统一转场与层级。
-/// 自选页与行情页共用，避免两处各写一份遮罩 / 动画 / zIndex；
-/// 卡片自身忽略键盘安全区（备注弹窗弹出键盘时不挤压面板）。
-struct FavoritesOverlayCard<Content: View>: View {
-    let onDismiss: () -> Void
-    private let content: Content
-
-    init(onDismiss: @escaping () -> Void, @ViewBuilder content: () -> Content) {
-        self.onDismiss = onDismiss
-        self.content = content()
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.25)
-                .ignoresSafeArea()
-                .onTapGesture { onDismiss() }
-            content
-        }
-        .transition(.opacity)
-        .zIndex(1000)
-        .ignoresSafeArea(.keyboard)
-    }
-}
+// 容器层弹层外壳统一使用 App/Components/OverlayComponents.swift 的 DismissibleOverlayCard。
 
 // MARK: - 长按操作面板
 
@@ -136,17 +113,7 @@ struct FavoritesRowMenuPanel: View {
             }
 
             Divider()
-            Button(action: onCancel) {
-                Text("取消")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(AppColors.accent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    // 视觉高度约 40pt，命中区补到 44pt（项目既有约定）
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            DoneActionButton(title: "取消", minHeight: 44, action: onCancel)
         }
         .frame(width: 260)
         .background(AppColors.cardBackground)
@@ -359,9 +326,11 @@ struct FavoritesBatchAlertSheet: View {
                 Text("触发规则")
                     .font(.system(size: 12))
                     .foregroundColor(AppColors.textSecondary)
-                HStack(spacing: 2) {
-                    segment("上穿", active: compareUp) { compareUp = true }
-                    segment("下穿", active: !compareUp) { compareUp = false }
+                SegmentedBar(options: [
+                    SegmentedOption(id: "up", title: "上穿"),
+                    SegmentedOption(id: "down", title: "下穿")
+                ], selectedID: compareUp ? "up" : "down", style: .blueFill, itemWidth: nil, fontSize: 13) { id in
+                    compareUp = (id == "up")
                 }
                 .background(AppColors.sidebarBackground)
                 .cornerRadius(10)
@@ -403,22 +372,6 @@ struct FavoritesBatchAlertSheet: View {
         .background(AppColors.cardBackground)
         .cornerRadius(14)
         .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
-    }
-
-    /// 分段按钮：与行情页 / 自选页同类分段切换一致（视觉 36pt，纵向补 4pt → 命中 44pt）
-    private func segment(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(active ? .white : AppColors.textSecondary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-                .background(RoundedRectangle(cornerRadius: 8)
-                    .fill(active ? AppColors.accent : Color.clear))
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     /// 弹窗按钮：合法数值才可点（非法时置灰 + 不用 disabled 避免吞掉命中区）

@@ -278,26 +278,16 @@ struct SimCondListView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "square.stack.3d.up")
-                .font(.system(size: 34))
-                .foregroundColor(AppColors.textTertiary)
-            Text(emptyText)
-                .font(.system(size: 13))
-                .foregroundColor(AppColors.textSecondary)
-            Button(action: startCreate) {
-                Text("新建条件单")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(AppColors.accent)
-                    .padding(.horizontal, 14)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppColors.accent, lineWidth: 1))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("condList.newEmpty")
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyStateView(icon: "square.stack.3d.up",
+                       title: emptyText,
+                       style: .fullScreen,
+                       iconSize: 34,
+                       titleFontSize: 13,
+                       titleColor: AppColors.textSecondary,
+                       spacing: 12,
+                       actionTitle: "新建条件单",
+                       actionAccessibilityIdentifier: "condList.newEmpty",
+                       action: { startCreate() })
     }
 
     private var emptyText: String {
@@ -311,72 +301,34 @@ struct SimCondListView: View {
     // MARK: 行卡片
 
     private func condRow(_ order: SimCondOrder) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(order.name)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(AppColors.textPrimary)
-                    .lineLimit(1)
-                Text(order.code)
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                // 「仅提醒」标记：触发不下单，便于与普通条件单区分（与状态标签同风格）
-                if order.directive.isAlertOnly {
-                    SimCondAlertBadge()
-                }
-                SimCondStatusTag(status: order.status)
-                inlineButton("编辑", tint: AppColors.accent) { openEditor(order) }
-                if order.status == .monitoring {
-                    inlineButton("撤销", tint: AppColors.textSecondary) { Task { await cancel(order) } }
-                }
-            }
-
-            HStack(spacing: 6) {
-                SimCondKindChip(kind: order.kind)
-                Text(SimRulesProjection.shared.conditionSummary(order))
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.textPrimary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-
-            Text(directiveLine(order))
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if order.kind.repeatable, let total = progressTotal(order) {
-                SimCondProgressBar(done: progressDone(order),
-                                   total: total,
-                                   triggered: order.triggeredCount,
-                                   unit: order.kind == .grid ? "档" : "批")
-            }
-
-            if !order.runtime.lastMessage.isEmpty, order.status != .monitoring {
-                Text(order.runtime.lastMessage)
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textSecondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        let progress: CondOrderProgress? = {
+            guard order.kind.repeatable, let total = progressTotal(order) else { return nil }
+            return CondOrderProgress(done: progressDone(order),
+                                     total: total,
+                                     triggered: order.triggeredCount,
+                                     unit: order.kind == .grid ? "档" : "批")
+        }()
+        var actions: [CondOrderCardAction] = [
+            CondOrderCardAction(title: "编辑", tint: AppColors.accent) { openEditor(order) }
+        ]
+        if order.status == .monitoring {
+            actions.append(CondOrderCardAction(title: "撤销", tint: AppColors.textSecondary) {
+                Task { await cancel(order) }
+            })
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(AppColors.cardBackground))
-        .contentShape(Rectangle())
-        .onTapGesture { presentation = .detail(order) }
-    }
-
-    /// 行内小按钮（SimInlineButton 本体高 22，这里补足 44×44 命中区）
-    private func inlineButton(_ title: String, tint: Color = AppColors.accent,
-                             action: @escaping () -> Void) -> some View {
-        SimInlineButton(title: title, tint: tint, action: action)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+        let message = (!order.runtime.lastMessage.isEmpty && order.status != .monitoring)
+            ? order.runtime.lastMessage : nil
+        return CondOrderCard(name: order.name,
+                             code: order.code,
+                             kind: order.kind,
+                             status: order.status,
+                             summary: SimRulesProjection.shared.conditionSummary(order),
+                             directiveLine: directiveLine(order),
+                             isAlertOnly: order.directive.isAlertOnly,
+                             progress: progress,
+                             message: message,
+                             actions: actions,
+                             onTap: { presentation = .detail(order) })
     }
 
     /// 指令行：普通单据 = 委托摘要；「仅提醒」= 提醒说明

@@ -122,31 +122,14 @@ struct FavoritesLayoutCView: View {
     
     /// 「卡片 / 表格」分段切换（当前态蓝底白字）
     private var modeSwitch: some View {
-        HStack(spacing: 2) {
-            segmentButton("卡片", active: model.showsCardMode) {
-                setCardMode(true)
-            }
-            segmentButton("表格", active: !model.showsCardMode) {
-                setCardMode(false)
-            }
+        SegmentedBar(options: [
+            SegmentedOption(id: "card", title: "卡片"),
+            SegmentedOption(id: "table", title: "表格")
+        ], selectedID: model.showsCardMode ? "card" : "table", style: .blueFill, itemWidth: 54) { id in
+            setCardMode(id == "card")
         }
         .background(AppColors.sidebarBackground)
         .cornerRadius(10)
-    }
-
-    /// 分段按钮：视觉 36pt，纵向补 4pt → 命中区 44pt
-    private func segmentButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(active ? .white : AppColors.textSecondary)
-                .frame(width: 54, height: 36)
-                .background(RoundedRectangle(cornerRadius: 8)
-                    .fill(active ? AppColors.accent : Color.clear))
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private func setCardMode(_ on: Bool) {

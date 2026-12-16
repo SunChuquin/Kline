@@ -44,70 +44,20 @@ struct FilterOptionsPanel: View {
     let onClose: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    Button {
-                        filterLabels = []
-                    } label: {
-                        HStack {
-                            Text("全部（不筛选）")
-                                .foregroundColor(AppColors.textPrimary)
-                            Spacer()
-                            if filterLabels.isEmpty {
-                                Image(systemName: "checkmark").foregroundColor(AppColors.accent)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Divider()
-                    ForEach(options) { opt in
-                        let on = filterLabels.contains(opt.label)
-                        Button {
-                            if on {
+        OptionListPanel(items: options,
+                        titleFor: { $0.label },
+                        isSelected: { filterLabels.contains($0.label) },
+                        onToggle: { opt in
+                            if filterLabels.contains(opt.label) {
                                 filterLabels.removeAll { $0 == opt.label }
                             } else {
                                 filterLabels.append(opt.label)
                             }
-                        } label: {
-                            HStack {
-                                Text(opt.label)
-                                    .foregroundColor(AppColors.textPrimary)
-                                Spacer()
-                                if on {
-                                    Image(systemName: "checkmark").foregroundColor(AppColors.accent)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Divider()
-                    }
-                }
-            }
-            .frame(maxHeight: 320)
-
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) { onClose() }
-            } label: {
-                Text("完成")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(AppColors.accent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .frame(width: 210)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
-        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+                        },
+                        onClose: onClose,
+                        includesAllOption: true,
+                        isAllSelected: filterLabels.isEmpty,
+                        onSelectAll: { filterLabels = [] })
     }
 }
 

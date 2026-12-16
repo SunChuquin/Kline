@@ -151,23 +151,12 @@ struct FavoritesLayoutBView: View {
     /// 探针用例按 staticTexts 查询，故用 onTapGesture 而非 Button——Button 会把
     /// 内部 Text 合并成按钮元素导致查询落空）
     private var groupDrawerAnchor: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(AppColors.textSecondary)
-            Text(model.currentGroup.name)
-                .font(.system(size: 15, weight: .bold))
-                .lineLimit(1)
-                .accessibilityIdentifier("favorites.title")
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(AppColors.textSecondary)
+        CompactDrawerAnchor(title: model.currentGroup.name,
+                            spacing: 4,
+                            titleAccessibilityIdentifier: "favorites.title",
+                            usesButton: false) {
+            groupDrawerActive.toggle()
         }
-        // 低布局优先级：空间不足时优先压缩分组名（截断显示），右侧工具按钮保持完整可点
-        .layoutPriority(-1)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .onTapGesture { groupDrawerActive.toggle() }
     }
 
     /// 刷新按钮（统一 IconButton）
@@ -321,12 +310,7 @@ struct FavoritesGroupSidebar: View {
             .padding(.horizontal, 14)
             .frame(height: 48)
 
-            Text("分组")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundColor(AppColors.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 5)
+            SidebarSectionLabel(text: "分组", horizontalPadding: 14, bottomPadding: 5)
 
             ScrollView {
                 LazyVStack(spacing: 2) {

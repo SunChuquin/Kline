@@ -182,77 +182,42 @@ struct TrainingCondListView: View {
     }
 
     private func emptyState(icon: String, text: String) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 34))
-                .foregroundColor(AppColors.textTertiary)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundColor(AppColors.textSecondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyStateView(icon: icon,
+                       title: text,
+                       style: .fullScreen,
+                       iconSize: 34,
+                       titleFontSize: 13,
+                       titleColor: AppColors.textSecondary,
+                       spacing: 12)
     }
 
     // MARK: 条件单行
 
     private func condRow(_ record: TrainCondRecord) -> some View {
         let order = record.order
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(order.name)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(AppColors.textPrimary)
-                    .lineLimit(1)
-                Text(order.code)
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                if order.directive.isAlertOnly { SimCondAlertBadge() }
-                SimCondStatusTag(status: order.status)
-                inlineButton("删除", tint: AppColors.textSecondary) { delete(order) }
-            }
-
-            HStack(spacing: 6) {
-                SimCondKindChip(kind: order.kind)
-                Text(SimRulesProjection.shared.conditionSummary(order))
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.textPrimary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-
-            Text(directiveLine(order))
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if order.kind.repeatable, let total = progressTotal(order) {
-                SimCondProgressBar(done: progressDone(order), total: total,
-                                   triggered: order.triggeredCount,
-                                   unit: order.kind == .grid ? "档" : "批")
-            }
-
-            HStack(spacing: 6) {
-                Text("创建训练日 \(TrainSessionRecord.dateText(record.createdDate))")
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
-                Spacer(minLength: 6)
-                if !order.runtime.lastMessage.isEmpty {
-                    Text(order.runtime.lastMessage)
-                        .font(.system(size: 11))
-                        .foregroundColor(AppColors.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(AppColors.cardBackground))
-        .contentShape(Rectangle())
-        .onTapGesture { openEditor(order) }
+        let progress: CondOrderProgress? = {
+            guard order.kind.repeatable, let total = progressTotal(order) else { return nil }
+            return CondOrderProgress(done: progressDone(order),
+                                     total: total,
+                                     triggered: order.triggeredCount,
+                                     unit: order.kind == .grid ? "档" : "批")
+        }()
+        let message = order.runtime.lastMessage.isEmpty ? nil : order.runtime.lastMessage
+        return CondOrderCard(name: order.name,
+                             code: order.code,
+                             kind: order.kind,
+                             status: order.status,
+                             summary: SimRulesProjection.shared.conditionSummary(order),
+                             directiveLine: directiveLine(order),
+                             isAlertOnly: order.directive.isAlertOnly,
+                             progress: progress,
+                             message: message,
+                             messageLineLimit: 1,
+                             footerLeftText: "创建训练日 \(TrainSessionRecord.dateText(record.createdDate))",
+                             actions: [CondOrderCardAction(title: "删除", tint: AppColors.textSecondary) {
+                                 delete(order)
+                             }],
+                             onTap: { openEditor(order) })
     }
 
     private func directiveLine(_ order: SimCondOrder) -> String {
@@ -271,13 +236,6 @@ struct TrainingCondListView: View {
         order.kind == .grid
             ? SimRulesProjection.shared.gridLevelCountIfReady(order)
             : (order.params.batchCount ?? 0)
-    }
-
-    private func inlineButton(_ title: String, tint: Color = AppColors.accent,
-                              action: @escaping () -> Void) -> some View {
-        SimInlineButton(title: title, tint: tint, action: action)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
     }
 
     // MARK: 预警行

@@ -77,11 +77,12 @@ struct SimDirectionTag: View {
     private var tint: Color { direction.isBuy ? AppColors.marketUp : AppColors.marketDown }
 
     var body: some View {
-        Text(direction.title)
-            .font(.system(size: 10.5, weight: .bold))
-            .foregroundColor(tint)
-            .frame(width: 36, height: 17)
-            .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.12)))
+        StatusBadge(text: direction.title,
+                    foreground: tint,
+                    background: tint.opacity(0.12),
+                    width: 36,
+                    height: 17,
+                    cornerRadius: 4)
     }
 }
 
@@ -98,11 +99,12 @@ struct SimStatusTag: View {
     }
 
     var body: some View {
-        Text(status.title)
-            .font(.system(size: 10.5, weight: .bold))
-            .foregroundColor(tint)
-            .frame(width: 46, height: 17)
-            .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.12)))
+        StatusBadge(text: status.title,
+                    foreground: tint,
+                    background: tint.opacity(0.12),
+                    width: 46,
+                    height: 17,
+                    cornerRadius: 4)
     }
 }
 
@@ -113,16 +115,7 @@ struct SimInlineButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(tint)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(tint.opacity(0.6), lineWidth: 1))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        OutlineInlineButton(title: title, tint: tint, strokeOpacity: 0.6, action: action)
     }
 }
 
@@ -311,37 +304,11 @@ struct SimModuleSegmentedBar: View {
     @ObservedObject private var store = SimStore.shared
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(SimModuleTab.allCases) { tab in
-                Button(action: { module = tab }) {
-                    HStack(spacing: 5) {
-                        Text(tab.title)
-                            .font(.system(size: 12.5, weight: module == tab ? .semibold : .regular))
-                            .foregroundColor(module == tab ? AppColors.textPrimary : AppColors.textSecondary)
-                        if let count = badgeCount(tab), count > 0 {
-                            Text("\(count)")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(Color.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(AppColors.marketUp))
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 6)
-                        .fill(module == tab ? AppColors.pageBackground : Color.clear))
-                    .overlay(RoundedRectangle(cornerRadius: 6)
-                        .stroke(module == tab ? AppColors.separator : Color.clear, lineWidth: 0.5))
-                    .shadow(color: module == tab ? Color.black.opacity(0.08) : Color.clear,
-                            radius: 2, x: 0, y: 1)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
+        SegmentedBar(options: SimModuleTab.allCases.map { tab in
+            SegmentedOption(id: tab.rawValue, title: tab.title, badge: badgeCount(tab))
+        }, selectedID: module.rawValue, style: .floatingTrack) { id in
+            if let next = SimModuleTab(rawValue: id) { module = next }
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 8).fill(AppColors.cardBackground))
     }
 
     /// 角标数量：持仓数 / 在途委托数（其余模块无角标）
@@ -380,22 +347,9 @@ struct SimLogModuleFilterBar: View {
 
     /// 单个筛选 chip：选中 = 蓝字 + 1pt 蓝边 + 蓝底 8%；未选中 = 灰字 + 0.5pt 分隔线边
     private func chip(title: String, value: ActionModule?) -> some View {
-        let isSelected = selected == value
-        return Button(action: { selected = value }) {
-            Text(title)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                .foregroundColor(isSelected ? AppColors.accent : AppColors.textSecondary)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(RoundedRectangle(cornerRadius: 6)
-                    .fill(isSelected ? AppColors.accent.opacity(0.08) : AppColors.cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 6)
-                    .stroke(isSelected ? AppColors.accent : AppColors.separator,
-                            lineWidth: isSelected ? 1 : 0.5))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        SelectableChip(title: title, isSelected: selected == value, style: .filter) {
+            selected = value
         }
-        .buttonStyle(.plain)
     }
 }
 

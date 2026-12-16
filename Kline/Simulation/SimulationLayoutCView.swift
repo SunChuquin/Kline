@@ -418,115 +418,34 @@ struct SimulationLayoutCView: View {
     private var pendingCard: some View {
         let all = store.activeOrders(accountID: store.queryAccountID)
         let list = Array(all.prefix(2))
-        return VStack(spacing: 0) {
-            cardTitleRow("在途委托", count: all.count, unit: "")
+        return SimMiniCard(title: "在途委托", count: all.count, unit: "") {
             if list.isEmpty {
-                emptyCardHint("暂无在途委托")
+                SimMiniEmptyHint(text: "暂无在途委托")
             } else {
-                ForEach(list) { pendingRow($0) }
+                ForEach(list) { order in
+                    SimPendingOrderRow(order: order) {
+                        Task { await store.cancelOrder(id: order.id) }
+                    }
+                }
                 Spacer(minLength: 0)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 110, alignment: .top)
-        .background(AppColors.pageBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppColors.separator, lineWidth: 1))
     }
 
     /// 右卡：当日成交（最多 3 行）
     private var fillsCard: some View {
         let all = store.fills(accountID: store.queryAccountID)
         let list = Array(all.prefix(3))
-        return VStack(spacing: 0) {
-            cardTitleRow("当日成交", count: all.count, unit: " 笔")
+        return SimMiniCard(title: "当日成交", count: all.count, unit: " 笔") {
             if list.isEmpty {
-                emptyCardHint("暂无成交")
+                SimMiniEmptyHint(text: "暂无成交")
             } else {
-                ForEach(list) { fillCardRow($0) }
+                ForEach(list) { fill in
+                    SimFillRow(fill: fill)
+                }
                 Spacer(minLength: 0)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 110, alignment: .top)
-        .background(AppColors.pageBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppColors.separator, lineWidth: 1))
-    }
-
-    private func cardTitleRow(_ title: String, count: Int, unit: String) -> some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(AppColors.textPrimary)
-            Text("\(count)\(unit)")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(AppColors.marketUp)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 24)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppColors.cardBackground)
-    }
-
-    private func pendingRow(_ order: SimOrder) -> some View {
-        HStack(spacing: 6) {
-            SimDirectionTag(direction: order.direction)
-            Text(order.name)
-                .font(.system(size: 11.5))
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-            Text(pendingDetail(order))
-                .font(.system(size: 10.5))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            SimInlineButton(title: "撤单", tint: AppColors.textSecondary) {
-                Task { await store.cancelOrder(id: order.id) }
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-    }
-
-    /// 委托摘要：「市价 500 · 部成300」
-    private func pendingDetail(_ order: SimOrder) -> String {
-        let priceText = order.price.map { SimFormat.price($0) } ?? "市价"
-        var text = "\(priceText) \(SimFormat.shares(order.qty))"
-        if order.filledQty > 0 {
-            text += " · 部成\(SimFormat.shares(order.filledQty))"
-        }
-        return text
-    }
-
-    private func fillCardRow(_ fill: SimFill) -> some View {
-        HStack(spacing: 6) {
-            Text(SimFormat.time(fill.tradedAt))
-                .font(.system(size: 10.5))
-                .foregroundColor(AppColors.textSecondary)
-                .frame(width: 52, alignment: .leading)
-            Text(fill.name)
-                .font(.system(size: 11.5))
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-            Text("\(fill.direction.isBuy ? "买" : "卖") \(SimFormat.shares(fill.qty))")
-                .font(.system(size: 10.5))
-                .foregroundColor(fill.direction.isBuy ? AppColors.marketUp : AppColors.marketDown)
-            Spacer(minLength: 4)
-            Text(SimFormat.price(fill.price))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(AppColors.textPrimary)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 26)
-    }
-
-    private func emptyCardHint(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11))
-            .foregroundColor(AppColors.textTertiary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - 下单入口

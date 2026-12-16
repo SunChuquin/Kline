@@ -2137,24 +2137,4 @@ struct SubChartCanvas: View, Equatable {
     }
 }
 
-// MARK: - 顶部圆角矩形（iOS 15 兼容的 UnevenRoundedRectangle 替代）
-// 底部面板贴紧物理屏幕底边时使用：只圆顶部两角，底部两角为直角，
-// 避免贴底后底部圆角缝隙露出深色遮罩
-struct TopRoundedCornerRect: Shape {
-    var radius: CGFloat
 
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let r = min(radius, min(rect.width, rect.height) / 2)
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY + r))
-        p.addArc(center: CGPoint(x: rect.minX + r, y: rect.minY + r),
-                 radius: r, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
-        p.addArc(center: CGPoint(x: rect.maxX - r, y: rect.minY + r),
-                 radius: r, startAngle: .degrees(270), endAngle: .degrees(0), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        p.closeSubpath()
-        return p
-    }
-}

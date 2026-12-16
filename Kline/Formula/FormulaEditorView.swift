@@ -560,18 +560,7 @@ struct IndicatorEditSheet: View {
     }
 
     private func styleChip(_ text: String, opt: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-        } label: {
-            Text(text)
-                .font(.system(size: 11))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundColor(selected ? .white : AppColors.textPrimary)
-                .padding(.horizontal, 8).padding(.vertical, 6)
-                .background(selected ? AppColors.accent : Color(uiColor: .systemGray6))
-                .cornerRadius(6)
-        }
+        SelectableChip(title: text, isSelected: selected, style: .compact, action: action)
     }
 
     private func colorChip(name: String, hex: String, option: String) -> some View {

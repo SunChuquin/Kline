@@ -1051,7 +1051,7 @@ struct MarketSheets: ViewModifier {
     @ViewBuilder
     private var rowMenuLayers: some View {
         if let target = model.rowMenuTarget {
-            FavoritesOverlayCard(onDismiss: { closeRowMenu() }) {
+            DismissibleOverlayCard(onDismiss: { closeRowMenu() }) {
                 FavoritesRowMenuPanel(title: target.meta.name,
                                       subtitle: target.meta.displayCode,
                                       items: model.rowMenuItems(for: target),
@@ -1063,7 +1063,7 @@ struct MarketSheets: ViewModifier {
             }
         }
         if let target = model.noteEditorTarget {
-            FavoritesOverlayCard(onDismiss: { closeNoteEditor() }) {
+            DismissibleOverlayCard(onDismiss: { closeNoteEditor() }) {
                 FavoritesNoteSheet(meta: target.meta,
                                    initialText: model.fav.note(for: target.meta.id) ?? "",
                                    onSave: { text in
@@ -1079,7 +1079,7 @@ struct MarketSheets: ViewModifier {
         }
         // 批量备注：复用自选页同一套弹窗（titleOverride 换成「批量备注 · N 只」）
         if let target = model.batchNoteTarget, let first = target.metas.first {
-            FavoritesOverlayCard(onDismiss: { closeBatchNote() }) {
+            DismissibleOverlayCard(onDismiss: { closeBatchNote() }) {
                 FavoritesNoteSheet(meta: first,
                                    initialText: "",
                                    titleOverride: "批量备注 · \(target.count) 只",
@@ -1095,7 +1095,7 @@ struct MarketSheets: ViewModifier {
             }
         }
         if !model.alertSheetTargets.isEmpty {
-            FavoritesOverlayCard(onDismiss: { closeAlertSheet() }) {
+            DismissibleOverlayCard(onDismiss: { closeAlertSheet() }) {
                 FavoritesBatchAlertSheet(metas: model.alertSheetTargets,
                                          onApply: { compareUp, price in
                                              let targets = model.alertSheetTargets

@@ -89,15 +89,7 @@ struct SelectionPopover<Item: Hashable & Identifiable>: View {
                 .frame(maxHeight: maxContentHeight)
 
                 if showsDoneButton {
-                    Button { close() } label: {
-                        Text("完成")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(AppColors.accent)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: doneButtonHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    DoneActionButton(height: doneButtonHeight) { close() }
                 }
             }
             .frame(width: panelWidth)

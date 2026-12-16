@@ -135,13 +135,12 @@ private struct QuickDirectionTag: View {
     let direction: SimOrderDirection
 
     var body: some View {
-        Text(direction.title)
-            .font(.system(size: 10.5, weight: .bold))
-            .foregroundColor(Color.white)
-            .padding(.horizontal, 5)
-            .frame(height: 16)
-            .background(RoundedRectangle(cornerRadius: 4)
-                .fill(direction.isBuy ? AppColors.marketUp : AppColors.marketDown))
+        StatusBadge(text: direction.title,
+                    foreground: .white,
+                    background: direction.isBuy ? AppColors.marketUp : AppColors.marketDown,
+                    height: 16,
+                    horizontalPadding: 5,
+                    cornerRadius: 4)
     }
 }
 
@@ -154,16 +153,16 @@ private struct QuickOutlineButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundColor(color)
-                .frame(width: width, height: height)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(color, lineWidth: 1))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        OutlineInlineButton(title: title,
+                            tint: color,
+                            fontSize: 11,
+                            fontWeight: .regular,
+                            width: width,
+                            height: height,
+                            cornerRadius: 6,
+                            action: action)
     }
+
 }
 
 /// 居中灰字提示（空数据 / 不可下单提示）
@@ -172,15 +171,7 @@ private struct QuickHintLine: View {
     var topPadding: CGFloat = 24
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundColor(AppColors.textSecondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 16)
-            .padding(.top, topPadding)
-            .padding(.bottom, 12)
+        EmptyStateView(icon: nil, title: text, style: .hint, topPadding: topPadding)
     }
 }
 
@@ -328,46 +319,15 @@ struct QuickPanelBView: View {
 
     /// 三分段：选中项 systemBackground 底 + 圆角 6 + 轻阴影，未选中文字灰；右侧红色小胶囊角标
     private var segmentBar: some View {
-        HStack(spacing: 6) {
-            segmentButton(.trade, badge: 0)
-            segmentButton(.position, badge: positions.count)
-            segmentButton(.order, badge: activeOrders.count)
+        SegmentedBar(options: [
+            SegmentedOption(id: Segment.trade.rawValue, title: Segment.trade.title),
+            SegmentedOption(id: Segment.position.rawValue, title: Segment.position.title, badge: positions.count),
+            SegmentedOption(id: Segment.order.rawValue, title: Segment.order.title, badge: activeOrders.count)
+        ], selectedID: segment.rawValue, style: .panelTrack, fontSize: 12) { id in
+            if let next = Segment(rawValue: id) { segment = next }
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 8).fill(AppColors.cardBackground))
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-    }
-
-    private func segmentButton(_ seg: Segment, badge: Int) -> some View {
-        let selected = segment == seg
-        return Button {
-            segment = seg
-        } label: {
-            HStack(spacing: 4) {
-                Text(seg.title)
-                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                    .foregroundColor(selected ? AppColors.textPrimary : AppColors.textSecondary)
-                if badge > 0 {
-                    Text("\(badge)")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(Color.white)
-                        .padding(.horizontal, 4)
-                        .frame(height: 13)
-                        .background(Capsule().fill(AppColors.marketUp))
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 6)
-                .fill(selected ? AppColors.pageBackground : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 6)
-                .stroke(selected ? AppColors.separator : Color.clear, lineWidth: 1))
-            .shadow(color: selected ? Color.black.opacity(0.06) : Color.clear,
-                    radius: 2, x: 0, y: 1)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 分段：交易

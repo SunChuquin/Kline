@@ -15,25 +15,9 @@ extension KlineChartView {
     func bottomSheet<Content: View>(geometry: GeometryProxy, heightFraction: CGFloat,
                                             @ViewBuilder content: () -> Content,
                                             onClose: @escaping () -> Void) -> some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.35).ignoresSafeArea().frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { withAnimation { onClose() } }
-            VStack(spacing: 0) {
-                content().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
-            .frame(width: geometry.size.width, height: min(geometry.size.height * heightFraction, 660))
-            .background(AppColors.pageBackground)
-            // 只圆顶部两角：底边贴紧物理屏幕底边后，底部若保留圆角，两角会露出深色遮罩
-            .clipShape(TopRoundedCornerRect(radius: 16))
-            // ⚠️ 固定高度面板直接加 .ignoresSafeArea 无效：扩展容器内默认居中放置，
-            // 面板只下移半个 inset、底部仍留灰缝（露出遮罩）。
-            // 必须用贪婪 frame(alignment:.bottom) 把面板钉在容器底边，
-            // 扩展后容器底边 = 物理屏幕底边，面板才真正贴底
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .ignoresSafeArea(edges: .bottom)
+        BottomSheetContainer(geometry: geometry, heightFraction: heightFraction, onClose: onClose) {
+            content()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - 主图选择页（紧凑分组 + 编辑图标）

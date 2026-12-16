@@ -118,17 +118,12 @@ struct ProfileDetailView: View {
         // 放在页面根而非行内，避免被 ScrollView 裁剪）
         .overlay {
             if showThemePanel {
-                ZStack {
-                    Color.black.opacity(0.25)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.15)) { showThemePanel = false }
-                        }
+                DismissibleOverlayCard(onDismiss: {
+                    withAnimation(.easeOut(duration: 0.15)) { showThemePanel = false }
+                }) {
                     KlineThemeOptionsPanel(theme: $themeStore.theme,
                                            onClose: { showThemePanel = false })
                 }
-                .transition(.opacity)
-                .zIndex(1000)
             }
             if showPanelLayoutPanel {
                 LayoutOptionsPanel(options: QuickPanelLayoutStyle.allCases,
@@ -271,7 +266,7 @@ struct ProfileDetailView: View {
     }
 
     private func sidebar(width: CGFloat) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        PageSidebar(width: width, background: AppColors.sidebarBackground) {
             VStack(spacing: 4) {
                 ForEach(Category.allCases) { category in
                     sidebarItem(category)
@@ -280,37 +275,33 @@ struct ProfileDetailView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 12)
         }
-        .frame(width: width)
-        .background(AppColors.sidebarBackground)
     }
 
     /// 单个分类项：图标 + 名称，选中态用主题色文字 + 淡色圆角底
     private func sidebarItem(_ category: Category) -> some View {
-        let selected = selectedCategory == category
-        return Button {
+        SidebarRow(icon: category.icon,
+                   title: category.title,
+                   isSelected: selectedCategory == category,
+                   height: 44,
+                   horizontalPadding: 10,
+                   cornerRadius: 10,
+                   spacing: 10,
+                   iconSize: 16,
+                   iconWeight: .medium,
+                   iconWidth: 22,
+                   fontSize: 14,
+                   unselectedWeight: .regular,
+                   selectedWeight: .semibold,
+                   selectedBackground: AppColors.selectedBackground,
+                   selectedTitleColor: AppColors.accent,
+                   unselectedTitleColor: AppColors.textPrimary,
+                   selectedIconColor: AppColors.accent,
+                   unselectedIconColor: AppColors.textPrimary,
+                   minimumScaleFactor: 0.8,
+                   accessibilityIdentifier: "profile.category.\(category.rawValue)",
+                   action: {
             withAnimation(.easeOut(duration: 0.15)) { selectedCategory = category }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: category.icon)
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 22)
-                Text(category.title)
-                    .font(.system(size: 14, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
-            }
-            .foregroundColor(selected ? AppColors.accent : AppColors.textPrimary)
-            .padding(.horizontal, 10)
-            .frame(height: 44)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? AppColors.selectedBackground : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("profile.category.\(category.rawValue)")
+        })
     }
 
     // MARK: - 右侧内容
@@ -463,56 +454,28 @@ struct ProfileDetailView: View {
     /// （与「本地更新」卡片组同规格）
     private func settingsCard<Content: View>(_ title: String,
                                              @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(AppColors.textSecondary)
-            VStack(spacing: 0) {
-                content()
-            }
-            .background(AppColors.cardBackground)
-            .cornerRadius(12)
+        SettingsGroupCard(title: title) {
+            content()
         }
     }
 
     /// 设置行容器：左右 16pt、最小行高 48pt（保留各设置行原有的点击区域）
     private func settingRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .padding(.horizontal, 16)
-            .frame(minHeight: 48)
+        SettingsRowContainer {
+            content()
+        }
     }
 
     /// 卡片内分隔线（左侧缩进 16pt，不画到卡片圆角边缘）
     private var insetDivider: some View {
-        Divider().padding(.leading, 16)
+        SettingsInsetDivider(leadingInset: 16, usesSystemDivider: true)
     }
 
     /// 整行可点的跳转行（标题 + 右侧 chevron，命中区 48pt）
     /// 标识直接打在 Button 上，保证 UI 测试能按 buttons[...] 命中
-    @ViewBuilder
     private func linkRow(_ title: String, identifier: String? = nil,
                          action: @escaping () -> Void) -> some View {
-        let row = Button(action: action) {
-            HStack(spacing: 10) {
-                Text(title)
-                    .font(.system(size: 16))
-                    .foregroundColor(AppColors.textPrimary)
-                Spacer(minLength: 12)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(AppColors.textTertiary)
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-
-        if let identifier = identifier {
-            row.accessibilityIdentifier(identifier)
-        } else {
-            row
-        }
+        SettingsLinkRow(title: title, identifier: identifier, action: action)
     }
 }
 

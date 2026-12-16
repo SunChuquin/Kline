@@ -17,12 +17,11 @@ struct SimCondKindChip: View {
     let kind: SimCondKind
 
     var body: some View {
-        Text(kind.title)
-            .font(.system(size: 10.5, weight: .bold))
-            .foregroundColor(AppColors.accent)
-            .padding(.horizontal, 6)
-            .frame(height: 17)
-            .background(RoundedRectangle(cornerRadius: 6).fill(AppColors.accent.opacity(0.12)))
+        StatusBadge(text: kind.title,
+                    foreground: AppColors.accent,
+                    background: AppColors.accent.opacity(0.12),
+                    horizontalPadding: 6,
+                    cornerRadius: 6)
     }
 }
 
@@ -33,11 +32,12 @@ struct SimCondKindChip: View {
 /// 与状态标签（橙/红/绿/灰，按状态着色）在语义上区分开。
 struct SimCondAlertBadge: View {
     var body: some View {
-        Text("提醒")
-            .font(.system(size: 10.5, weight: .bold))
-            .foregroundColor(AppColors.accent)
-            .frame(width: 34, height: 17)
-            .background(RoundedRectangle(cornerRadius: 4).fill(AppColors.cardHoverBackground))
+        StatusBadge(text: "提醒",
+                    foreground: AppColors.accent,
+                    background: AppColors.cardHoverBackground,
+                    width: 34,
+                    height: 17,
+                    cornerRadius: 4)
     }
 }
 
@@ -61,11 +61,12 @@ struct SimCondStatusTag: View {
     }
 
     var body: some View {
-        Text(status.title)
-            .font(.system(size: 10.5, weight: .bold))
-            .foregroundColor(tint)
-            .frame(width: 46, height: 17)
-            .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.12)))
+        StatusBadge(text: status.title,
+                    foreground: tint,
+                    background: tint.opacity(0.12),
+                    width: 46,
+                    height: 17,
+                    cornerRadius: 4)
     }
 }
 
