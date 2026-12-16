@@ -141,8 +141,9 @@ fi
 
 # ---- 3. 构建 ---------------------------------------------------------------
 
-echo "==> [1/4] xcodebuild 构建"
-xcodebuild "${XCODEBUILD_ARGS[@]}" build
+echo "==> [1/4] xcodebuild 构建（与 CI runner 共用同机互斥锁，避免两路同时编译）"
+python3 scripts/with_build_lock.py /tmp/kline-xcodebuild.lock \
+  xcodebuild "${XCODEBUILD_ARGS[@]}" build
 
 # ---- 4. 定位构建产物 Kline.app（同一 destination 的 buildSettings 会给出正确的 Products 目录）
 

@@ -18,6 +18,11 @@ on:
 permissions:
   contents: write
 
+# 同一分支只保留最新一次构建：连续推送时取消旧的排队/运行中 run，避免单机 runner 做无用编译
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build .app + .ipa (ad-hoc signed)
@@ -29,15 +34,17 @@ jobs:
 
       - name: Build .app (unsigned)
         run: |
-          xcodebuild -project Kline.xcodeproj \
-            -scheme Kline \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath ./build \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+          # 与本机 kline_deploy_mac.sh 共用构建锁，避免两路 xcodebuild 同时编译
+          python3 scripts/with_build_lock.py /tmp/kline-xcodebuild.lock \
+            xcodebuild -project Kline.xcodeproj \
+              -scheme Kline \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath ./build \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              build
 
       - name: Build & embed root helpers
         run: |
