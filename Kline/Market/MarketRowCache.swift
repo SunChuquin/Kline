@@ -57,12 +57,25 @@ final class MarketRowCache: ObservableObject {
     private var isLoadedCancellable: AnyCancellable?
     /// 观察增量库数据版本信号（热刷新）
     private var dataVersionCancellable: AnyCancellable?
+    /// 观察「启动预热全市场行情」开关：运行中打开时立即补跑一次预热
+    private var prewarmConfigCancellable: AnyCancellable?
+
+    // MARK: - 启动全市场预热开关（个人中心 → 数据与同步，持久化，默认关闭）
+
+    /// 是否在 App 启动时后台预热全市场行情行（默认关闭：进入行情/自选等页面再按需加载）
+    @Published var prewarmOnLaunch: Bool = false {
+        didSet { UserDefaults.standard.set(prewarmOnLaunch, forKey: Self.prewarmOnLaunchKey) }
+    }
+    /// UserDefaults 键：启动预热全市场行情开关
+    static let prewarmOnLaunchKey = "kline.market.prewarmOnLaunch"
 
     /// 行情页顶部三个分类对应的 meta.type 取值
     private static let marketTypes: Set<String> = ["沪深主板", "沪深京指数", "扩展行情指数"]
 
     private init() {
-        // 数据库就绪后预热行情数值，无需等行情页首次打开
+        // 读取持久化开关（未设置过 → false 默认关闭；init 内赋值不触发 didSet）
+        prewarmOnLaunch = UserDefaults.standard.bool(forKey: Self.prewarmOnLaunchKey)
+        // 数据库就绪后预热行情数值，无需等行情页首次打开（受 prewarmOnLaunch 开关门控）
         isLoadedCancellable = db.$isLoaded
             .filter { $0 }
             .first()
@@ -74,6 +87,14 @@ final class MarketRowCache: ObservableObject {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.handleDataVersionChange() }
+        // 个人中心把开关从关 → 开：立即触发一次全市场预热（didPrewarm 保证幂等）
+        prewarmConfigCancellable = $prewarmOnLaunch
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                guard enabled else { return }
+                self?.prewarmMarketData()
+            }
     }
 
     /// 对外入口：App 启动 / 数据库就绪时调用，幂等（只在首次真正预取）。
@@ -84,9 +105,15 @@ final class MarketRowCache: ObservableObject {
     }
 
     /// App 启动预热：行情页所需所有分类的 bars，在启动时即预取（置顶优先）。
+    /// 受个人中心「启动预热全市场行情」开关（`prewarmOnLaunch`，默认关闭）门控：
+    /// 关闭时跳过且不置 `didPrewarm`，之后手动打开开关仍可触发一次预热。
     private func prewarmMarketBars(isLoaded: Bool? = nil) {
         let loaded = isLoaded ?? db.isLoaded
         guard !didPrewarm, loaded else { return }
+        guard prewarmOnLaunch else {
+            DebugLogger.shared.log("[Cache] prewarmMarketBars 跳过：个人中心「启动预热全市场行情」未开启（默认关闭）")
+            return
+        }
         didPrewarm = true
         let metas = db.metaList.filter { Self.marketTypes.contains($0.type) }
         guard !metas.isEmpty else {

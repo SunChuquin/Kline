@@ -295,6 +295,7 @@ struct SettingsToggleRow: View {
     var verticalPadding: CGFloat = 14
     var titleFontSize: CGFloat = 17
     var subtitleFontSize: CGFloat = 13
+    var accessibilityIdentifier: String? = nil
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -311,6 +312,7 @@ struct SettingsToggleRow: View {
             Toggle("", isOn: $isOn.animation())
                 .labelsHidden()
                 .tint(AppColors.accent)
+                .accessibilityIdentifier(accessibilityIdentifier ?? "")
         }
         .padding(.horizontal, horizontalPadding)
         .padding(.vertical, verticalPadding)

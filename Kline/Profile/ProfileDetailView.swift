@@ -81,6 +81,8 @@ struct ProfileDetailView: View {
     /// 联机同步（局域网设备间同步，全屏 overlay）
     @State private var showLANSync = false
     @ObservedObject private var themeStore = KlineThemeStore.shared
+    /// 行情行缓存（「启动预热全市场行情」持久开关绑定）
+    @ObservedObject private var marketRows = MarketRowCache.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -314,9 +316,22 @@ struct ProfileDetailView: View {
         }
     }
 
-    /// 数据与同步：本地更新 / 清单标的自动更新 / 补缺口（LocalUpdateView 原样保留）+ 联机同步
+    /// 数据与同步：行情缓存（启动预热开关）/ 本地更新 / 清单标的自动更新 / 补缺口 + 联机同步
     private var syncSection: some View {
         VStack(alignment: .leading, spacing: 24) {
+            // 启动全市场行情行预热开关（持久化，默认关闭）：关闭时进入行情/自选页按需加载
+            settingsCard("行情缓存") {
+                SettingsToggleRow(title: "启动预热全市场行情",
+                                  subtitle: "开启后 App 启动即在后台预取全市场行情（约 3300+ 只）；关闭则进入行情/自选页时按需加载，减少启动卡顿",
+                                  isOn: $marketRows.prewarmOnLaunch,
+                                  minHeight: 64,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.marketPrewarm.toggle")
+            }
+
             LocalUpdateView()
 
             settingsCard("局域网") {
