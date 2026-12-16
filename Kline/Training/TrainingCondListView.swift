@@ -195,29 +195,33 @@ struct TrainingCondListView: View {
 
     private func condRow(_ record: TrainCondRecord) -> some View {
         let order = record.order
-        let progress: CondOrderProgress? = {
-            guard order.kind.repeatable, let total = progressTotal(order) else { return nil }
-            return CondOrderProgress(done: progressDone(order),
-                                     total: total,
-                                     triggered: order.triggeredCount,
-                                     unit: order.kind == .grid ? "档" : "批")
-        }()
         let message = order.runtime.lastMessage.isEmpty ? nil : order.runtime.lastMessage
         return CondOrderCard(name: order.name,
                              code: order.code,
-                             kind: order.kind,
-                             status: order.status,
                              summary: SimRulesProjection.shared.conditionSummary(order),
                              directiveLine: directiveLine(order),
-                             isAlertOnly: order.directive.isAlertOnly,
-                             progress: progress,
                              message: message,
                              messageLineLimit: 1,
                              footerLeftText: "创建训练日 \(TrainSessionRecord.dateText(record.createdDate))",
                              actions: [CondOrderCardAction(title: "删除", tint: AppColors.textSecondary) {
                                  delete(order)
                              }],
-                             onTap: { openEditor(order) })
+                             onTap: { openEditor(order) },
+                             headerAccessories: {
+                                 if order.directive.isAlertOnly { SimCondAlertBadge() }
+                                 SimCondStatusTag(status: order.status)
+                             },
+                             kindContent: {
+                                 SimCondKindChip(kind: order.kind)
+                             },
+                             progressContent: {
+                                 if order.kind.repeatable, let total = progressTotal(order) {
+                                     SimCondProgressBar(done: progressDone(order),
+                                                        total: total,
+                                                        triggered: order.triggeredCount,
+                                                        unit: order.kind == .grid ? "档" : "批")
+                                 }
+                             })
     }
 
     private func directiveLine(_ order: SimCondOrder) -> String {

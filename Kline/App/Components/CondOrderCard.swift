@@ -2,11 +2,14 @@
 //  CondOrderCard.swift
 //  Kline
 //
-//  条件单卡片行：模拟条件单管理页与训练条件单管理页共用。
-//  纯展示组件：名称/代码/状态/类型/摘要/指令行/进度/底部信息与操作按钮均由调用方传入。
+//  通用卡片行组件：名称 + 代码 + 头部插槽 + 行内操作按钮 + 类型/摘要行 + 指令行 +
+//  进度插槽 + 底部左右信息。包含条件单场景所需的全部外观，但不依赖交易领域模型；
+//  徽标、类型标签、进度条等由调用方通过 ViewBuilder 插槽注入。
 //
 
 import SwiftUI
+
+// MARK: - 行内操作按钮模型
 
 struct CondOrderCardAction {
     let title: String
@@ -20,34 +23,48 @@ struct CondOrderCardAction {
     }
 }
 
-struct CondOrderProgress {
-    let done: Int
-    let total: Int
-    let triggered: Int
-    var unit: String = "档"
+// MARK: - 通用卡片行
 
-    init(done: Int, total: Int, triggered: Int, unit: String = "档") {
-        self.done = done
-        self.total = total
-        self.triggered = triggered
-        self.unit = unit
-    }
-}
-
-struct CondOrderCard: View {
+struct CondOrderCard<HeaderAccessories: View, KindContent: View, ProgressContent: View>: View {
     let name: String
     let code: String
-    let kind: SimCondKind
-    let status: SimCondStatus
     let summary: String
     let directiveLine: String
-    var isAlertOnly: Bool = false
-    var progress: CondOrderProgress? = nil
     var message: String? = nil
     var messageLineLimit: Int = 2
     var footerLeftText: String? = nil
     var actions: [CondOrderCardAction] = []
     var onTap: (() -> Void)? = nil
+
+    private let headerAccessories: HeaderAccessories
+    private let kindContent: KindContent
+    private let progressContent: ProgressContent
+
+    init(name: String,
+         code: String,
+         summary: String,
+         directiveLine: String,
+         message: String? = nil,
+         messageLineLimit: Int = 2,
+         footerLeftText: String? = nil,
+         actions: [CondOrderCardAction] = [],
+         onTap: (() -> Void)? = nil,
+         @ViewBuilder headerAccessories: () -> HeaderAccessories,
+         @ViewBuilder kindContent: () -> KindContent,
+         @ViewBuilder progressContent: () -> ProgressContent) {
+        self.name = name
+        self.code = code
+        self.summary = summary
+        self.directiveLine = directiveLine
+        self.message = message
+        self.messageLineLimit = messageLineLimit
+        self.footerLeftText = footerLeftText
+        self.actions = actions
+        self.onTap = onTap
+        self.headerAccessories = headerAccessories()
+        self.kindContent = kindContent()
+        self.progressContent = progressContent()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -61,18 +78,24 @@ struct CondOrderCard: View {
                     .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                if isAlertOnly { SimCondAlertBadge() }
-                SimCondStatusTag(status: status)
+                headerAccessories
                 ForEach(actions.indices, id: \.self) { index in
                     let action = actions[index]
-                    SimInlineButton(title: action.title, tint: action.tint, action: action.action)
+                    OutlineInlineButton(title: action.title,
+                                        tint: action.tint,
+                                        fontWeight: .medium,
+                                        horizontalPadding: 8,
+                                        height: 22,
+                                        cornerRadius: 6,
+                                        strokeOpacity: 0.6,
+                                        action: action.action)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
             }
 
             HStack(spacing: 6) {
-                SimCondKindChip(kind: kind)
+                kindContent
                 Text(summary)
                     .font(.system(size: 13))
                     .foregroundColor(AppColors.textPrimary)
@@ -87,12 +110,7 @@ struct CondOrderCard: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if kind.repeatable, let progress = progress {
-                SimCondProgressBar(done: progress.done,
-                                   total: progress.total,
-                                   triggered: progress.triggered,
-                                   unit: progress.unit)
-            }
+            progressContent
 
             footer
         }

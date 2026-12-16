@@ -301,13 +301,6 @@ struct SimCondListView: View {
     // MARK: 行卡片
 
     private func condRow(_ order: SimCondOrder) -> some View {
-        let progress: CondOrderProgress? = {
-            guard order.kind.repeatable, let total = progressTotal(order) else { return nil }
-            return CondOrderProgress(done: progressDone(order),
-                                     total: total,
-                                     triggered: order.triggeredCount,
-                                     unit: order.kind == .grid ? "档" : "批")
-        }()
         var actions: [CondOrderCardAction] = [
             CondOrderCardAction(title: "编辑", tint: AppColors.accent) { openEditor(order) }
         ]
@@ -320,15 +313,26 @@ struct SimCondListView: View {
             ? order.runtime.lastMessage : nil
         return CondOrderCard(name: order.name,
                              code: order.code,
-                             kind: order.kind,
-                             status: order.status,
                              summary: SimRulesProjection.shared.conditionSummary(order),
                              directiveLine: directiveLine(order),
-                             isAlertOnly: order.directive.isAlertOnly,
-                             progress: progress,
                              message: message,
                              actions: actions,
-                             onTap: { presentation = .detail(order) })
+                             onTap: { presentation = .detail(order) },
+                             headerAccessories: {
+                                 if order.directive.isAlertOnly { SimCondAlertBadge() }
+                                 SimCondStatusTag(status: order.status)
+                             },
+                             kindContent: {
+                                 SimCondKindChip(kind: order.kind)
+                             },
+                             progressContent: {
+                                 if order.kind.repeatable, let total = progressTotal(order) {
+                                     SimCondProgressBar(done: progressDone(order),
+                                                        total: total,
+                                                        triggered: order.triggeredCount,
+                                                        unit: order.kind == .grid ? "档" : "批")
+                                 }
+                             })
     }
 
     /// 指令行：普通单据 = 委托摘要；「仅提醒」= 提醒说明
