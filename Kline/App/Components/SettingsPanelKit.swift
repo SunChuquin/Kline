@@ -311,7 +311,7 @@ struct SettingsToggleRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
-            Toggle("", isOn: isOn.animation())
+            Toggle("", isOn: $isOn.animation())
                 .labelsHidden()
                 .tint(AppColors.accent)
         }
