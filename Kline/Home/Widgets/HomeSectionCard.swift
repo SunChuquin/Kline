@@ -18,15 +18,8 @@ struct HomeSectionCard<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundColor(AppColors.textSecondary)
+        SectionCard(title: title, compact: compact) {
             content
         }
-        .padding(compact ? 10 : 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
     }
 }

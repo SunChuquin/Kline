@@ -139,23 +139,14 @@ struct PageLayoutRenderer<Context> {
         }
     }
 
-    /// card：小标题 + 内容的浅灰卡片容器（本文件与页面无关，自带一份等价实现）
+    /// card：小标题 + 内容的浅灰卡片容器（与首页 SectionCard 共用外观）
     private func cardView(for node: PageLayoutNode) -> some View {
         let isCompact = node.compact ?? false
-        return VStack(alignment: .leading, spacing: isCompact ? 8 : 10) {
-            if let title = node.title {
-                Text(title)
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.textSecondary)
-            }
+        return SectionCard(title: node.title, compact: isCompact) {
             if let child = node.child {
                 view(for: child)
             }
         }
-        .padding(isCompact ? 10 : 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
     }
 
     /// frame：对 child 施加宽高约束（maxWidth 缺失时不约束）

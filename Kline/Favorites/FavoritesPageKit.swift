@@ -817,10 +817,9 @@ struct FavoritesTableBody: View {
             }
         } else {
             // 表头（吸顶，冻结前3列，横向跟随整表滚动）
-            MarketTableRow(page: .favorites, mode: .header, config: model.colCfg, rowCache: model.rowCache,
-                           frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
-                           heightOverride: rowHeightOverride, fontSizeOverride: fontSizeOverride)
-            .background(AppColors.pageBackground)
+            QuoteTableHeader(page: .favorites, config: model.colCfg, rowCache: model.rowCache,
+                             frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
+                             heightOverride: rowHeightOverride, fontSizeOverride: fontSizeOverride)
             listBody
         }
     }
@@ -840,13 +839,8 @@ struct FavoritesTableBody: View {
 
     /// 标准只读/点击模式列表（共享表单渲染）
     private var standardList: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(model.sortedRows) { row in
-                    rowCard(row: row)
-                    Divider().padding(.leading, 30)
-                }
-            }
+        QuoteTableList(rows: model.sortedRows, dividerLeadingInset: 30) { row in
+            rowCard(row: row)
         }
         .simultaneousGesture(model.rowMenuTarget == nil ? model.horizontalDragGesture : nil)
         .refreshable {

@@ -564,32 +564,15 @@ struct IndicatorEditSheet: View {
     }
 
     private func colorChip(name: String, hex: String, option: String) -> some View {
-        Button {
+        FormulaColorSwatchButton(name: name, hex: hex) {
             appendOption(option)
-        } label: {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color(hex: hex)!)
-                .frame(height: 24)
-                .frame(maxWidth: .infinity)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .stroke(AppColors.textPrimary.opacity(0.15), lineWidth: 1)
-                )
         }
     }
 
     /// 常用符号快捷输入：点击即插入到公式光标处
     private func symbolChip(_ s: String) -> some View {
-        Button {
+        FormulaSymbolChip(symbol: s) {
             inputController.insert(s)
-        } label: {
-            Text(s)
-                .font(.system(size: 12, design: .monospaced))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundColor(AppColors.textPrimary)
-                .padding(.horizontal, 8).padding(.vertical, 6)
-                .background(Color(uiColor: .systemGray6)).cornerRadius(6)
         }
     }
 }

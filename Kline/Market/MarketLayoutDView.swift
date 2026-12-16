@@ -96,16 +96,15 @@ struct MarketOverviewBar: View {
 
     /// 单个指标块：小字灰色标签 + 大字数值
     private func metric(_ key: String, _ value: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(key)
-                .font(.system(size: 10.5))
-                .foregroundColor(AppColors.textSecondary)
-            Text(value)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(color)
-                .lineLimit(1)
-        }
-        .fixedSize()
+        MetricCell(label: key,
+                   value: value,
+                   labelFontSize: 10.5,
+                   valueFontSize: 16,
+                   valueWeight: .bold,
+                   valueColor: color,
+                   spacing: 2,
+                   expandsWidth: false,
+                   fixedSize: true)
     }
 
     private var separator: some View {

@@ -222,8 +222,7 @@ struct LANSyncView: View {
             .accessibilityIdentifier("lansync.expose.toggle")
         }
         .padding(16)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
+        .cardSurface()
     }
 
     /// 扫描一次按钮：单次浏览约 4s 后自动停止，结果保留在列表
@@ -239,8 +238,7 @@ struct LANSyncView: View {
             .foregroundColor(AppColors.accent)
             .padding(.horizontal, 16)
             .frame(minHeight: 44)
-            .background(AppColors.cardBackground)
-            .cornerRadius(12)
+            .cardSurface()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -250,51 +248,48 @@ struct LANSyncView: View {
 
     /// 区块小标题（与 Python 引擎实验室同款）
     private func sectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundColor(AppColors.textSecondary)
+        SettingsSectionTitle(text)
     }
 
     /// 本机服务卡片：在线状态（真实探测）+ 设备名 + 监听端口 + 前台提示 + 刷新探测
     private var localServiceCard: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    // 在线绿点 / 离线红点
-                    Circle()
-                        .fill(serverOnline ? AppColors.statusSuccess : AppColors.statusError)
-                        .frame(width: 10, height: 10)
-                    Text(serverOnline ? "在线" : "离线")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(AppColors.textPrimary)
-                    Spacer(minLength: 8)
-                    // 刷新探测（探测中转圈）
-                    Button(action: { probeServer() }) {
-                        Group {
-                            if probing {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "arrow.clockwise")
+        InfoCard {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        // 在线绿点 / 离线红点
+                        Circle()
+                            .fill(serverOnline ? AppColors.statusSuccess : AppColors.statusError)
+                            .frame(width: 10, height: 10)
+                        Text(serverOnline ? "在线" : "离线")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(AppColors.textPrimary)
+                        Spacer(minLength: 8)
+                        // 刷新探测（探测中转圈）
+                        Button(action: { probeServer() }) {
+                            Group {
+                                if probing {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
                             }
+                            .font(.system(size: 18))
+                            .foregroundColor(AppColors.accent)
+                            .frame(width: 24, height: 24)
                         }
-                        .font(.system(size: 18))
-                        .foregroundColor(AppColors.accent)
-                        .frame(width: 24, height: 24)
+                        .buttonStyle(.plain)
+                        .disabled(probing)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(probing)
+                    Text("\(UIDevice.current.name) · 端口 \(KlineHTTPServer.shared.port)")
+                        .font(.system(size: 13))
+                        .foregroundColor(AppColors.textSecondary)
+                    Text("对端设备需保持 Kline 在前台")
+                        .font(.system(size: 12))
+                        .foregroundColor(AppColors.textTertiary)
                 }
-                Text("\(UIDevice.current.name) · 端口 \(KlineHTTPServer.shared.port)")
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.textSecondary)
-                Text("对端设备需保持 Kline 在前台")
-                    .font(.system(size: 12))
-                    .foregroundColor(AppColors.textTertiary)
             }
         }
-        .padding(16)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
         .accessibilityIdentifier("lansync.local.status")
     }
 
@@ -309,44 +304,18 @@ struct LANSyncView: View {
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 48)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
+        .cardSurface()
     }
 
     /// 已发现设备卡片：设备名 + host:port + chevron，点击取对端清单进入配置页
     private func peerCard(_ peer: LANSyncPeer, index: Int) -> some View {
-        Button(action: { connect(peer: peer) }) {
-            HStack(spacing: 10) {
-                Image(systemName: "antenna.radiowaves.left.and.right")
-                    .font(.system(size: 16))
-                    .foregroundColor(AppColors.accent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(peer.name)
-                        .font(.system(size: 16))
-                        .foregroundColor(AppColors.textPrimary)
-                        .lineLimit(1)
-                    Text("\(peer.host):\(peer.port)")
-                        .font(.system(size: 12))
-                        .foregroundColor(AppColors.textSecondary)
-                }
-                Spacer(minLength: 12)
-                if connecting {
-                    ProgressView()
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(AppColors.textTertiary)
-                }
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 56)
-            .background(AppColors.cardBackground)
-            .cornerRadius(12)
-            .contentShape(Rectangle())
+        NavigationCardRow(icon: "antenna.radiowaves.left.and.right",
+                          title: peer.name,
+                          subtitle: "\(peer.host):\(peer.port)",
+                          isBusy: connecting,
+                          accessibilityIdentifier: "lansync.peer.\(index)") {
+            connect(peer: peer)
         }
-        .buttonStyle(.plain)
-        .disabled(connecting)
-        .accessibilityIdentifier("lansync.peer.\(index)")
     }
 
     /// 手动直连卡片：IP:端口 输入 + 连接按钮（Bonjour 浏览不到时的兜底路径）
@@ -381,8 +350,7 @@ struct LANSyncView: View {
                 .foregroundColor(AppColors.textTertiary)
         }
         .padding(16)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
+        .cardSurface()
         // 解析失败水平抖动（GeometryEffect 动画驱动）
         .modifier(ShakeEffect(animatableData: CGFloat(shakeAttempts)))
     }

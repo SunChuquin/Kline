@@ -261,38 +261,24 @@ struct SimulationLayoutCView: View {
     /// 紧凑态指标单行（垂直堆叠形态的行）：label 左灰 / value 右着色加粗，全宽行高 26；
     /// 视觉令牌与宽屏 metricItem 一致（label 10.5 灰 / value 14 bold）
     private func metricPillContent(_ pill: SimMetricPill) -> some View {
-        HStack(spacing: 6) {
-            Text(pill.label)
-                .font(.system(size: 10.5))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(pill.value)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(pill.color)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 26)
+        MetricRow(label: pill.label,
+                  value: pill.value,
+                  valueColor: pill.color,
+                  horizontalPadding: 10,
+                  spacing: 6,
+                  spacerMinLength: 8,
+                  height: 26)
     }
 
     private func metricItem(_ label: String, _ value: String,
                             color: Color = AppColors.textPrimary) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
-                .font(.system(size: 10.5))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 2)
-            Text(value)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        MetricRow(label: label,
+                  value: value,
+                  valueColor: color,
+                  horizontalPadding: 8,
+                  spacing: 6,
+                  spacerMinLength: 2,
+                  minimumScaleFactor: 0.7)
     }
 
     private var metricSeparator: some View {

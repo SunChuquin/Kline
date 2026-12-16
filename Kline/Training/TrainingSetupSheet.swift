@@ -339,28 +339,19 @@ struct TrainingSetupSheet: View {
         VStack(spacing: 0) {
             ForEach(searchResults) { meta in
                 Button { select(meta) } label: {
-                    HStack(spacing: 8) {
-                        Text(meta.name)
-                            .font(.system(size: 14))
-                            .foregroundColor(AppColors.textPrimary)
-                            .lineLimit(1)
-                        Text(meta.displayCode)
-                            .font(.system(size: 12))
-                            .foregroundColor(AppColors.textSecondary)
-                        Spacer()
-                        if !TrainingDateMath.isTrainable(meta) {
-                            Text("历史不足")
-                                .font(.system(size: 11))
-                                .foregroundColor(AppColors.statusWarning)
-                        } else if meta.id == selectedMeta?.id {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12))
-                                .foregroundColor(AppColors.accent)
-                        }
-                    }
-                    .padding(.vertical, 9)
-                    .padding(.horizontal, 10)
-                    .contentShape(Rectangle())
+                    SymbolSearchRow(name: meta.name,
+                                    code: meta.displayCode,
+                                    layout: .titleAndCode,
+                                    nameFontSize: 14,
+                                    nameWeight: .regular,
+                                    nameColor: AppColors.textPrimary,
+                                    codeFontSize: 12,
+                                    codeColor: AppColors.textSecondary,
+                                    horizontalPadding: 10,
+                                    verticalPadding: 9,
+                                    minHeight: nil,
+                                    nameLineLimit: 1,
+                                    trailing: AnyView(trainingSearchTrailing(meta)))
                 }
                 .buttonStyle(.plain)
                 Divider()
@@ -368,6 +359,19 @@ struct TrainingSetupSheet: View {
         }
         .background(AppColors.cardHoverBackground)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func trainingSearchTrailing(_ meta: MetaItem) -> some View {
+        if !TrainingDateMath.isTrainable(meta) {
+            Text("历史不足")
+                .font(.system(size: 11))
+                .foregroundColor(AppColors.statusWarning)
+        } else if meta.id == selectedMeta?.id {
+            Image(systemName: "checkmark")
+                .font(.system(size: 12))
+                .foregroundColor(AppColors.accent)
+        }
     }
 
     private var dateSection: some View {

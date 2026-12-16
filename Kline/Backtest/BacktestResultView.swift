@@ -113,20 +113,15 @@ struct BacktestResultView: View {
 
     /// 指标格：标题 11pt 灰 + 数值 16pt bold
     private func metricCell(_ title: String, _ value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(AppColors.cardHoverBackground))
+        MetricCell(label: title,
+                   value: value,
+                   valueFontSize: 16,
+                   valueWeight: .bold,
+                   valueColor: color,
+                   padding: 10,
+                   background: AppColors.cardHoverBackground,
+                   cornerRadius: 8,
+                   minimumScaleFactor: 0.6)
     }
 
     // MARK: - 净值曲线卡

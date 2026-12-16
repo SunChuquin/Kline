@@ -263,33 +263,31 @@ struct SearchPageView: View {
     /// （点击在行内容上、长按在行容器上），两种手势互不吞。
     private func resultRow(_ item: MetaItem, list: [MetaItem]) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name)
-                        .font(.system(size: 16, weight: .medium))
+            SymbolSearchRow(name: item.name,
+                            code: item.code,
+                            layout: .stacked,
+                            nameFontSize: 16,
+                            nameWeight: .medium,
+                            nameColor: AppColors.textPrimary,
+                            codeFontSize: 12,
+                            codeColor: AppColors.textTertiary,
+                            nameCodeSpacing: 4,
+                            horizontalPadding: 16,
+                            verticalPadding: 12,
+                            minHeight: nil,
+                            trailing: AnyView(
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    Text(item.type)
+                                        .font(.system(size: 12))
+                                        .foregroundColor(AppColors.accent)
 
-                    Text(item.code)
-                        .font(.system(size: 12))
-                        .foregroundColor(AppColors.textTertiary)
-                }
-
-                Spacer()
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(item.type)
-                        .font(.system(size: 12))
-                        .foregroundColor(AppColors.accent)
-
-                    if let lastDate = item.lastDate {
-                        Text(String(lastDate))
-                            .font(.system(size: 11))
-                            .foregroundColor(AppColors.textTertiary)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+                                    if let lastDate = item.lastDate {
+                                        Text(String(lastDate))
+                                            .font(.system(size: 11))
+                                            .foregroundColor(AppColors.textTertiary)
+                                    }
+                                }
+                            ))
             .onTapGesture { model.open(item, in: list) }
 
             Divider()

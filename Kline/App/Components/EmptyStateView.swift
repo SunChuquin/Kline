@@ -124,8 +124,7 @@ struct EmptyStateView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
         .padding(.horizontal, 16)
-        .background(AppColors.cardBackground)
-        .cornerRadius(12)
+        .cardSurface()
     }
 
     private var inlineBody: some View {

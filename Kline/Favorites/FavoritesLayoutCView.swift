@@ -259,17 +259,15 @@ struct FavoritesLayoutCView: View {
     }
 
     private func miniStat(_ meta: MetaItem, field: MarketField) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(field.title)
-                .font(.system(size: 9.5))
-                .foregroundColor(AppColors.textSecondary)
-            Text(model.rowCache.textFor(meta.id, field))
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundColor(model.rowCache.colorFor(meta.id, field))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        StatColumn(label: field.title,
+                   value: model.rowCache.textFor(meta.id, field),
+                   labelFontSize: 9.5,
+                   labelColor: AppColors.textSecondary,
+                   valueFontSize: 12.5,
+                   valueWeight: .regular,
+                   valueColor: model.rowCache.colorFor(meta.id, field),
+                   valueDesign: .monospaced,
+                   minimumScaleFactor: 0.7)
     }
 
     /// 右：现价（16 粗）+ 涨跌幅胶囊（红/绿底白字）

@@ -560,22 +560,33 @@ struct SearchContentView: View {
     @State private var searchTask: DispatchWorkItem?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if results.isEmpty {
-                    Text("没有匹配的标的")
-                        .font(.system(size: 13))
-                        .foregroundColor(AppColors.textTertiary)
-                        .padding(12)
-                } else {
-                    ForEach(results) { item in
-                        Button {
-                            onSelect(item)
-                        } label: {
-                            row(item)
-                        }
-                        .buttonStyle(.plain)
+        Group {
+            if results.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Text("没有匹配的标的")
+                            .font(.system(size: 13))
+                            .foregroundColor(AppColors.textTertiary)
+                            .padding(12)
                     }
+                }
+            } else {
+                SymbolSearchList(items: results,
+                                 lazyAlignment: .leading,
+                                 showsDivider: true,
+                                 dividerLeadingInset: 12,
+                                 onSelect: onSelect) { item in
+                    SymbolSearchRow(name: item.name,
+                                    code: item.displayCode,
+                                    layout: .inline,
+                                    nameFontSize: 14,
+                                    nameWeight: .regular,
+                                    nameColor: AppColors.textPrimary,
+                                    codeFontSize: 12,
+                                    codeColor: AppColors.textTertiary,
+                                    horizontalPadding: 12,
+                                    verticalPadding: 9,
+                                    minHeight: nil)
                 }
             }
         }
@@ -583,25 +594,6 @@ struct SearchContentView: View {
             performSearch(keyword: newValue)
         }
         .onAppear { performSearch(keyword: searchText) }
-    }
-
-    private func row(_ item: MetaItem) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(item.name)
-                    .font(.system(size: 14))
-                    .foregroundColor(AppColors.textPrimary)
-                    .lineLimit(1)
-                Spacer()
-                Text(item.displayCode)
-                    .font(.system(size: 12))
-                    .foregroundColor(AppColors.textTertiary)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
-            Divider().padding(.leading, 12)
-        }
     }
 
     private func performSearch(keyword: String) {

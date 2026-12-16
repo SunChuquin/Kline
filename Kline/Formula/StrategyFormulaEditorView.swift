@@ -12,13 +12,6 @@ import UIKit
 
 // MARK: - 编辑器内部模型
 
-/// 一条规则行的可辨识模型：编辑器内部以结构化方式持有参数，写库时才序列化成 RULES 文本
-private struct RuleRow: Identifiable {
-    var id = UUID()
-    var kind: StrategyRuleKind
-    var params: [String: String]
-}
-
 /// 选股条件来源：内嵌公式 / 引用选股公式（二选一，切换时两侧内容都保留）
 private enum PickMode: String, CaseIterable, Identifiable {
     case inline       // 内嵌选股公式正文
@@ -920,7 +913,7 @@ struct StrategyFormulaEditorView: View {
         }
     }
 
-    /// 一条规则行：左侧类型下拉 + 条件单中文名，右侧按 specs 动态渲染的参数，末尾删除
+    /// 一条规则行：委托共享 StrategyRuleRow（类型下拉 + 动态参数 + 删除）
     private func ruleRow(_ row: Binding<RuleRow>) -> some View {
         let kind = row.wrappedValue.kind
         // 参数规格走投影（`.swift` 直通 StrategyRuleCatalog；`.engine` 未就绪 → 空数组）
@@ -928,147 +921,13 @@ struct StrategyFormulaEditorView: View {
         let rowID = row.wrappedValue.id
         // 规则行内的指令覆盖（ORD* 保留键）；只读展示，绝不改动 params，保证编辑其它参数时不丢。
         // `.engine` 未就绪 → nil（不显示指令提示行）。
-        let directiveOverride = projection.overrideSummary(kind: kind, params: row.wrappedValue.params)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    kindMenu(row, kind)
-                    // 该规则对应的条件单中文名（帮助理解映射关系）
-                    Text(kind.conditionOrderTitle)
-                        .font(.system(size: 11))
-                        .foregroundColor(AppColors.textTertiary)
-                    // 该规则自带的指令覆盖（优先于交易指令区块）
-                    if let directiveOverride, !directiveOverride.isEmpty,
-                       let summary = directiveOverride.summary {
-                        Text("指令：\(summary)")
-                            .font(.system(size: 11))
-                            .foregroundColor(AppColors.textTertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 8)
-                Button {
-                    deleteRow(rowID)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 14))
-                        .foregroundColor(AppColors.statusError)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            if specs.isEmpty {
-                // `.engine` 目录未就绪：给显式占位，**不渲染空 specs**（以免用户误以为该规则无参数）
-                Text(StrategyProjection.placeholderText + " 参数加载中")
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ForEach(specs, id: \.key) { spec in
-                    paramControl(row: row, spec: spec)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-    }
-
-    /// 规则类型下拉（8 种）；切换时只重置本行参数
-    private func kindMenu(_ row: Binding<RuleRow>, _ kind: StrategyRuleKind) -> some View {
-        Menu {
-            ForEach(StrategyRuleKind.allCases) { k in
-                Button(k.title) { changeKind(row, to: k) }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(kind.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(AppColors.textPrimary)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10))
-                    .foregroundColor(AppColors.textTertiary)
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .background(Color(uiColor: .systemGray6))
-            .cornerRadius(6)
-            .contentShape(Rectangle())
-        }
-    }
-
-    /// 单个参数输入：按 specs 的 type 渲染下拉 / 数值框（带单位）/ 文本框
-    @ViewBuilder
-    private func paramControl(row: Binding<RuleRow>, spec: StrategyParamSpec) -> some View {
-        HStack(spacing: 8) {
-            Text(spec.title)
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textPrimary)
-                .frame(width: 68, alignment: .leading)
-
-            switch spec.type {
-            case .option:
-                optionMenu(row: row, spec: spec)
-            case .number, .percent:
-                valueField(row: row, spec: spec, keyboard: .decimalPad)
-                unitText(spec)
-            case .integer:
-                valueField(row: row, spec: spec, keyboard: .numberPad)
-                unitText(spec)
-            case .text:
-                valueField(row: row, spec: spec, keyboard: .default)
-                unitText(spec)
-            }
-
-            Spacer(minLength: 0)
-        }
-    }
-
-    /// 枚举参数下拉：显示值本身（未设置时显示 specs 的默认值作为占位）
-    private func optionMenu(row: Binding<RuleRow>, spec: StrategyParamSpec) -> some View {
-        let current = row.wrappedValue.params[spec.key] ?? ""
-        let display = current.isEmpty ? spec.placeholder : current
-        return Menu {
-            ForEach(spec.options, id: \.self) { opt in
-                Button(opt) { setParam(row, spec.key, opt) }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(display)
-                    .font(.system(size: 13))
-                    .foregroundColor(current.isEmpty ? AppColors.textTertiary : AppColors.textPrimary)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10))
-                    .foregroundColor(AppColors.textTertiary)
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 36)
-            .background(Color(uiColor: .systemGray6))
-            .cornerRadius(6)
-            .contentShape(Rectangle())
-        }
-    }
-
-    /// 数值 / 文本参数输入框
-    private func valueField(row: Binding<RuleRow>, spec: StrategyParamSpec, keyboard: UIKeyboardType) -> some View {
-        TextField(spec.placeholder, text: paramBinding(row, spec.key))
-            .font(.system(size: 13))
-            .keyboardType(keyboard)
-            .padding(.horizontal, 8)
-            .frame(height: 36)
-            .background(Color(uiColor: .systemGray6))
-            .cornerRadius(6)
-            .frame(maxWidth: 140)
-    }
-
-    @ViewBuilder
-    private func unitText(_ spec: StrategyParamSpec) -> some View {
-        if !spec.unit.isEmpty {
-            Text(spec.unit)
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textTertiary)
-        }
+        let directiveSummary = projection.overrideSummary(kind: kind, params: row.wrappedValue.params)?.summary
+        return StrategyRuleRow(row: row,
+                               specs: specs,
+                               conditionOrderTitle: kind.conditionOrderTitle,
+                               directiveOverrideSummary: directiveSummary,
+                               onChangeKind: { changeKind(row, to: $0) },
+                               onDelete: { deleteRow(rowID) })
     }
 
     // MARK: - 预览卡
@@ -1101,31 +960,7 @@ struct StrategyFormulaEditorView: View {
 
     @ViewBuilder
     private func validationSection(_ list: [String]?) -> some View {
-        if let list {
-            if !list.isEmpty || saveError != nil {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(list.enumerated()), id: \.offset) { _, e in
-                        Text("✗ \(e)")
-                            .font(.system(size: 12))
-                            .foregroundColor(AppColors.statusError)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let saveError {
-                        Text("✗ \(saveError)")
-                            .font(.system(size: 12))
-                            .foregroundColor(AppColors.statusError)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else {
-            // 引擎校验结果未就绪（`.engine` 冷缓存）：显示占位，**绝不**显示「已通过」
-            Text("\(StrategyProjection.placeholderText) 校验中")
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textTertiary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        FormulaValidationView(errors: list, saveError: saveError)
     }
 
     // MARK: - 动作
@@ -1238,18 +1073,6 @@ struct StrategyFormulaEditorView: View {
 
     private func deleteRow(_ id: UUID) {
         rows.removeAll { $0.id == id }
-    }
-
-    /// 某参数键的双向绑定（读写都落在行模型上，最终序列化进 doc.rules）
-    private func paramBinding(_ row: Binding<RuleRow>, _ key: String) -> Binding<String> {
-        Binding(
-            get: { row.wrappedValue.params[key] ?? "" },
-            set: { row.wrappedValue.params[key] = $0 }
-        )
-    }
-
-    private func setParam(_ row: Binding<RuleRow>, _ key: String, _ value: String) {
-        row.wrappedValue.params[key] = value
     }
 
     /// 小按钮（命中区 ≥44×44pt）

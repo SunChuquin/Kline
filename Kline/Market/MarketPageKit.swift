@@ -830,19 +830,13 @@ struct MarketTableBody: View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
                 // 表头（吸顶，冻结前 N 列）
-                MarketTableRow(page: .marketBoard, mode: .header, config: model.colCfg, rowCache: model.rowCache,
-                               frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
-                               heightOverride: headerHeightOverride, fontSizeOverride: fontSizeOverride)
-                    .background(AppColors.pageBackground)
+                QuoteTableHeader(page: .marketBoard, config: model.colCfg, rowCache: model.rowCache,
+                                 frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
+                                 heightOverride: headerHeightOverride, fontSizeOverride: fontSizeOverride)
                 // 列表：外层垂直 ScrollView 保留上下滚动/懒加载；
                 // 横向用手势驱动 hScrollOffset（冻结前 N 列不动，其余列平移）
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(model.displayRows) { row in
-                            rowCard(row: row)
-                            Divider()
-                        }
-                    }
+                QuoteTableList(rows: model.displayRows, lazyAlignment: .leading) { row in
+                    rowCard(row: row)
                 }
                 // 面板打开期间也禁用横向拖动：避免长按 / 面板弹出时整表位移
                 // （批量态下表已不在树上，这里补 batchMode 只为语义明确 + 防御）
@@ -929,48 +923,19 @@ struct MarketBatchList: View {
 
     /// 单行：勾选圈（44pt 命中区）+ 名称/代码双行 + 右侧现价 / 涨跌幅（红涨绿跌，与表格一致）
     private func batchRow(_ meta: MetaItem) -> some View {
-        let selected = model.batchSelection.contains(meta.id)
-        return HStack(spacing: 10) {
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 20))
-                .foregroundColor(selected ? AppColors.accent : AppColors.textTertiary)
-                .frame(width: 28, height: 44)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(meta.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(AppColors.textPrimary)
-                    .lineLimit(1)
-                Text(meta.displayCode)
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textSecondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            Text(model.rowCache.textFor(meta.id, .latestPrice))
-                .font(.system(size: 15, design: .monospaced))
-                .foregroundColor(model.rowCache.colorFor(meta.id, .latestPrice))
-                .lineLimit(1)
-                .frame(width: 84, alignment: .trailing)
-            Text(model.rowCache.textFor(meta.id, .changePct))
-                .font(.system(size: 15, design: .monospaced))
-                .foregroundColor(model.rowCache.colorFor(meta.id, .changePct))
-                .lineLimit(1)
-                .frame(width: 84, alignment: .trailing)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 52)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .background(selected ? AppColors.accent.opacity(0.08) : AppColors.pageBackground)
-        .onTapGesture {
+        BatchSelectableRow(name: meta.name,
+                           code: meta.displayCode,
+                           priceText: model.rowCache.textFor(meta.id, .latestPrice),
+                           priceColor: model.rowCache.colorFor(meta.id, .latestPrice),
+                           pctText: model.rowCache.textFor(meta.id, .changePct),
+                           pctColor: model.rowCache.colorFor(meta.id, .changePct),
+                           isSelected: model.batchSelection.contains(meta.id),
+                           height: 52,
+                           accessibilityIdentifier: "market.batchRow") {
             var next = model.batchSelection
-            if selected { next.remove(meta.id) } else { next.insert(meta.id) }
+            if model.batchSelection.contains(meta.id) { next.remove(meta.id) } else { next.insert(meta.id) }
             model.setBatchSelection(next)
         }
-        .accessibilityIdentifier("market.batchRow")
     }
 }
 

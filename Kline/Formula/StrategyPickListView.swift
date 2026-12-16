@@ -209,30 +209,12 @@ struct StrategyPickListView: View {
 
     /// 手写 3pt 细条进度（不用 SimCondProgressBar：它的文案是条件单档位口径）
     private func progressTrack(ratio: Double) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(AppColors.textSecondary.opacity(0.2))
-                Capsule()
-                    .fill(AppColors.accent)
-                    .frame(width: geo.size.width * CGFloat(min(max(ratio, 0), 1)))
-            }
-        }
-        .frame(height: 3)
+        FormulaProgressTrack(ratio: ratio)
     }
 
     /// 行内小动作（蓝字 12.5pt，补足 44pt 命中区）
     private func inlineAction(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundColor(AppColors.accent)
-                .padding(.horizontal, 12)
-                .frame(height: 32)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppColors.accent, lineWidth: 1))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        FormulaInlineActionButton(title: title, action: action)
     }
 
     // MARK: - 清单 / 空态

@@ -100,25 +100,23 @@ struct HomeMarketOverviewStrip: View {
     private func indexCell(_ row: MarketRow) -> some View {
         let meta = row.meta
         let pct = row.number(.changePct)
-        return VStack(alignment: .leading, spacing: compact ? 2 : 3) {
-            Text(meta.name)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            Text(row.text(.latestPrice))
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(homeQuoteTint(pct))
-                .lineLimit(1)
-            Text(row.text(.changePct))
-                .font(.system(size: 12))
-                .foregroundColor(homeQuoteTint(pct))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, minHeight: indexAreaHeight, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            DetailRouter.shared.open(meta, in: rows.map { $0.meta })
-        }
+        return MetricCell(label: meta.name,
+                          value: row.text(.latestPrice),
+                          extra: row.text(.changePct),
+                          labelFontSize: 11,
+                          valueFontSize: 15,
+                          valueWeight: .semibold,
+                          valueColor: homeQuoteTint(pct),
+                          extraFontSize: 12,
+                          extraWeight: .regular,
+                          extraColor: homeQuoteTint(pct),
+                          extraPlacement: .below,
+                          spacing: compact ? 2 : 3,
+                          minHeight: indexAreaHeight)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                DetailRouter.shared.open(meta, in: rows.map { $0.meta })
+            }
     }
 
     /// 库内是否存在沪深主板标的：用于区分「主板数据还没算出来」与「库内本来就没有主板数据」。

@@ -225,46 +225,15 @@ struct FormulaCenterView: View {
     }
 
     private func systemRow(_ def: SystemIndicatorDef, isMain: Bool) -> some View {
-        Button {
+        FormulaSystemRow(name: def.name, detail: systemDetail(def, isMain: isMain)) {
             editingSystem = def
-        } label: {
-            HStack(spacing: 10) {
-                Text(def.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(AppColors.textPrimary)
-                Spacer(minLength: 8)
-                Text(systemDetail(def, isMain: isMain))
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
     private func customRow(_ ind: CustomIndicator) -> some View {
-        Button {
+        FormulaCustomIndicatorRow(name: ind.name, color: ind.color, detail: customDetail(ind)) {
             editingCustom = ind
-        } label: {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(ind.color)
-                    .frame(width: 14, height: 5)
-                Text(ind.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(AppColors.textPrimary)
-                Spacer(minLength: 8)
-                Text(customDetail(ind))
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 选股指标段（列表骨架）
@@ -293,49 +262,21 @@ struct FormulaCenterView: View {
     }
 
     private func pickerRow(_ doc: FormulaDoc) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(doc.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(AppColors.textPrimary)
-                Text(summary(doc.pickBody))
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
-                    .lineLimit(1)
-                Text("被 \(pickerRefCount(doc.id)) 个自选分组引用")
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.accent)
+        FormulaPickerRow(name: doc.name,
+                         summary: summary(doc.pickBody),
+                         referenceCount: pickerRefCount(doc.id),
+                         onEdit: {
+            editingPicker = doc
+            showPickerSheet = true
+        },
+                         onDelete: {
+            // 无引用直接删除；有引用先弹确认（确认后解绑引用分组再删除）
+            if favorites.groups.contains(where: { $0.formulaID == doc.id }) {
+                pendingDeletePicker = doc
+            } else {
+                library.delete(kind: .picker, id: doc.id)
             }
-            Spacer(minLength: 8)
-            Button {
-                editingPicker = doc
-                showPickerSheet = true
-            } label: {
-                Text("编辑")
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            Button {
-                // 无引用直接删除；有引用先弹确认（确认后解绑引用分组再删除）
-                if favorites.groups.contains(where: { $0.formulaID == doc.id }) {
-                    pendingDeletePicker = doc
-                } else {
-                    library.delete(kind: .picker, id: doc.id)
-                }
-            } label: {
-                Text("删除")
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.statusError)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        })
     }
 
     // MARK: - 交易策略段
@@ -367,56 +308,19 @@ struct FormulaCenterView: View {
     }
 
     private func strategyRow(_ doc: FormulaDoc) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(doc.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(AppColors.textPrimary)
-                Text(strategyPickSummary(doc))
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
-                    .lineLimit(1)
-                Text("\(ruleCount(doc.rules)) 条规则")
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.accent)
-            }
-            Spacer(minLength: 8)
-            Button {
-                detailStrategy = doc
-            } label: {
-                Text("详情")
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            Button {
-                editingStrategy = doc
-                showStrategySheet = true
-            } label: {
-                Text("编辑")
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            Button {
-                // E-2：策略删除后要重载策略库（`.engine` 模式下 TRADE 段走引擎）
-                let id = doc.id
-                Task { await library.deleteStrategy(id: id) }
-            } label: {
-                Text("删除")
-                    .font(.system(size: 13))
-                    .foregroundColor(AppColors.statusError)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        FormulaStrategyRow(name: doc.name,
+                           summary: strategyPickSummary(doc),
+                           ruleCount: ruleCount(doc.rules),
+                           onDetail: { detailStrategy = doc },
+                           onEdit: {
+            editingStrategy = doc
+            showStrategySheet = true
+        },
+                           onDelete: {
+            // E-2：策略删除后要重载策略库（`.engine` 模式下 TRADE 段走引擎）
+            let id = doc.id
+            Task { await library.deleteStrategy(id: id) }
+        })
     }
 
     // MARK: - 子编辑器浮层（iOS 15：只用 overlay + zIndex）

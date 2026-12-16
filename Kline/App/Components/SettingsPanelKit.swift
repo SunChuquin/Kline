@@ -133,8 +133,7 @@ struct SettingsGroupCard<Content: View>: View {
                 content
             }
             .padding(.horizontal, contentHorizontalPadding)
-            .background(background)
-            .cornerRadius(cornerRadius)
+            .cardSurface(background: background, cornerRadius: cornerRadius)
         }
         .padding(.horizontal, outerHorizontalPadding)
     }
@@ -172,8 +171,7 @@ struct ContentPanelCard<Content: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(contentPadding)
-            .background(AppColors.cardBackground)
-            .cornerRadius(cornerRadius)
+            .cardSurface(cornerRadius: cornerRadius)
         }
     }
 }

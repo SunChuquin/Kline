@@ -441,17 +441,7 @@ struct StrategyDetailView: View {
 
     /// 手写 3pt 细条进度（ratio 为 nil 时显示不确定态的空条）
     private func progressTrack(ratio: Double?) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(AppColors.textSecondary.opacity(0.2))
-                if let ratio = ratio {
-                    Capsule()
-                        .fill(AppColors.accent)
-                        .frame(width: geo.size.width * CGFloat(min(max(ratio, 0), 1)))
-                }
-            }
-        }
-        .frame(height: 3)
+        FormulaProgressTrack(ratio: ratio)
     }
 
     private var cancelRow: some View {
@@ -463,17 +453,7 @@ struct StrategyDetailView: View {
 
     /// 行内小动作（蓝字 12.5pt，补足 44pt 命中区）
     private func inlineAction(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundColor(AppColors.accent)
-                .padding(.horizontal, 12)
-                .frame(height: 32)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppColors.accent, lineWidth: 1))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        FormulaInlineActionButton(title: title, action: action)
     }
 
     /// 关闭回测进度页：运行中先取消，再回到详情页

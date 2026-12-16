@@ -133,18 +133,7 @@ struct QuickPanelAView: View {
     /// 账户条：左账户切换 chip / 中可用资金 / 右交易时段指示
     private var accountBar: some View {
         HStack(spacing: 8) {
-            accountMenu {
-                HStack(spacing: 4) {
-                    Text(store.accountName(id: store.selectedAccountID))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(AppColors.textPrimary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9))
-                        .foregroundColor(AppColors.textSecondary)
-                }
-                .contentShape(Rectangle())
-            }
+            QuickAccountChip()
 
             Spacer(minLength: 8)
 
@@ -167,50 +156,12 @@ struct QuickPanelAView: View {
 
     /// 交易时段指示：盘中红点 + 每秒刷新的连续竞价时钟；非盘中灰点 + 待报提示
     private var sessionIndicator: some View {
-        TimelineView(.periodic(from: Date(), by: 1)) { context in
-            let open = rules.isTradingSession(at: context.date)
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(open == true ? AppColors.marketUp : AppColors.textSecondary)
-                    .frame(width: 6, height: 6)
-                Text(sessionText(open: open, at: context.date))
-                    .font(.system(size: 10.5))
-                    .foregroundColor(open == true ? AppColors.marketUp : AppColors.textSecondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    /// 未就绪（`.engine` 模式引擎尚未算出）→ 显式占位，不臆断开市 / 休市
-    private func sessionText(open: Bool?, at date: Date) -> String {
-        guard let open = open else { return "交易时段校验中…" }
-        return open ? "连续竞价 · \(SimFormat.time(date))" : "非交易时段 · 委托将待报"
+        QuickSessionIndicator()
     }
 
     /// 行情头：名称 + 代码 + 最新价 + 涨跌幅（按涨跌色）
     private func quoteHeader(meta: MetaItem) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(meta.name)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-            Text(meta.code)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(rowCache.numberFor(meta.id, .latestPrice).map { SimFormat.price($0) } ?? "—")
-                .font(.system(size: 19, weight: .bold))
-                .foregroundColor(changeColor(meta.id))
-            Text(rowCache.textFor(meta.id, .changePct))
-                .font(.system(size: 11))
-                .foregroundColor(changeColor(meta.id))
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 56)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(AppColors.separator).frame(height: 0.5)
-        }
+        QuickQuoteHeader(meta: meta)
     }
 
     /// 该股持仓内联块（仅本账户持有该股时显示）
@@ -290,7 +241,7 @@ struct QuickPanelAView: View {
     private var accountSummaryArea: some View {
         let summary = store.summary(accountID: store.queryAccountID)
         return HStack(spacing: 10) {
-            accountMenu {
+            QuickAccountMenu {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(store.accountName(id: store.selectedAccountID))
@@ -420,8 +371,8 @@ struct QuickPanelAView: View {
                 .foregroundColor(changeColor(meta.id))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            opButton("买", color: AppColors.accent) { pick(meta, .buy) }
-            opButton("卖", color: AppColors.marketDown) { pick(meta, .sell) }
+            QuickOutlineButton(title: "买", color: AppColors.accent, width: 32) { pick(meta, .buy) }
+            QuickOutlineButton(title: "卖", color: AppColors.marketDown, width: 32) { pick(meta, .sell) }
         }
         .padding(.horizontal, 16)
         .frame(height: 32)
@@ -458,13 +409,7 @@ struct QuickPanelAView: View {
 
     private func pendingOrderRow(order: SimOrder) -> some View {
         HStack(spacing: 6) {
-            Text(order.direction.title)
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundColor(Color.white)
-                .padding(.horizontal, 5)
-                .frame(height: 16)
-                .background(RoundedRectangle(cornerRadius: 4)
-                    .fill(order.direction.isBuy ? AppColors.marketUp : AppColors.marketDown))
+            QuickDirectionTag(direction: order.direction)
             Text(order.name)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(AppColors.textPrimary)
@@ -473,17 +418,9 @@ struct QuickPanelAView: View {
                 .font(.system(size: 10.5))
                 .foregroundColor(AppColors.textSecondary)
             Spacer(minLength: 6)
-            Button {
+            QuickOutlineButton(title: "撤单", color: AppColors.accent, width: 40) {
                 Task { await store.cancelOrder(id: order.id) }
-            } label: {
-                Text("撤单")
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.accent)
-                    .frame(width: 40, height: 22)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppColors.accent, lineWidth: 1))
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .frame(height: 32)
@@ -539,22 +476,6 @@ struct QuickPanelAView: View {
 
     // MARK: - 共享子块
 
-    /// 账户切换菜单（「全部账户汇总」+ 各有效账户）
-    private func accountMenu<Label: View>(@ViewBuilder label: () -> Label) -> some View {
-        Menu {
-            Button { store.selectedAccountID = SimStore.allAccountID } label: {
-                Text("全部账户汇总")
-            }
-            ForEach(store.activeAccounts) { account in
-                Button { store.selectedAccountID = account.id } label: {
-                    Text(account.name)
-                }
-            }
-        } label: {
-            label()
-        }
-    }
-
     /// 快捷入口按钮（等宽卡片，可选红色角标）
     private func entryButton(icon: String, title: String, color: Color,
                              badge: Int = 0, action: @escaping () -> Void) -> some View {
@@ -600,19 +521,6 @@ struct QuickPanelAView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 34)
                 .background(RoundedRectangle(cornerRadius: 7).fill(AppColors.cardHoverBackground))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// 自选行内「买 / 卖」小按钮（1pt 描边 + 圆角 6）
-    private func opButton(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundColor(color)
-                .frame(width: 32, height: 22)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(color, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

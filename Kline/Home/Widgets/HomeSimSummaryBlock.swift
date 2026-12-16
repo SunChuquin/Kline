@@ -87,25 +87,16 @@ struct HomeSimSummaryBlock: View {
 
     /// 指标项：标签 + 数值（+ 可选百分比）
     private func metric(label: String, value: String, extra: String?, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            HStack(spacing: 4) {
-                Text(value)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(color)
-                    .lineLimit(1)
-                if let extraText = extra {
-                    Text(extraText)
-                        .font(.system(size: 11))
-                        .foregroundColor(color)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        MetricCell(label: label,
+                   value: value,
+                   extra: extra,
+                   labelFontSize: 11,
+                   valueFontSize: 14,
+                   valueWeight: .semibold,
+                   valueColor: color,
+                   extraFontSize: 11,
+                   extraColor: color,
+                   spacing: 2)
     }
 
     /// 持仓行：名称 + 代码 / 现价 / 盈亏（金额 + 百分比，着色）

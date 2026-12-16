@@ -556,18 +556,15 @@ struct MarketIndexCard: View {
     }
 
     private func statColumn(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.system(size: 9))
-                .foregroundColor(colors.secondaryText)
-            Text(value)
-                .font(.system(size: 12, weight: .medium))
-                .monospacedDigit()
-                .foregroundColor(colors.primaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        StatColumn(label: label,
+                   value: value,
+                   labelFontSize: 9,
+                   labelColor: colors.secondaryText,
+                   valueFontSize: 12,
+                   valueWeight: .medium,
+                   valueColor: colors.primaryText,
+                   monospacedDigit: true,
+                   minimumScaleFactor: 0.8)
     }
 
     // MARK: 无障碍：金融数值必须整体朗读

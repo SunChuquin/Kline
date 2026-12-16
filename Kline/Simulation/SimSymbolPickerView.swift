@@ -178,28 +178,32 @@ struct SimSymbolPickerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if model.isBrowsing {
-                        Text("以下为全部标的（前 \(SimSymbolPickerModel.browseLimit) 条），输入关键字精确搜索")
-                            .font(.system(size: 11))
-                            .foregroundColor(AppColors.textTertiary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                    }
-                    ForEach(model.shown) { meta in
-                        Button {
-                            onPick(meta)
-                        } label: {
-                            row(meta)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("simSymbolPicker.row.\(meta.id)")
-                        Divider().padding(.leading, 16)
-                    }
-                }
-                .padding(.bottom, 12)
+            SymbolSearchList(items: model.shown,
+                             headerText: model.isBrowsing
+                                 ? "以下为全部标的（前 \(SimSymbolPickerModel.browseLimit) 条），输入关键字精确搜索"
+                                 : nil,
+                             showsDivider: true,
+                             dividerLeadingInset: 16,
+                             rowAccessibilityPrefix: "simSymbolPicker.row.",
+                             bottomPadding: 12,
+                             onSelect: onPick) { meta in
+                SymbolSearchRow(name: meta.name,
+                                code: meta.displayCode,
+                                layout: .stacked,
+                                nameFontSize: 15,
+                                nameWeight: .medium,
+                                nameColor: AppColors.textPrimary,
+                                codeFontSize: 11,
+                                codeColor: AppColors.textSecondary,
+                                nameCodeSpacing: 2,
+                                horizontalPadding: 16,
+                                verticalPadding: 0,
+                                minHeight: 44,
+                                trailing: AnyView(
+                                    Text(meta.type)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(AppColors.textTertiary)
+                                ))
             }
         }
     }
@@ -209,26 +213,5 @@ struct SimSymbolPickerView: View {
             return "暂无标的可浏览（数据库加载中…）"
         }
         return model.searched ? "未找到匹配的标的" : "搜索中…"
-    }
-
-    /// 行：名称 + 代码 + 类型（命中区 ≥ 44pt）
-    private func row(_ meta: MetaItem) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(meta.name)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(AppColors.textPrimary)
-                Text(meta.displayCode)
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textSecondary)
-            }
-            Spacer(minLength: 8)
-            Text(meta.type)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textTertiary)
-        }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
     }
 }
