@@ -254,6 +254,8 @@ final class GapBackfill: ObservableObject {
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 60
+        // 默认不走系统代理：补缺口 / 探测直连腾讯源（与 LANSync 传输同做法，避免系统代理导致超时或失败）
+        cfg.connectionProxyDictionary = [:]
         return URLSession(configuration: cfg)
     }
 

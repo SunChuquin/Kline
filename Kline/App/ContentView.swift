@@ -216,6 +216,10 @@ struct ContentView: View {
         .trainingSetupSheet(isPresented: $trainingSetupRouter.isPresented)
         // 训练条件单 / 预警记录页（训练态浮层）：挂在最上层，盖住底部导航栏
         .trainingCondSheet(isPresented: $trainingCondRouter.isPresented)
+        // 全局确认弹窗（补缺口自动触发前确认等）：挂在根层最上方，盖住所有页面与底栏
+        .overlay {
+            GlobalConfirmAlertView()
+        }
     }
 
     // MARK: - 底部导航栏（VStack 底部固定段）

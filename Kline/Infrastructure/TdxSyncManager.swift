@@ -128,15 +128,39 @@ final class TdxSyncManager: ObservableObject {
         // （拉主库最新日 → 今天的日线并自动合并入主库）；
         // 其余档位【2026-10-16 修正】：**先补「清单并集」范围缺口，再写当日 bar**——
         // 否则被跳过的中间交易日永远补不上（真机实证：自选股 13 号直接跨到 16 号，缺 14/15）。
+        // 补缺口自动触发前统一弹全局确认窗（用户确认 / 取消本次补缺口；10 秒未操作自动确认）。
+        // 取消仅跳过本次补缺口：17:30 档直接收尾，其余档继续执行清单标的日更。
         if slotText == "17:30" {
-            DebugLogger.shared.log("[TdxSync] 17:30 档 → 触发全市场补缺口（含自动合并主库）")
-            GapBackfill.shared.run { [weak self] in
+            DebugLogger.shared.log("[TdxSync] 17:30 档 → 等待确认后触发全市场补缺口（含自动合并主库）")
+            GlobalConfirmRouter.shared.ask(
+                title: "补缺口确认",
+                message: "\(slotText) 自动任务即将执行全市场补缺口（主库最新日 → 今天）。\n取消仅跳过本次补缺口；10 秒未操作将自动确认执行。",
+                timeout: 10
+            ) { [weak self] in
+                DebugLogger.shared.log("[TdxSync] 17:30 档 → 已确认，触发全市场补缺口（含自动合并主库）")
+                GapBackfill.shared.run { [weak self] in
+                    self?.isRunning = false
+                }
+            } onCancel: { [weak self] in
+                DebugLogger.shared.log("[TdxSync] 17:30 档 → 已取消，跳过本次全市场补缺口")
                 self?.isRunning = false
             }
         } else {
-            DebugLogger.shared.log("[TdxSync] \(slotText) 档 → 先补清单范围缺口，再日更（腾讯源）")
-            // 清单 file 集**延迟解析**（冷启动窗口内 metaList 可能为空 → 提前快照会得到空集）
-            GapBackfill.shared.run(resolveFiles: { WatchlistSymbols.unionFiles() }) { [weak self] in
+            DebugLogger.shared.log("[TdxSync] \(slotText) 档 → 等待确认后先补清单范围缺口，再日更（腾讯源）")
+            GlobalConfirmRouter.shared.ask(
+                title: "补缺口确认",
+                message: "\(slotText) 自动任务即将执行清单范围补缺口（主库最新日 → 今天）。\n取消仅跳过本次补缺口，清单标的日更继续；10 秒未操作将自动确认执行。",
+                timeout: 10
+            ) { [weak self] in
+                DebugLogger.shared.log("[TdxSync] \(slotText) 档 → 已确认，先补清单范围缺口，再日更（腾讯源）")
+                // 清单 file 集**延迟解析**（冷启动窗口内 metaList 可能为空 → 提前快照会得到空集）
+                GapBackfill.shared.run(resolveFiles: { WatchlistSymbols.unionFiles() }) { [weak self] in
+                    WatchlistSyncManager.shared.sync(reason: trigger, slot: slotText) {
+                        self?.isRunning = false
+                    }
+                }
+            } onCancel: { [weak self] in
+                DebugLogger.shared.log("[TdxSync] \(slotText) 档 → 已取消补缺口，跳过补缺口继续清单日更")
                 WatchlistSyncManager.shared.sync(reason: trigger, slot: slotText) {
                     self?.isRunning = false
                 }
