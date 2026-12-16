@@ -99,40 +99,6 @@ struct MetricCell: View {
     }
 }
 
-// MARK: - 横向指标行
-
-struct MetricRow: View {
-    let label: String
-    let value: String
-    var valueColor: Color = AppColors.textPrimary
-    var labelFontSize: CGFloat = 10.5
-    var valueFontSize: CGFloat = 14
-    var valueWeight: Font.Weight = .bold
-    var horizontalPadding: CGFloat = 10
-    var spacing: CGFloat = 6
-    var spacerMinLength: CGFloat = 8
-    var height: CGFloat? = nil
-    var minimumScaleFactor: CGFloat? = nil
-
-    var body: some View {
-        HStack(spacing: spacing) {
-            Text(label)
-                .font(.system(size: labelFontSize))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: spacerMinLength)
-            Text(value)
-                .font(.system(size: valueFontSize, weight: valueWeight))
-                .foregroundColor(valueColor)
-                .lineLimit(1)
-                .minimumScaleFactor(minimumScaleFactor ?? 1)
-        }
-        .padding(.horizontal, horizontalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: height)
-    }
-}
-
 // MARK: - 紧凑统计列
 
 struct StatColumn: View {

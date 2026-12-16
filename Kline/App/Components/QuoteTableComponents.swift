@@ -17,8 +17,6 @@ struct QuoteTableHeader: View {
     @ObservedObject var rowCache: MarketRowCache
     var frozenCount: Int = 3
     var xOffset: CGFloat = 0
-    var heightOverride: CGFloat? = nil
-    var fontSizeOverride: CGFloat? = nil
 
     var body: some View {
         MarketTableRow(page: page,
@@ -26,9 +24,7 @@ struct QuoteTableHeader: View {
                        config: config,
                        rowCache: rowCache,
                        frozenCount: frozenCount,
-                       xOffset: xOffset,
-                       heightOverride: heightOverride,
-                       fontSizeOverride: fontSizeOverride)
+                       xOffset: xOffset)
             .background(AppColors.pageBackground)
     }
 }

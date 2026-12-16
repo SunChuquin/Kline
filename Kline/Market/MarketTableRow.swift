@@ -44,12 +44,6 @@ struct MarketTableRow: View {
     /// 是否为固定标：置顶显示；默认 false
     var isPinned: Bool = false
 
-    // === 行高 / 字号覆盖（紧凑布局用；nil = 沿用既有写死值，A 档渲染零变化） ===
-    /// 行高覆盖：nil 时沿用既有 38（表头）/ 45（数据行）
-    var heightOverride: CGFloat? = nil
-    /// 主字号覆盖：nil 时沿用既有 18；代码副行按 0.72 比例缩放（下限 10）
-    var fontSizeOverride: CGFloat? = nil
-
     /// 行背景色：持仓 = 深灰（systemGray5），固顶 = 浅灰（systemGray6），普通 = 系统背景
     /// 若同时持仓 + 固顶，持仓优先（语义更重要），仍用深灰
     private var rowBackground: Color {
@@ -123,10 +117,10 @@ struct MarketTableRow: View {
     }
 
     var body: some View {
-        // 行高 / 字号：未传覆盖值时与既有写死值完全一致（表头 38 / 数据行 45 / 主字号 18 / 副字号 13）
-        let rowHeight: CGFloat = heightOverride ?? (mode.isHeader ? 38 : 45)
-        let mainFont: CGFloat = fontSizeOverride ?? 18
-        let subFont: CGFloat = fontSizeOverride.map { max(10, $0 * 0.72) } ?? 13
+        // 行高 / 字号：表头 38 / 数据行 45 / 主字号 18 / 副字号 13
+        let rowHeight: CGFloat = mode.isHeader ? 38 : 45
+        let mainFont: CGFloat = 18
+        let subFont: CGFloat = 13
         let cols = renderColumns(config.visibleColumns(for: page))
         let frozenCols = Array(cols.prefix(frozenCount))
         let scrollCols = Array(cols.dropFirst(frozenCount))

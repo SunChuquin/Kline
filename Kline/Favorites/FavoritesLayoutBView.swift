@@ -300,7 +300,7 @@ struct FavoritesGroupSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 侧栏标题：页标题「自选」自带无障碍标识（B 档不用 FavoritesToolbar，标识在这里提供）
+            // 侧栏标题：页标题「自选」自带无障碍标识
             HStack(spacing: 8) {
                 Text("自选")
                     .font(.system(size: 18, weight: .bold))

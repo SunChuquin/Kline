@@ -11,23 +11,6 @@ import SwiftUI
 import Combine
 import UIKit
 
-// MARK: - 行高 / 字号参数
-
-/// 表格行高与字号参数：A 档沿用 `.regular`（= 改造前写死的 38 表头 / 45 数据行 / 18 字号），
-/// 紧凑布局（D 档 = 32 / 34 / 15）传入更小的值。
-///
-/// `MarketTableBody` 把这三个值**透传**给 `MarketTableRow` 的 `heightOverride` / `fontSizeOverride`：
-/// `.regular` 与改动前逐值相等 → A 档渲染零变化；紧凑档由行内部真实压缩行高与字号
-/// （不能靠行外层 frame 硬压——那样行内容仍按原高度渲染，会溢出重叠）。
-struct MarketRowMetrics: Equatable {
-    var headerHeight: CGFloat = 38
-    var rowHeight: CGFloat = 45
-    var fontSize: CGFloat = 18
-
-    /// 现有实现（A 档）的取值
-    static let regular = MarketRowMetrics()
-}
-
 // MARK: - B 档侧栏条目
 
 /// 侧栏条目（B 档）：一级分区 + 其下二级条目；`badge` 为数量角标，nil 表示无真实数据源（界面显示 "-"）。
@@ -539,154 +522,7 @@ struct MarketBatchItem: Identifiable {
     var id: String { action.rawValue }
 }
 
-// MARK: - 顶部一级菜单栏（含二级胶囊栏）
-
-/// 一级菜单（市场 / 选股 / 自选）+ 左侧设置/边线调整按钮 + 右侧公式入口与搜索按钮，
-/// 下方按需展开二级胶囊栏。A/B/C/D 四档共用。
-struct MarketHeaderBar: View {
-    @ObservedObject var model: MarketPageModel
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // 一级菜单（居中 Tab）+ 搜索/设置（靠右）
-            ZStack(alignment: .center) {
-                HStack(spacing: 22) {
-                    ForEach(TopField.allCases) { field in
-                        Button(action: { model.tapTopMenu(field) }) {
-                            HStack(spacing: 3) {
-                                Text(field.rawValue)
-                                    .font(.system(size: 20, weight: model.topMenu == field ? .bold : .regular))
-                                    .foregroundColor(model.topMenu == field ? AppColors.accent : AppColors.textPrimary)
-                                // 仅选中项显示「上下箭头」图标（未选中只显示文字）
-                                if model.topMenu == field {
-                                    menuChevronIcon
-                                }
-                            }
-                            .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("market.topMenu.\(field.rawValue)")
-                    }
-                }
-                .frame(maxWidth: .infinity)
-
-                // 左侧：行情设置按钮（贴左，居中 Tab 两侧留白）
-                HStack {
-                    // 行情设置按钮：默认打开「行情表设置」面板；
-                    // 从设置面板点「单元格宽度调整」后，切换为「关闭」图标，
-                    // 保持宽度调整模式（左右拖动列分隔线调整列宽），
-                    // 再点一次退出该模式并恢复为设置按钮
-                    ToolbarIconButton(icon: model.edgeAdjust ? "xmark" : "slider.horizontal.3",
-                                      label: model.edgeAdjust ? "退出单元格宽度调整" : "行情表设置",
-                                      isActive: model.edgeAdjust,
-                                      accessibilityIdentifier: "market.settings") {
-                        if model.edgeAdjust {
-                            withAnimation(.easeInOut(duration: 0.15)) { model.edgeAdjust = false }
-                        } else {
-                            model.showColumnPanel = true
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(.leading, 4)
-
-                // 右侧：公式入口（仅「选股」Tab 显示）+ 搜索按钮（保持最右不动）
-                HStack(spacing: 0) {
-                    Spacer()
-                    if model.topMenu == .picker {
-                        ToolbarIconButton(icon: "function",
-                                          label: "公式管理（选股公式）",
-                                          style: .accent,
-                                          accessibilityIdentifier: "market.formula") {
-                            model.showFormulaCenter = true
-                        }
-                    }
-                    ToolbarIconButton(icon: "magnifyingglass",
-                                      label: "搜索标的",
-                                      accessibilityIdentifier: "market.search") {
-                        model.homeSearchActive = true
-                    }
-                }
-                .padding(.trailing, 4)
-            }
-            .frame(maxWidth: .infinity)
-            .background(AppColors.pageBackground)
-
-            // 二级胶囊（根据一级切换）：默认隐藏，展开/收起带动画
-            if model.secondLevelVisible {
-                MarketSecondLevelBar(model: model)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .background(AppColors.pageBackground)
-        .clipped()
-    }
-
-    /// 「上下箭头」状态图标：两个无线条箭头（^ / 倒置^）垂直排列；
-    /// 二级菜单展开时高亮下方箭头，折叠时高亮上方箭头。
-    private var menuChevronIcon: some View {
-        VStack(spacing: -3) {
-            Image(systemName: "chevron.up")
-                .font(.system(size: 9, weight: .heavy))
-                .foregroundColor(model.secondLevelVisible ? AppColors.textSecondary.opacity(0.45) : AppColors.accent)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .heavy))
-                .foregroundColor(model.secondLevelVisible ? AppColors.accent : AppColors.textSecondary.opacity(0.45))
-        }
-        .padding(.leading, 1)
-        .accessibilityHidden(true)
-    }
-}
-
-// MARK: - 二级胶囊栏
-
-/// 二级胶囊栏：一级=市场→主板/ETF指数；选股→趋势/震荡/反转/情绪；自选→持仓/股池
-struct MarketSecondLevelBar: View {
-    @ObservedObject var model: MarketPageModel
-
-    var body: some View {
-        HStack(spacing: 0) {
-            switch model.topMenu {
-            case .market:
-                ForEach(MarketTab.allCases) { s in
-                    Button(action: {
-                        model.selectedTab = s
-                        model.scheduleRefresh()
-                    }) {
-                        capsule(text: s.rawValue, selected: model.selectedTab == s)
-                    }
-                    .buttonStyle(.plain)
-                }
-            case .picker:
-                ForEach(PickerField.allCases) { s in
-                    capsule(text: s.rawValue, selected: model.pickerSeg == s)
-                        .onTapGesture { model.pickerSeg = s }
-                }
-            case .fav:
-                ForEach(FavField.allCases) { s in
-                    capsule(text: s.rawValue, selected: model.favSeg == s)
-                        .onTapGesture { model.favSeg = s }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 38)
-        .background(AppColors.sidebarBackground.opacity(0.4))
-    }
-
-    /// 单个胶囊：选中红色加粗 + 淡红底
-    private func capsule(text: String, selected: Bool) -> some View {
-        Text(text)
-            .font(.system(size: 18, weight: selected ? .bold : .regular))
-            .foregroundColor(selected ? AppColors.accent : AppColors.textPrimary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background(selected ? AppColors.accent.opacity(0.08) : Color.clear)
-            .cornerRadius(14)
-    }
-}
-
-// MARK: - 工具条（B / D 档共用）
+// MARK: - 工具条（B 档共用）
 
 /// 工作区工具条按钮组：表头设置 / 边线调整 / 搜索（「选股」一级额外给公式入口）。
 /// 视觉为小胶囊（28pt 高），命中区撑到 44pt 高。
@@ -734,11 +570,9 @@ struct MarketToolButton: View {
 
 // MARK: - 表格主体（吸顶表头 + 数据行 + 横向滚动 + 边线覆盖层 + 下拉刷新）
 
-/// 表格主体：A/B/C/D 四档共用，行高与字号由 `metrics` 参数化
-/// （透传给 `MarketTableRow` 的 `heightOverride` / `fontSizeOverride`，紧凑档才真正压进行内）。
+/// 表格主体：行情页统一表格（表头 + 数据行 + 冻结列横向滚动 + 边线调整 + 下拉刷新）。
 struct MarketTableBody: View {
     @ObservedObject var model: MarketPageModel
-    var metrics: MarketRowMetrics = .regular
 
     var body: some View {
         // 批量编辑态：连表头一起换成简易多选列表 —— 批量态下排序无意义，
@@ -755,8 +589,7 @@ struct MarketTableBody: View {
             VStack(spacing: 0) {
                 // 表头（吸顶，冻结前 N 列）
                 QuoteTableHeader(page: .marketBoard, config: model.colCfg, rowCache: model.rowCache,
-                                 frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
-                                 heightOverride: headerHeightOverride, fontSizeOverride: fontSizeOverride)
+                                 frozenCount: model.frozenCount, xOffset: model.hScrollOffset)
                 // 列表：外层垂直 ScrollView 保留上下滚动/懒加载；
                 // 横向用手势驱动 hScrollOffset（冻结前 N 列不动，其余列平移）
                 QuoteTableList(rows: model.displayRows, lazyAlignment: .leading) { row in
@@ -786,12 +619,6 @@ struct MarketTableBody: View {
         }
     }
 
-    /// 行高 / 字号覆盖值：`.regular` 时统一传 nil → 行内取值与改动前逐值一致
-    /// （高度 38 / 45 虽相等，但副字号 18×0.72=12.96 与既有 13 有亚像素差，故整组一起走 nil）
-    private var headerHeightOverride: CGFloat? { metrics == .regular ? nil : metrics.headerHeight }
-    private var rowHeightOverride: CGFloat? { metrics == .regular ? nil : metrics.rowHeight }
-    private var fontSizeOverride: CGFloat? { metrics == .regular ? nil : metrics.fontSize }
-
     private func rowCard(row: MarketRow) -> some View {
         let meta = row.meta
         let isPositioned = model.fav.isPositioned(meta.id)
@@ -804,8 +631,7 @@ struct MarketTableBody: View {
                 let ctx = model.displayRows.map { $0.meta }
                 DetailRouter.shared.open(meta, in: ctx)
             }, frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
-                           isPositioned: isPositioned, isPinned: isPinned,
-                           heightOverride: rowHeightOverride, fontSizeOverride: fontSizeOverride)
+                           isPositioned: isPositioned, isPinned: isPinned)
         }
         .padding(.trailing, 8)
         .accessibilityIdentifier("market.rowCard")

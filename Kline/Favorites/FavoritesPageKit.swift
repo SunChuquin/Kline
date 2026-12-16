@@ -610,191 +610,11 @@ struct FavoritesRefreshButton: View {
     }
 }
 
-// MARK: - 顶部工具条（标题 + 右侧图标按钮组）
-
-/// 标题「自选」+ 右侧图标按钮组（编辑模式 / 表头设置 / 分组管理 / 新建分组），
-/// 选中公式分组时额外显示「刷新选股」与「选择公式 / 编辑公式」。A/B/C/D 四档共用。
-struct FavoritesToolbar: View {
-    @ObservedObject var model: FavoritesPageModel
-
-    /// 窄屏（手机竖屏）：低频操作收纳进「更多」菜单，避免挤压标题
-    @CompactWidthValue private var isCompact
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Text("自选")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
-                .accessibilityIdentifier("favorites.title")
-                .padding(.leading, 16)
-
-            Spacer(minLength: 4)
-
-            // 全局刷新（监控标的 / 公式进度）：忙碌时显示进度圈
-            FavoritesRefreshButton(model: model)
-
-            ToolbarIconButton(icon: "magnifyingglass",
-                              label: "搜索",
-                              accessibilityIdentifier: "favorites.search") {
-                model.homeSearchActive = true
-            }
-
-            // 公式分组的高频操作：宽屏直接露出，窄屏收进「更多」
-            if model.currentGroup.kind == .formula && !isCompact {
-                ToolbarIconButton(icon: "arrow.clockwise",
-                                  label: "刷新选股",
-                                  style: .accent,
-                                  isBusy: model.refreshProgress?.groupID == model.currentGroup.id,
-                                  accessibilityIdentifier: "favorites.formula.refresh") {
-                    model.refreshFormulaGroup(id: model.currentGroup.id)
-                }
-                ToolbarIconButton(icon: "function",
-                                  label: model.fav.formulaName(groupID: model.currentGroup.id) == nil
-                                        ? "选择公式" : "编辑公式",
-                                  style: .accent,
-                                  accessibilityIdentifier: "favorites.formula.edit") {
-                    model.formulaEditorTarget = model.currentGroup
-                }
-            }
-
-            // 编辑态开关：选中用强调色，纯图标
-            FavoritesEditToggleButton(model: model)
-
-            if isCompact {
-                // 窄屏：表头设置 / 分组管理 / 公式操作收进「更多」，标题与常用按钮不被挤压
-                ToolbarOverflowMenu(label: "更多操作") {
-                    Button {
-                        model.showColumnPanel = true
-                    } label: {
-                        Label("表头设置", systemImage: "slider.horizontal.3")
-                    }
-                    Button {
-                        model.showManageSheet = true
-                    } label: {
-                        Label("分组管理", systemImage: "folder")
-                    }
-                    if model.currentGroup.kind == .formula {
-                        Button {
-                            model.refreshFormulaGroup(id: model.currentGroup.id)
-                        } label: {
-                            Label("刷新选股", systemImage: "arrow.clockwise")
-                        }
-                        Button {
-                            model.formulaEditorTarget = model.currentGroup
-                        } label: {
-                            Label(model.fav.formulaName(groupID: model.currentGroup.id) == nil
-                                  ? "选择公式" : "编辑公式",
-                                  systemImage: "function")
-                        }
-                    }
-                }
-            } else {
-                ToolbarIconButton(icon: "slider.horizontal.3",
-                                  label: "表头设置",
-                                  accessibilityIdentifier: "favorites.columns") {
-                    model.showColumnPanel = true
-                }
-                ToolbarIconButton(icon: "folder",
-                                  label: "分组管理",
-                                  accessibilityIdentifier: "favorites.groups") {
-                    model.showManageSheet = true
-                }
-            }
-
-            // 新增分组：唯一允许使用强调色的高频入口，仍是同一种 IconButton
-            ToolbarIconButton(icon: "plus",
-                              label: "新建分组",
-                              style: .accent,
-                              accessibilityIdentifier: "favorites.add") {
-                model.showAddSheet = true
-            }
-            .padding(.trailing, 4)
-        }
-        .frame(height: 48)
-        .background(AppColors.pageBackground)
-    }
-}
-
-// MARK: - 分组 Tab 条（横向滚动，顶部分组切换）
-
-/// 横向分组 Tab 条：图标 + 名称 + 数量，选中蓝字 + 底部蓝色 2pt 横线。A/B/C/D 四档共用。
-struct FavoritesGroupTabs: View {
-    @ObservedObject var model: FavoritesPageModel
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(model.tabs) { g in
-                    let active = g.id == model.currentGroup.id
-                    Button {
-                        model.fav.selectedGroupID = g.id
-                    } label: {
-                        HStack(spacing: 4) {
-                            if g.id == model.fav.allGroup.id {
-                                Image(systemName: "tray.full.fill")
-                                    .font(.system(size: 12))
-                            } else {
-                                Image(systemName: g.kind == .manual ? "folder.fill" : "function")
-                                    .font(.system(size: 12))
-                            }
-                            Text(g.name)
-                                .font(.system(size: 14, weight: active ? .bold : .regular))
-                                .lineLimit(1)
-                            Text(" \(model.countOfGroup(g))")
-                                .font(.system(size: 12, design: .monospaced))
-                        }
-                        .foregroundColor(active ? AppColors.accent : AppColors.textSecondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        // 参考行情页 Tab：选中用底部蓝色横线高亮，不带胶囊背景
-                        .overlay(alignment: .bottom) {
-                            if active {
-                                Rectangle()
-                                    .fill(AppColors.accent)
-                                    .frame(height: 2)
-                                    .padding(.horizontal, 9)
-                            }
-                        }
-                        // 命中区补充：Tab 本身只有约 31pt 高（真机很难点中），纵向补到约 44pt。
-                        // 补的空间全部放在上方：让按钮底边与下划线齐平，下方不再是"看不见的 Tab 热区"，
-                        // 否则点下方表头排序时会误触到 Tab
-                        .padding(.top, 13)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
-        }
-        // 与下方表头之间留出明确间隙（含表头排序热区），避免点表头时误触 Tab
-        .padding(.bottom, 8)
-        .background(AppColors.pageBackground)
-    }
-}
-
 // MARK: - 表格主体（吸顶表头 + 数据行 + 冻结列横向滚动 + 下拉刷新 + 空态/加载态）
 
-/// 表格主体：A/B/C/D 四档共用，行高与字号参数化。
-///
-/// `rowHeight` / `fontSize` 直接透传给 `MarketTableRow` 的 `heightOverride` / `fontSizeOverride`
-/// （表头与数据行统一按该行高渲染、主字号按该字号渲染，副行按 0.72 比例）：
-/// - 默认 45 / 18 时不传覆盖值（nil），`MarketTableRow` 沿用既有写死值（表头 38 / 数据行 45 / 主字号 18）
-///   → A 档渲染零变化；
-/// - D 档紧凑表传 34 / 15，行高与字号真正落到行内部（不再靠外层 frame 硬压，避免溢出重叠）。
+/// 表格主体：表头 + 数据行 + 冻结列横向滚动 + 下拉刷新 + 空态/加载态。
 struct FavoritesTableBody: View {
     @ObservedObject var model: FavoritesPageModel
-    /// 数据行高（A 档 45；D 档紧凑表 34）
-    var rowHeight: CGFloat = 45
-    /// 数据行主字号（A 档 18；D 档紧凑表 15）
-    var fontSize: CGFloat = 18
-
-    /// 行高覆盖值：默认 45 与既有写死值一致 → 传 nil 保持 A 档零变化
-    private var rowHeightOverride: CGFloat? { rowHeight == 45 ? nil : rowHeight }
-    /// 字号覆盖值：默认 18 与既有写死值一致 → 传 nil 保持 A 档零变化
-    private var fontSizeOverride: CGFloat? { fontSize == 18 ? nil : fontSize }
 
     var body: some View {
         if !model.dbm.isLoaded {
@@ -812,8 +632,7 @@ struct FavoritesTableBody: View {
         } else {
             // 表头（吸顶，冻结前3列，横向跟随整表滚动）
             QuoteTableHeader(page: .favorites, config: model.colCfg, rowCache: model.rowCache,
-                             frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
-                             heightOverride: rowHeightOverride, fontSizeOverride: fontSizeOverride)
+                             frozenCount: model.frozenCount, xOffset: model.hScrollOffset)
             listBody
         }
     }
@@ -823,9 +642,7 @@ struct FavoritesTableBody: View {
         // 三类分组（手动 / 公式 /「全部」虚拟组）都可进入编辑态：批量动作按分组类型裁剪可用项
         // （旧行为「公式组切编辑回退只读列表」已修掉）
         if model.showEditingMode {
-            FavoritesManualEditingList(model: model,
-                                       heightOverride: rowHeightOverride,
-                                       fontSizeOverride: fontSizeOverride)
+            FavoritesManualEditingList(model: model)
         } else {
             standardList
         }
@@ -853,11 +670,10 @@ struct FavoritesTableBody: View {
                            onOpen: { m in
                 model.detailRouter.open(m, in: items)
             }, frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
-                           isPinned: model.fav.isPinned(groupID: model.currentGroup.id, metaID: meta.id),
-                           heightOverride: rowHeightOverride, fontSizeOverride: fontSizeOverride)
+                           isPinned: model.fav.isPinned(groupID: model.currentGroup.id, metaID: meta.id))
         }
         .padding(.trailing, 8)
-        .frame(height: rowHeight)
+        .frame(height: 45)
         // 长按出操作面板：面板挂在容器层 overlay，**行自身无任何样式改动** ——
         // 不用 .contextMenu（它走 UIContextMenuInteraction 抬升快照管线，会把行换宿主重排，
         // 行内 GeometryReader 实测宽 + 常量列宽 + offset + clipped 会因此列错位 / 被裁）
@@ -904,13 +720,9 @@ struct FavoritesTableBody: View {
 ///   不提供拖拽手柄，而不是"提供但 no-op"，避免出现拖了没反应的手柄
 /// - 行数据取分组**原始顺序**（手动组 = manualMetaIDs 顺序；不走 sortedRows，避免固顶分区 /
 ///   排序规则打乱拖动语义）
-/// - 底部常驻批量条（A/B/C/D 与 C 档卡片形态共用这一处）；编辑态不挂横向手势（本就与横滑互斥）
+/// - 底部常驻批量条；编辑态不挂横向手势（本就与横滑互斥）
 struct FavoritesManualEditingList: View {
     @ObservedObject var model: FavoritesPageModel
-    /// 行高覆盖（nil = 既有 45）；D 档紧凑表传 34，编辑态与只读态行高一致
-    var heightOverride: CGFloat? = nil
-    /// 主字号覆盖（nil = 既有 18）；D 档紧凑表传 15
-    var fontSizeOverride: CGFloat? = nil
 
     private var gid: UUID { model.currentGroup.id }
 
@@ -954,7 +766,7 @@ struct FavoritesManualEditingList: View {
         }
     }
 
-    /// 编辑态行：与只读态同一套 MarketTableRow（行高 / 字号沿用覆盖值）+ 长按操作面板
+    /// 编辑态行：与只读态同一套 MarketTableRow + 长按操作面板
     private func editingRow(_ meta: MetaItem) -> some View {
         HStack(spacing: 0) {
             // 自选页内容本身即自选结果，无需再用灰底/红字标记，样式与行情页非自选行一致
@@ -962,8 +774,7 @@ struct FavoritesManualEditingList: View {
                            onOpen: { m in
                 model.detailRouter.open(m, in: model.items(groupID: gid))
             }, frozenCount: model.frozenCount, xOffset: model.hScrollOffset,
-                           isPinned: model.fav.isPinned(groupID: gid, metaID: meta.id),
-                           heightOverride: heightOverride, fontSizeOverride: fontSizeOverride)
+                           isPinned: model.fav.isPinned(groupID: gid, metaID: meta.id))
             // 长按出同一套操作面板（该列表的「从该分组移除」并入面板项）
             .onLongPressGesture(minimumDuration: 0.5) {
                 withAnimation(.easeOut(duration: 0.15)) {
