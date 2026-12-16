@@ -3,7 +3,7 @@
 //  Kline
 //
 //  首页 JSON 布局控件：指数卡片（home.marketIndexCards）的数据适配层。
-//  把 MarketRow 映射为 MarketIndexQuote，并交给通用 MarketIndexCardsView 渲染。
+//  把 MarketRow 映射为 MarketIndexQuote，并交给通用 FeaturedCardGrid 渲染。
 //
 
 import SwiftUI
@@ -24,7 +24,7 @@ extension MarketIndexQuote {
             priceText: row.text(.latestPrice),
             changeText: row.text(.change),
             pctText: row.text(.changePct),
-            direction: row.direction,
+            direction: row.trendDirection,
             sparkline: row.recentCloses,
             highText: Self.displayText(row.text(.high)),
             lowText: Self.displayText(row.text(.low)),
@@ -50,8 +50,15 @@ extension MarketIndexQuote {
 
 // MARK: - 指数卡片控件
 
+/// 首页指数卡片首卡形态（首页业务枚举）
+enum HomeIndexCardsLeadStyle {
+    case standard
+    case chart
+    case none
+}
+
 struct HomeMarketIndexCards: View {
-    typealias LeadStyle = MarketIndexCardsView.LeadStyle
+    typealias LeadStyle = HomeIndexCardsLeadStyle
 
     /// 指数行（HomePageModel.indexRows）
     let rows: [MarketRow]
@@ -70,12 +77,27 @@ struct HomeMarketIndexCards: View {
     var body: some View {
         let quotes = rows.map { MarketIndexQuote(row: $0) }
         let emptyText = db.isLoaded ? "暂无指数数据" : "指数加载中"
-        MarketIndexCardsView(quotes: quotes,
-                             columnCount: columnCount,
-                             lead: lead,
-                             emptyText: emptyText) { quote in
-            guard let row = rows.first(where: { String($0.meta.id) == quote.id }) else { return }
-            onOpen(row.meta, rows.map { $0.meta })
-        }
+        let context = rows.map { $0.meta }
+        let columns = min(max(columnCount, 2), 6)
+        FeaturedCardGrid(items: quotes,
+                         columnCount: columns,
+                         showsLeadCard: lead != .none,
+                         emptyText: emptyText,
+                         leadContent: { quote in
+            MarketIndexCard(quote: quote,
+                            style: lead == .chart ? .chart : .standard,
+                            onTap: { _ in openDetail(for: quote, context: context) })
+        },
+                         compactContent: { quote in
+            MarketIndexCard(quote: quote,
+                            style: .compact,
+                            showsFooter: false,
+                            onTap: { _ in openDetail(for: quote, context: context) })
+        })
+    }
+
+    private func openDetail(for quote: MarketIndexQuote, context: [MetaItem]) {
+        guard let row = rows.first(where: { String($0.meta.id) == quote.id }) else { return }
+        onOpen(row.meta, context)
     }
 }

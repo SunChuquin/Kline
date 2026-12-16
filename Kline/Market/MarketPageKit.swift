@@ -673,12 +673,12 @@ struct MarketBatchList: View {
 
     /// 单行：勾选圈（44pt 命中区）+ 名称/代码双行 + 右侧现价 / 涨跌幅（红涨绿跌，与表格一致）
     private func batchRow(_ meta: MetaItem) -> some View {
-        BatchSelectableRow(name: meta.name,
-                           code: meta.displayCode,
-                           priceText: model.rowCache.textFor(meta.id, .latestPrice),
-                           priceColor: model.rowCache.colorFor(meta.id, .latestPrice),
-                           pctText: model.rowCache.textFor(meta.id, .changePct),
-                           pctColor: model.rowCache.colorFor(meta.id, .changePct),
+        BatchSelectableRow(title: meta.name,
+                           subtitle: meta.displayCode,
+                           valueText: model.rowCache.textFor(meta.id, .latestPrice),
+                           valueColor: model.rowCache.colorFor(meta.id, .latestPrice),
+                           secondaryValueText: model.rowCache.textFor(meta.id, .changePct),
+                           secondaryValueColor: model.rowCache.colorFor(meta.id, .changePct),
                            isSelected: model.batchSelection.contains(meta.id),
                            height: 52,
                            accessibilityIdentifier: "market.batchRow") {

@@ -2,8 +2,8 @@
 //  SegmentedBar.swift
 //  Kline
 //
-//  通用分段选择器：统一行情/自选 C 档、预警弹窗、模拟页模块、快捷面板、策略公式的
-//  多处分段控件实现。TradeSegmentedRow 作为 seg3 预设保留。
+//  通用分段选择器：支持实心选中、浮起轨道、面板轨道、药丸轨道四种样式，
+//  供任意页面的分段切换场景复用。
 //
 
 import SwiftUI
@@ -13,7 +13,7 @@ struct SegmentedOption: Identifiable {
     let title: String
     /// 显式选中态（nil = 用 SegmentedBar 的 selectedID 判定）
     var selected: Bool? = nil
-    /// 选中态文字色（如买卖方向）
+    /// 选中态文字色（可选）
     var tint: Color? = nil
     /// 角标数字（nil / <=0 不显示）
     var badge: Int? = nil
@@ -36,14 +36,14 @@ struct SegmentedOption: Identifiable {
 
 struct SegmentedBar: View {
     enum Style {
-        /// 实心蓝选中（36pt 视觉高，纵向 4pt 补命中区）
+        /// 实心强调色选中（36pt 视觉高，纵向 4pt 补命中区）
         case blueFill
-        /// 卡片底 + 浮起白块（模拟页五模块，带角标）
+        /// 卡片底 + 浮起白块（可带角标）
         case floatingTrack
-        /// 卡片底 + 浮起白块（快捷面板 B，带角标）
+        /// 卡片底 + 浮起白块（更紧凑的面板样式，可带角标）
         case panelTrack
-        /// 灰底 + 白药丸（策略公式交易指令）
-        case tradePill
+        /// 灰底 + 白药丸
+        case pillTrack
     }
 
     let options: [SegmentedOption]
@@ -68,8 +68,8 @@ struct SegmentedBar: View {
             floatingTrackBody
         case .panelTrack:
             panelTrackBody
-        case .tradePill:
-            tradePillBody
+        case .pillTrack:
+            pillTrackBody
         }
     }
 
@@ -103,7 +103,7 @@ struct SegmentedBar: View {
         .accessibilityIdentifier(option.accessibilityID ?? "")
     }
 
-    // MARK: floatingTrack（模拟页模块）
+    // MARK: floatingTrack（卡片底 + 浮起白块）
 
     private var floatingTrackBody: some View {
         HStack(spacing: 2) {
@@ -130,7 +130,7 @@ struct SegmentedBar: View {
                         .foregroundColor(Color.white)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Capsule().fill(AppColors.marketUp))
+                        .background(Capsule().fill(AppColors.positive))
                 }
             }
             .padding(.horizontal, 12)
@@ -174,7 +174,7 @@ struct SegmentedBar: View {
                         .foregroundColor(Color.white)
                         .padding(.horizontal, 4)
                         .frame(height: 13)
-                        .background(Capsule().fill(AppColors.marketUp))
+                        .background(Capsule().fill(AppColors.positive))
                 }
             }
             .frame(maxWidth: .infinity)
@@ -191,12 +191,12 @@ struct SegmentedBar: View {
         .accessibilityIdentifier(option.accessibilityID ?? "")
     }
 
-    // MARK: tradePill（策略公式交易指令）
+    // MARK: pillTrack（灰底 + 白药丸）
 
-    private var tradePillBody: some View {
+    private var pillTrackBody: some View {
         HStack(spacing: 4) {
             ForEach(options) { option in
-                tradePillButton(option)
+                pillTrackButton(option)
             }
         }
         .padding(3)
@@ -204,7 +204,7 @@ struct SegmentedBar: View {
         .cornerRadius(8)
     }
 
-    private func tradePillButton(_ option: SegmentedOption) -> some View {
+    private func pillTrackButton(_ option: SegmentedOption) -> some View {
         let selected = isSelected(option)
         return Button {
             onSelect(option.id)

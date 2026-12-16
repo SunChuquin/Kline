@@ -3,7 +3,7 @@
 //  Kline
 //
 //  首页控件的数据适配层：把首页业务模型 / 行情行转换为 App/Components 通用 UI 组件的展示模型。
-//  UI 组件本身不依赖 HomeEntryKind、MarketRow、HomeBreadth 等首页数据。
+//  通用 UI 组件本身不依赖 HomeEntryKind、MarketRow、HomeBreadth 等首页数据。
 //
 
 import SwiftUI
@@ -24,37 +24,30 @@ extension HomeEntryKind {
 // MARK: - 行情行 → 通用展示模型
 
 extension MarketRow {
-    var direction: MarketQuoteDirection {
+    /// 行情涨跌方向 → 通用趋势方向
+    var trendDirection: TrendDirection {
         MarketQuoteDirection.from(changePct: number(.changePct).map { Decimal($0) })
     }
 
-    /// 行情行展示模型（自选块 / 涨幅榜列表 / 涨幅榜 chips 共用）
-    func quoteRowModel() -> QuoteRowModel {
+    /// 趋势行展示模型（自选块 / 涨幅榜列表 / 涨幅榜 chips 共用）
+    func trendRowModel() -> TrendRowModel {
         let meta = self.meta
-        return QuoteRowModel(id: String(meta.id),
-                             name: meta.name,
-                             code: meta.displayCode,
-                             priceText: text(.latestPrice),
-                             pctText: text(.changePct),
-                             direction: direction,
+        return TrendRowModel(id: String(meta.id),
+                             title: meta.name,
+                             subtitle: meta.displayCode,
+                             valueText: text(.latestPrice),
+                             deltaText: text(.changePct),
+                             direction: trendDirection,
                              sparkline: recentCloses)
     }
 
-    /// 大盘概览条指数项展示模型
-    func indexOverviewItem() -> MarketIndexOverviewItem {
+    /// 概览条指标项展示模型
+    func overviewItem() -> OverviewItem {
         let meta = self.meta
-        return MarketIndexOverviewItem(id: String(meta.id),
-                                       name: meta.name,
-                                       priceText: text(.latestPrice),
-                                       pctText: text(.changePct),
-                                       direction: direction)
-    }
-}
-
-// MARK: - 涨跌家数
-
-extension HomeBreadth {
-    var breadthModel: MarketBreadthModel {
-        MarketBreadthModel(up: up, flat: flat, down: down, limitUp: limitUp, limitDown: limitDown)
+        return OverviewItem(id: String(meta.id),
+                            title: meta.name,
+                            valueText: text(.latestPrice),
+                            deltaText: text(.changePct),
+                            direction: trendDirection)
     }
 }

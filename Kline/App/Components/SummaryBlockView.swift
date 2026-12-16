@@ -1,45 +1,45 @@
 //
-//  AccountSummaryView.swift
+//  SummaryBlockView.swift
 //  Kline
 //
-//  通用账户汇总展示：总资产 / 当日盈亏 / 持仓占比 + 持仓列表。
-//  只接收已格式化好的展示模型；响应式窄宽度下指标纵排。
+//  通用汇总展示块：主数值 + 一组指标格 + 一组详情行（标题/副标题/主值/双行明细）。
+//  只接收展示模型；响应式窄宽度下指标格纵向排列。
 //
 
 import SwiftUI
 
 // MARK: - 展示模型
 
-struct AccountSummaryMetricModel {
+struct SummaryMetricModel {
     let label: String
-    let value: String
-    let extra: String?
+    let valueText: String
+    let extraText: String?
     let valueColor: Color
 }
 
-struct AccountPositionRowModel: Identifiable {
+struct SummaryRowModel: Identifiable {
     let id: String
-    let name: String
-    let code: String
-    let priceText: String
-    let profitText: String
-    let profitPctText: String
-    let profitColor: Color
-    let profitPctColor: Color
+    let title: String
+    let subtitle: String
+    let valueText: String
+    let detailText: String
+    let detailSecondaryText: String
+    let detailColor: Color
+    let detailSecondaryColor: Color
 }
 
-struct AccountSummaryViewModel {
-    let totalAssetsText: String
-    let dayProfitMetric: AccountSummaryMetricModel
-    let positionPctMetric: AccountSummaryMetricModel
-    let positions: [AccountPositionRowModel]
+struct SummaryBlockModel {
+    let primaryLabel: String
+    let primaryValueText: String
+    let metrics: [SummaryMetricModel]
+    let rows: [SummaryRowModel]
     let emptyText: String
 }
 
-// MARK: - 账户汇总视图
+// MARK: - 汇总展示块
 
-struct AccountSummaryView: View {
-    let model: AccountSummaryViewModel
+struct SummaryBlockView: View {
+    let model: SummaryBlockModel
     let compact: Bool
     let onTap: () -> Void
 
@@ -49,10 +49,10 @@ struct AccountSummaryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: effectiveCompact ? 8 : 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("总资产")
+                Text(model.primaryLabel)
                     .font(.system(size: 11))
                     .foregroundColor(AppColors.textSecondary)
-                Text(model.totalAssetsText)
+                Text(model.primaryValueText)
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(1)
@@ -60,25 +60,27 @@ struct AccountSummaryView: View {
 
             if isCompactWidth {
                 VStack(alignment: .leading, spacing: 8) {
-                    metric(model.dayProfitMetric)
-                    metric(model.positionPctMetric)
+                    ForEach(model.metrics.indices, id: \.self) { index in
+                        metric(model.metrics[index])
+                    }
                 }
             } else {
                 HStack(alignment: .top, spacing: 14) {
-                    metric(model.dayProfitMetric)
-                    metric(model.positionPctMetric)
+                    ForEach(model.metrics.indices, id: \.self) { index in
+                        metric(model.metrics[index])
+                    }
                 }
             }
 
-            if model.positions.isEmpty {
+            if model.rows.isEmpty {
                 Text(model.emptyText)
                     .font(.system(size: 13))
                     .foregroundColor(AppColors.textSecondary)
                     .frame(maxWidth: .infinity, minHeight: compact ? 44 : 48, alignment: .leading)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(model.positions) { position in
-                        positionRow(position)
+                    ForEach(model.rows) { row in
+                        detailRow(row)
                     }
                 }
             }
@@ -87,10 +89,10 @@ struct AccountSummaryView: View {
         .onTapGesture { onTap() }
     }
 
-    private func metric(_ metric: AccountSummaryMetricModel) -> some View {
+    private func metric(_ metric: SummaryMetricModel) -> some View {
         MetricCell(label: metric.label,
-                   value: metric.value,
-                   extra: metric.extra,
+                   value: metric.valueText,
+                   extra: metric.extraText,
                    labelFontSize: 11,
                    valueFontSize: 14,
                    valueWeight: .semibold,
@@ -100,14 +102,14 @@ struct AccountSummaryView: View {
                    spacing: 2)
     }
 
-    private func positionRow(_ position: AccountPositionRowModel) -> some View {
+    private func detailRow(_ row: SummaryRowModel) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(position.name)
+                Text(row.title)
                     .font(.system(size: 14))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(1)
-                Text(position.code)
+                Text(row.subtitle)
                     .font(.system(size: 11))
                     .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
@@ -115,19 +117,19 @@ struct AccountSummaryView: View {
 
             Spacer(minLength: 8)
 
-            Text(position.priceText)
+            Text(row.valueText)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(AppColors.textPrimary)
                 .lineLimit(1)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text(position.profitText)
+                Text(row.detailText)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(position.profitColor)
+                    .foregroundColor(row.detailColor)
                     .lineLimit(1)
-                Text(position.profitPctText)
+                Text(row.detailSecondaryText)
                     .font(.system(size: 11))
-                    .foregroundColor(position.profitPctColor)
+                    .foregroundColor(row.detailSecondaryColor)
                     .lineLimit(1)
             }
         }

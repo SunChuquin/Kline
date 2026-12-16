@@ -2,9 +2,8 @@
 //  SelectionPopover.swift
 //  Kline
 //
-//  统一单选弹窗组件（深色金融终端风格）。
-//  供 K 线设置（行情周期 / 联动视图数量 / K 线类型）等所有
-//  「从固定候选里选一个」的场景共用，避免各页面各自定义弹窗样式。
+//  统一单选弹窗组件（深色终端风格）。
+//  供所有「从固定候选里选一个」的场景共用，避免各页面各自定义弹窗样式。
 //
 
 import SwiftUI
@@ -21,7 +20,7 @@ struct SelectionPopoverAction: Identifiable {
 
 /// 统一单选弹窗（含遮罩 + 居中卡片）。
 ///
-/// 视觉规范（对齐 App 深色金融终端风格）：
+/// 视觉规范（对齐 App 深色终端风格）：
 /// - 背景 `AppColors.cardBackground`，描边 `AppColors.separator`，圆角 15，柔和阴影；
 /// - 主文字 `textPrimary`，副标题 `textSecondary`，强调/选中 `accent`；
 /// - 宽度按内容自适应并夹在 [280, 340]，高度随选项数量收缩，超过屏幕 60% 时内部滚动；
@@ -157,7 +156,7 @@ struct SelectionPopover<Item: Hashable & Identifiable>: View {
         } label: {
             Text(action.title)
                 .font(.system(size: 16, weight: action.isDestructive ? .semibold : .regular))
-                .foregroundColor(action.isDestructive ? AppColors.marketDown : AppColors.textPrimary)
+                .foregroundColor(action.isDestructive ? AppColors.negative : AppColors.textPrimary)
                 .frame(maxWidth: .infinity)
                 .frame(height: rowHeightNormal)
                 .contentShape(Rectangle())

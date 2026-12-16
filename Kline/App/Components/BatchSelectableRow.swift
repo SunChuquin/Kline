@@ -2,18 +2,18 @@
 //  BatchSelectableRow.swift
 //  Kline
 //
-//  批量编辑列表的勾选行：勾选圈 + 名称/代码双行 + 右侧现价 / 涨跌幅。
+//  批量选择列表的勾选行：勾选圈 + 标题/副标题双行 + 右侧两列数值。
 //
 
 import SwiftUI
 
 struct BatchSelectableRow: View {
-    let name: String
-    let code: String
-    let priceText: String
-    let priceColor: Color
-    let pctText: String
-    let pctColor: Color
+    let title: String
+    let subtitle: String
+    let valueText: String
+    let valueColor: Color
+    let secondaryValueText: String
+    let secondaryValueColor: Color
     let isSelected: Bool
     var height: CGFloat = 52
     var accessibilityIdentifier: String? = nil
@@ -27,11 +27,11 @@ struct BatchSelectableRow: View {
                 .frame(width: 28, height: 44)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(name)
+                Text(title)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(1)
-                Text(code)
+                Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
@@ -39,14 +39,14 @@ struct BatchSelectableRow: View {
 
             Spacer(minLength: 8)
 
-            Text(priceText)
+            Text(valueText)
                 .font(.system(size: 15, design: .monospaced))
-                .foregroundColor(priceColor)
+                .foregroundColor(valueColor)
                 .lineLimit(1)
                 .frame(width: 84, alignment: .trailing)
-            Text(pctText)
+            Text(secondaryValueText)
                 .font(.system(size: 15, design: .monospaced))
-                .foregroundColor(pctColor)
+                .foregroundColor(secondaryValueColor)
                 .lineLimit(1)
                 .frame(width: 84, alignment: .trailing)
         }

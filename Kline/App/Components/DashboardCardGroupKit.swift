@@ -2,8 +2,8 @@
 //  DashboardCardGroupKit.swift
 //  Kline
 //
-//  通用功能卡片组：容器 + 横向分页器 + 快捷入口宫格 + 指数卡片网格 + 自定义条目列表。
-//  容器只负责布局与尺寸，内容模型均由调用方传入，不依赖首页数据源。
+//  通用功能卡片组：容器 + 横向分页器 + 快捷入口宫格 + 卡片网格 + 自定义条目列表。
+//  容器只负责布局与尺寸，内容模型与卡片视图均由调用方传入，不依赖具体业务数据。
 //
 
 import SwiftUI
@@ -38,7 +38,7 @@ private struct DashboardGroupPalette {
                 primaryText: AppColors.textPrimary,
                 secondaryText: AppColors.textSecondary,
                 divider: AppColors.separator,
-                badgeFill: AppColors.marketUp
+                badgeFill: AppColors.positive
             )
         }
         return DashboardGroupPalette(
@@ -48,7 +48,7 @@ private struct DashboardGroupPalette {
             primaryText: AppColors.textPrimary,
             secondaryText: AppColors.textSecondary,
             divider: AppColors.separator,
-            badgeFill: AppColors.marketUp
+            badgeFill: AppColors.positive
         )
     }
 }
@@ -68,9 +68,9 @@ private enum DashboardMetrics {
     static let shortcutIconTile: CGFloat = 44
     static let shortcutIconSize: CGFloat = 28
 
-    static let indexMinWidth: CGFloat = 150
-    static let indexRowHeight: CGFloat = 156
-    static let indexVSpacing: CGFloat = 12
+    static let cardMinWidth: CGFloat = 150
+    static let cardRowHeight: CGFloat = 156
+    static let cardVSpacing: CGFloat = 12
 
     static let customMinWidth: CGFloat = 130
     static let customRowHeight: CGFloat = 56
@@ -316,52 +316,73 @@ private struct DashboardShortcutCell: View {
     }
 }
 
-// MARK: - 行情指数卡片网格
+// MARK: - 通用卡片网格
 
-struct DashboardIndexGrid: View {
-    let quotes: [MarketIndexQuote]
+/// 自适应列数 / 横向分页的卡片网格；条目模型与卡片内容由调用方注入。
+struct DashboardCardGrid<Item: Identifiable, Card: View>: View {
+    let items: [Item]
     let emptyText: String
     let configuredColumns: Int
     let rowsPerPage: Int
     let paging: Bool
-    let onSelect: (MarketIndexQuote) -> Void
+    let minItemWidth: CGFloat
+    let rowHeight: CGFloat
+    let itemSpacing: CGFloat
+    private let cardContent: (Item) -> Card
+
+    init(items: [Item],
+         emptyText: String,
+         configuredColumns: Int,
+         rowsPerPage: Int,
+         paging: Bool,
+         minItemWidth: CGFloat = 150,
+         rowHeight: CGFloat = 156,
+         itemSpacing: CGFloat = 12,
+         @ViewBuilder cardContent: @escaping (Item) -> Card) {
+        self.items = items
+        self.emptyText = emptyText
+        self.configuredColumns = configuredColumns
+        self.rowsPerPage = rowsPerPage
+        self.paging = paging
+        self.minItemWidth = minItemWidth
+        self.rowHeight = rowHeight
+        self.itemSpacing = itemSpacing
+        self.cardContent = cardContent
+    }
 
     @Environment(\.dashboardContentWidth) private var contentWidth
 
     private var columns: Int {
         DashboardMetrics.effectiveColumns(configured: configuredColumns,
-                                          minItemWidth: DashboardMetrics.indexMinWidth,
+                                          minItemWidth: minItemWidth,
                                           availableWidth: contentWidth)
     }
 
     var body: some View {
-        if quotes.isEmpty {
+        if items.isEmpty {
             DashboardEmptyHint(text: emptyText)
         } else if paging {
             let rowsPer = max(rowsPerPage, 1)
             let perPage = columns * rowsPer
-            let pages = Array(chunked(quotes, size: perPage).prefix(DashboardPaging.maxPages))
-            let pageHeight = CGFloat(rowsPer) * DashboardMetrics.indexRowHeight
-                              + CGFloat(rowsPer - 1) * DashboardMetrics.indexVSpacing
+            let pages = Array(chunked(items, size: perPage).prefix(DashboardPaging.maxPages))
+            let pageHeight = CGFloat(rowsPer) * rowHeight
+                              + CGFloat(rowsPer - 1) * itemSpacing
             DashboardPager(pageCount: pages.count, pageHeight: pageHeight) { index in
                 grid(pages[index])
                     .frame(height: pageHeight, alignment: .top)
             }
         } else {
-            grid(quotes)
+            grid(items)
         }
     }
 
-    private func grid(_ items: [MarketIndexQuote]) -> some View {
+    private func grid(_ gridItems: [Item]) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(),
                                                      spacing: DashboardMetrics.hSpacing),
                                  count: columns),
-                  spacing: DashboardMetrics.indexVSpacing) {
-            ForEach(items) { quote in
-                MarketIndexCard(quote: quote,
-                                style: .compact,
-                                showsFooter: false,
-                                onTap: { tapped in onSelect(tapped) })
+                  spacing: itemSpacing) {
+            ForEach(gridItems) { item in
+                cardContent(item)
             }
         }
     }

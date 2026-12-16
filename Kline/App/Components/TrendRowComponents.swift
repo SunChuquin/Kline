@@ -1,58 +1,72 @@
 //
-//  QuoteComponents.swift
+//  TrendRowComponents.swift
 //  Kline
 //
-//  通用行情展示组件：涨跌配色、行情行（名称/代码/现价/涨跌胶囊/可选迷你走势）、
-//  涨幅榜块（列表行 / 横滑 chips）。只接收展示模型，不依赖数据层。
+//  通用趋势展示组件：趋势方向语义、趋势行（标题/副标题/数值/变化值/可选迷你走势）
+//  与趋势列表块（列表行 / 横滑 chips）。只接收展示模型，不依赖具体业务数据层。
 //
 
 import SwiftUI
 
-// MARK: - 行情配色口径
+// MARK: - 趋势方向
 
-enum MarketQuotePalette {
-    /// 涨跌数字着色：涨红 / 跌绿 / 平盘或无值用主色
-    static func tint(for direction: MarketQuoteDirection) -> Color {
+enum TrendDirection: String {
+    case up
+    case down
+    case flat
+    case unavailable
+}
+
+// MARK: - 趋势配色
+
+enum TrendPalette {
+    /// 数值着色：正向 / 负向 / 中性与无值
+    static func tint(for direction: TrendDirection) -> Color {
         switch direction {
-        case .up: return AppColors.marketUp
-        case .down: return AppColors.marketDown
+        case .up: return AppColors.positive
+        case .down: return AppColors.negative
         case .flat, .unavailable: return AppColors.textPrimary
         }
     }
 
-    /// 涨跌幅胶囊底色：平盘 / 无值用系统灰（避免暗示方向）
-    static func pill(for direction: MarketQuoteDirection) -> Color {
+    /// 变化值胶囊底色
+    static func pill(for direction: TrendDirection) -> Color {
         switch direction {
-        case .up: return AppColors.marketUp
-        case .down: return AppColors.marketDown
+        case .up: return AppColors.positive
+        case .down: return AppColors.negative
         case .flat, .unavailable: return AppColors.textTertiary
         }
     }
 
-    /// 盈亏配色（涨红跌绿）：零值按红色口径
-    static func profitColor(_ value: Double) -> Color {
-        value < 0 ? AppColors.marketDown : AppColors.marketUp
+    /// 迷你走势线颜色：仅明显负向用负向色，其余用正向色
+    static func sparklineColor(for direction: TrendDirection) -> Color {
+        direction == .down ? AppColors.negative : AppColors.positive
+    }
+
+    /// 数值强调色：负值用负向色，零与正值用正向色
+    static func emphasisColor(for value: Double) -> Color {
+        value < 0 ? AppColors.negative : AppColors.positive
     }
 }
 
-// MARK: - 行情行展示模型
+// MARK: - 趋势行展示模型
 
-struct QuoteRowModel: Identifiable {
+struct TrendRowModel: Identifiable {
     let id: String
-    let name: String
-    let code: String
-    let priceText: String
-    let pctText: String
-    let direction: MarketQuoteDirection
+    let title: String
+    let subtitle: String
+    let valueText: String
+    let deltaText: String
+    let direction: TrendDirection
     var sparkline: [Double] = []
 }
 
-// MARK: - 行情行
+// MARK: - 趋势行
 
-/// 行情行：名称 + 代码 / 现价 / 涨跌幅胶囊（可选迷你走势）。
+/// 趋势行：标题 + 副标题 / 数值 / 变化值胶囊（可选迷你走势）。
 /// 行高固定（常规 48 / 紧凑 40），点整行触发 onTap。
-struct QuoteRowView: View {
-    let model: QuoteRowModel
+struct TrendRowView: View {
+    let model: TrendRowModel
     var compact: Bool = false
     var showsSparkline: Bool = false
     let onTap: () -> Void
@@ -60,11 +74,11 @@ struct QuoteRowView: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.name)
+                Text(model.title)
                     .font(.system(size: 14))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(1)
-                Text(model.code)
+                Text(model.subtitle)
                     .font(.system(size: 11))
                     .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
@@ -72,22 +86,22 @@ struct QuoteRowView: View {
 
             Spacer(minLength: 8)
 
-            Text(model.priceText)
+            Text(model.valueText)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(MarketQuotePalette.tint(for: model.direction))
+                .foregroundColor(TrendPalette.tint(for: model.direction))
                 .lineLimit(1)
 
-            Text(model.pctText)
+            Text(model.deltaText)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(.white)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(MarketQuotePalette.pill(for: model.direction))
+                .background(TrendPalette.pill(for: model.direction))
                 .cornerRadius(6)
 
             if showsSparkline {
-                MarketSparkline(closes: Array(model.sparkline.suffix(20)),
-                                up: model.direction != .down)
+                SparklineView(points: model.sparkline,
+                              tint: TrendPalette.sparklineColor(for: model.direction))
                     .frame(width: 60, height: 24)
             }
         }
@@ -99,21 +113,35 @@ struct QuoteRowView: View {
     }
 }
 
-// MARK: - 涨幅榜块
+// MARK: - 趋势集合块
 
-/// 涨幅榜块：两种呈现（列表行 / 横滑 chips），口径同一份数据。
-/// `items` 为空时显示调用方传入的空态文案。
-struct QuoteRankBlock: View {
-    enum Style {
-        case list
-        case chips
-    }
+enum TrendCollectionStyle {
+    case list
+    case chips
+}
 
-    let items: [QuoteRowModel]
-    let style: Style
+/// 趋势集合块：列表行与横滑 chips 两种呈现，`items` 为空时显示调用方传入的空态文案。
+struct TrendCollectionBlock<Item: Identifiable>: View {
+    let items: [Item]
+    let style: TrendCollectionStyle
     let compact: Bool
     let emptyText: String
-    let onSelect: (QuoteRowModel) -> Void
+    private let rowModel: (Item) -> TrendRowModel
+    private let onSelect: (Item) -> Void
+
+    init(items: [Item],
+         style: TrendCollectionStyle,
+         compact: Bool,
+         emptyText: String,
+         rowModel: @escaping (Item) -> TrendRowModel,
+         onSelect: @escaping (Item) -> Void) {
+        self.items = items
+        self.style = style
+        self.compact = compact
+        self.emptyText = emptyText
+        self.rowModel = rowModel
+        self.onSelect = onSelect
+    }
 
     /// 竖屏（统一宽度判定 < 600）视觉一律紧凑
     @CompactWidthValue private var isCompactWidth
@@ -138,7 +166,8 @@ struct QuoteRankBlock: View {
     private var listBody: some View {
         VStack(spacing: 0) {
             ForEach(items) { item in
-                QuoteRowView(model: item, compact: effectiveCompact, showsSparkline: false) {
+                let model = rowModel(item)
+                TrendRowView(model: model, compact: effectiveCompact, showsSparkline: false) {
                     onSelect(item)
                 }
             }
@@ -149,28 +178,28 @@ struct QuoteRankBlock: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 ForEach(items) { item in
-                    chip(item)
+                    chip(rowModel(item), item: item)
                 }
             }
         }
     }
 
-    private func chip(_ item: QuoteRowModel) -> some View {
+    private func chip(_ model: TrendRowModel, item: Item) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.name)
+            Text(model.title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(AppColors.textPrimary)
                 .lineLimit(1)
-            Text(item.priceText)
+            Text(model.valueText)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(MarketQuotePalette.tint(for: item.direction))
+                .foregroundColor(TrendPalette.tint(for: model.direction))
                 .lineLimit(1)
-            Text(item.pctText)
+            Text(model.deltaText)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(MarketQuotePalette.pill(for: item.direction))
+                .background(TrendPalette.pill(for: model.direction))
                 .cornerRadius(6)
         }
         .padding(.horizontal, 10)

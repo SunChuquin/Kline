@@ -339,18 +339,18 @@ struct TrainingSetupSheet: View {
         VStack(spacing: 0) {
             ForEach(searchResults) { meta in
                 Button { select(meta) } label: {
-                    SymbolSearchRow(name: meta.name,
-                                    code: meta.displayCode,
-                                    layout: .titleAndCode,
-                                    nameFontSize: 14,
-                                    nameWeight: .regular,
-                                    nameColor: AppColors.textPrimary,
-                                    codeFontSize: 12,
-                                    codeColor: AppColors.textSecondary,
+                    SearchResultRow(title: meta.name,
+                                    subtitle: meta.displayCode,
+                                    layout: .titleWithSubtitle,
+                                    titleFontSize: 14,
+                                    titleWeight: .regular,
+                                    titleColor: AppColors.textPrimary,
+                                    subtitleFontSize: 12,
+                                    subtitleColor: AppColors.textSecondary,
                                     horizontalPadding: 10,
                                     verticalPadding: 9,
                                     minHeight: nil,
-                                    nameLineLimit: 1,
+                                    titleLineLimit: 1,
                                     trailing: AnyView(trainingSearchTrailing(meta)))
                 }
                 .buttonStyle(.plain)

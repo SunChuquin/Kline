@@ -43,7 +43,7 @@ struct HomeFavoritesBlock: View {
         } else {
             VStack(spacing: 0) {
                 ForEach(rows) { row in
-                    QuoteRowView(model: row.quoteRowModel(), compact: effectiveCompact,
+                    TrendRowView(model: row.trendRowModel(), compact: effectiveCompact,
                                  showsSparkline: effectiveSparkline) {
                         onOpen(row.meta, rows.map { $0.meta })
                     }

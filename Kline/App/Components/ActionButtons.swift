@@ -3,14 +3,14 @@
 //  Kline
 //
 //  通用按钮样式族：弹窗底部动作按钮、全宽主按钮、行内描边按钮、卡片式动作按钮。
-//  页面只传文案 / 样式参数 / 动作，不再各自复写 padding、圆角与命中区。
+//  调用方只传文案 / 样式参数 / 动作，统一 padding、圆角与命中区。
 //
 
 import SwiftUI
 
 // MARK: - 文字动作按钮（弹窗「完成 / 取消」等）
 
-/// 弹窗底部文字动作按钮（默认「完成」样式：15pt semibold、强调色、全宽）。
+/// 浮层底部文字动作按钮（默认「完成」样式：15pt semibold、强调色、全宽）。
 struct DoneActionButton: View {
     var title: String = "完成"
     var fontSize: CGFloat = 15
@@ -67,7 +67,7 @@ struct PrimaryActionButton: View {
 
 // MARK: - 行内描边小按钮
 
-/// 行内描边小按钮（「买 / 卖 / 撤单 / 改价」等）。
+/// 行内描边小按钮（列表行内快捷操作）。
 struct OutlineInlineButton: View {
     let title: String
     var tint: Color = AppColors.accent
@@ -98,7 +98,7 @@ struct OutlineInlineButton: View {
 
 // MARK: - 卡片式动作按钮
 
-/// 全宽卡片式动作按钮（如「＋ 新建公式」）。
+/// 全宽卡片式动作按钮（如「＋ 新建项目」）。
 struct CardActionButton: View {
     let title: String
     var icon: String? = nil

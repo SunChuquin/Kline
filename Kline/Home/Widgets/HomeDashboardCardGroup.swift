@@ -67,17 +67,25 @@ struct HomeDashboardCardGroup: View {
             case .indices:
                 let quotes = indexRows.map { MarketIndexQuote(row: $0) }
                 let emptyText = db.isLoaded ? "暂无指数数据" : "指数加载中"
-                DashboardIndexGrid(quotes: quotes,
-                                   emptyText: emptyText,
-                                   configuredColumns: safeColumns,
-                                   rowsPerPage: safeRowsPerPage,
-                                   paging: paging,
-                                   onSelect: { quote in
-                                       guard let row = indexRows.first(where: {
-                                           String($0.meta.id) == quote.id
-                                       }) else { return }
-                                       onOpenIndex(row.meta, indexRows.map { $0.meta })
-                                   })
+                let context = indexRows.map { $0.meta }
+                DashboardCardGrid(items: quotes,
+                                  emptyText: emptyText,
+                                  configuredColumns: safeColumns,
+                                  rowsPerPage: safeRowsPerPage,
+                                  paging: paging,
+                                  minItemWidth: 150,
+                                  rowHeight: 156,
+                                  itemSpacing: 12) { quote in
+                    MarketIndexCard(quote: quote,
+                                    style: .compact,
+                                    showsFooter: false,
+                                    onTap: { tapped in
+                                        guard let row = indexRows.first(where: {
+                                            String($0.meta.id) == tapped.id
+                                        }) else { return }
+                                        onOpenIndex(row.meta, context)
+                                    })
+                }
             case .custom:
                 DashboardCustomList(items: customItems,
                                     configuredColumns: safeColumns,

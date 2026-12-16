@@ -3,15 +3,15 @@
 //  Kline
 //
 //  可拖动分界线：独立持有拖动状态，拖动中只更新自身 @State，松手才通过 onCommit 提交最终位置。
-//  从 KlineDetailView.swift 迁出为共享组件。
+//  供任意需要双栏拖拽分隔的页面复用。
 //
 
 import SwiftUI
 
 /// 双联动分界线：独立持有拖动状态。
 /// 拖动中只更新本视图自身的 @State（只重画这条分隔线，实时跟随手指），
-/// 不触碰左右 K 线图宽度，因此不影响图表手势、也不会因拖动反复重渲染重型图表；
-/// 松手才通过 onCommit 把最终比例一次性写回 config（图表随之调整）。
+/// 不触碰左右内容区宽度，因此不影响内容手势、也不会因拖动反复重渲染重型视图；
+/// 松手才通过 onCommit 把最终比例一次性写回配置。
 struct DualSplitDivider: View {
     /// 左右总宽
     let totalWidth: CGFloat

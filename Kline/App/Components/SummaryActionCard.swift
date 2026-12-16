@@ -1,17 +1,17 @@
 //
-//  CondOrderCard.swift
+//  SummaryActionCard.swift
 //  Kline
 //
-//  通用卡片行组件：名称 + 代码 + 头部插槽 + 行内操作按钮 + 类型/摘要行 + 指令行 +
-//  进度插槽 + 底部左右信息。包含条件单场景所需的全部外观，但不依赖交易领域模型；
-//  徽标、类型标签、进度条等由调用方通过 ViewBuilder 插槽注入。
+//  通用信息/操作卡片行：标题 + 副标题 + 头部自定义内容 + 行内操作按钮 +
+//  前置内容/摘要行 + 说明行 + 额外内容插槽 + 底部左右信息。
+//  所有业务徽标、标签、进度等由调用方通过 ViewBuilder 插槽注入。
 //
 
 import SwiftUI
 
 // MARK: - 行内操作按钮模型
 
-struct CondOrderCardAction {
+struct SummaryActionCardAction {
     let title: String
     var tint: Color = AppColors.accent
     let action: () -> Void
@@ -25,55 +25,55 @@ struct CondOrderCardAction {
 
 // MARK: - 通用卡片行
 
-struct CondOrderCard<HeaderAccessories: View, KindContent: View, ProgressContent: View>: View {
-    let name: String
-    let code: String
-    let summary: String
-    let directiveLine: String
+struct SummaryActionCard<HeaderAccessories: View, LeadingContent: View, ExtraContent: View>: View {
+    let title: String
+    let subtitle: String
+    let summaryText: String
+    let detailText: String
     var message: String? = nil
     var messageLineLimit: Int = 2
-    var footerLeftText: String? = nil
-    var actions: [CondOrderCardAction] = []
+    var footerLeadingText: String? = nil
+    var actions: [SummaryActionCardAction] = []
     var onTap: (() -> Void)? = nil
 
     private let headerAccessories: HeaderAccessories
-    private let kindContent: KindContent
-    private let progressContent: ProgressContent
+    private let leadingContent: LeadingContent
+    private let extraContent: ExtraContent
 
-    init(name: String,
-         code: String,
-         summary: String,
-         directiveLine: String,
+    init(title: String,
+         subtitle: String,
+         summaryText: String,
+         detailText: String,
          message: String? = nil,
          messageLineLimit: Int = 2,
-         footerLeftText: String? = nil,
-         actions: [CondOrderCardAction] = [],
+         footerLeadingText: String? = nil,
+         actions: [SummaryActionCardAction] = [],
          onTap: (() -> Void)? = nil,
          @ViewBuilder headerAccessories: () -> HeaderAccessories,
-         @ViewBuilder kindContent: () -> KindContent,
-         @ViewBuilder progressContent: () -> ProgressContent) {
-        self.name = name
-        self.code = code
-        self.summary = summary
-        self.directiveLine = directiveLine
+         @ViewBuilder leadingContent: () -> LeadingContent,
+         @ViewBuilder extraContent: () -> ExtraContent) {
+        self.title = title
+        self.subtitle = subtitle
+        self.summaryText = summaryText
+        self.detailText = detailText
         self.message = message
         self.messageLineLimit = messageLineLimit
-        self.footerLeftText = footerLeftText
+        self.footerLeadingText = footerLeadingText
         self.actions = actions
         self.onTap = onTap
         self.headerAccessories = headerAccessories()
-        self.kindContent = kindContent()
-        self.progressContent = progressContent()
+        self.leadingContent = leadingContent()
+        self.extraContent = extraContent()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(name)
+                Text(title)
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(1)
-                Text(code)
+                Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
@@ -95,8 +95,8 @@ struct CondOrderCard<HeaderAccessories: View, KindContent: View, ProgressContent
             }
 
             HStack(spacing: 6) {
-                kindContent
-                Text(summary)
+                leadingContent
+                Text(summaryText)
                     .font(.system(size: 13))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(2)
@@ -104,13 +104,13 @@ struct CondOrderCard<HeaderAccessories: View, KindContent: View, ProgressContent
                 Spacer(minLength: 0)
             }
 
-            Text(directiveLine)
+            Text(detailText)
                 .font(.system(size: 12))
                 .foregroundColor(AppColors.textSecondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
-            progressContent
+            extraContent
 
             footer
         }
@@ -123,7 +123,7 @@ struct CondOrderCard<HeaderAccessories: View, KindContent: View, ProgressContent
 
     @ViewBuilder
     private var footer: some View {
-        if let left = footerLeftText {
+        if let left = footerLeadingText {
             HStack(spacing: 6) {
                 Text(left)
                     .font(.system(size: 11))

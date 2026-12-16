@@ -2,13 +2,14 @@
 //  HomeTopGainersBlock.swift
 //  Kline
 //
-//  涨幅榜 Top5（首页数据适配层）：映射行情行 → 通用展示模型，交给 QuoteRankBlock 渲染。
+//  涨幅榜 Top5（首页数据适配层）：映射行情行 → 通用趋势展示模型，
+//  交给 TrendCollectionBlock 渲染。
 //
 
 import SwiftUI
 
 struct HomeTopGainersBlock: View {
-    typealias Style = QuoteRankBlock.Style
+    typealias Style = TrendCollectionStyle
 
     let rows: [MarketRow]
     let style: Style
@@ -26,14 +27,13 @@ struct HomeTopGainersBlock: View {
     }
 
     var body: some View {
-        let items = rows.map { $0.quoteRowModel() }
         let emptyText = (isReady || (db.isLoaded && !hasMainBoardMetas)) ? "暂无数据" : "数据加载中"
-        QuoteRankBlock(items: items,
-                       style: style,
-                       compact: compact,
-                       emptyText: emptyText) { item in
-            guard let row = rows.first(where: { String($0.meta.id) == item.id }) else { return }
-            onOpen(row.meta, rows.map { $0.meta })
-        }
+        let context = rows.map { $0.meta }
+        TrendCollectionBlock(items: rows,
+                             style: style,
+                             compact: compact,
+                             emptyText: emptyText,
+                             rowModel: { $0.trendRowModel() },
+                             onSelect: { row in onOpen(row.meta, context) })
     }
 }

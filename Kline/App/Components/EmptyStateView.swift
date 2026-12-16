@@ -2,8 +2,7 @@
 //  EmptyStateView.swift
 //  Kline
 //
-//  通用空态 / 加载态视图：支持全屏空态、搜索中、卡片内空态、行内提示四种形态。
-//  覆盖行情/自选、搜索页、条件单、公式中心、通用布局控件等场景。
+//  通用空态 / 加载态视图：支持全屏空态、搜索中、卡片内空态、行内提示与提示块形态。
 //
 
 import SwiftUI
@@ -37,7 +36,7 @@ struct EmptyStateView: View {
     var showsSpinner: Bool = false
     var actionTitle: String? = nil
     var actionIcon: String? = nil
-    /// true = 强调色填充按钮（自选公式空态）；false = 描边按钮（条件单空态）
+    /// true = 强调色填充按钮；false = 描边按钮
     var actionFilled: Bool = false
     var actionAccessibilityIdentifier: String? = nil
     var action: (() -> Void)? = nil

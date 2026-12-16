@@ -3,7 +3,7 @@
 //  Kline
 //
 //  大盘概览条（首页数据适配层）：映射指数行 / 涨跌家数 → 通用展示模型，
-//  交给 MarketOverviewStripView 渲染。
+//  交给 OverviewStripView 渲染。
 //
 
 import SwiftUI
@@ -23,16 +23,35 @@ struct HomeMarketOverviewStrip: View {
     }
 
     var body: some View {
-        let items = rows.map { $0.indexOverviewItem() }
+        let items = rows.map { $0.overviewItem() }
         let emptyText = db.isLoaded ? "暂无指数数据" : "指数加载中"
-        let breadthEmptyText = db.isLoaded && !hasMainBoardMetas ? "暂无涨跌数据" : "加载中"
-        MarketOverviewStripView(items: items,
-                                breadth: breadth?.breadthModel,
-                                compact: compact,
-                                emptyText: emptyText,
-                                breadthEmptyText: breadthEmptyText) { item in
+        let placeholder = db.isLoaded && !hasMainBoardMetas ? "暂无涨跌数据" : "加载中"
+        let context = rows.map { $0.meta }
+        OverviewStripView(items: items,
+                          compact: compact,
+                          emptyText: emptyText,
+                          summaryLines: breadth.map { summaryLines($0) },
+                          summaryPlaceholderText: placeholder) { item in
             guard let row = rows.first(where: { String($0.meta.id) == item.id }) else { return }
-            DetailRouter.shared.open(row.meta, in: rows.map { $0.meta })
+            DetailRouter.shared.open(row.meta, in: context)
         }
+    }
+
+    /// 涨跌家数 → 通用摘要行（颜色由业务适配层决定）
+    private func summaryLines(_ breadth: HomeBreadth) -> [[OverviewSegment]] {
+        [
+            [
+                OverviewSegment(text: "涨 \(breadth.up)", color: AppColors.marketUp),
+                OverviewSegment(text: "·", color: AppColors.textSecondary),
+                OverviewSegment(text: "平 \(breadth.flat)", color: AppColors.textSecondary),
+                OverviewSegment(text: "·", color: AppColors.textSecondary),
+                OverviewSegment(text: "跌 \(breadth.down)", color: AppColors.marketDown)
+            ],
+            [
+                OverviewSegment(text: "涨停 \(breadth.limitUp)", color: AppColors.marketUp),
+                OverviewSegment(text: "/", color: AppColors.textSecondary),
+                OverviewSegment(text: "跌停 \(breadth.limitDown)", color: AppColors.marketDown)
+            ]
+        ]
     }
 }

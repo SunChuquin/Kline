@@ -1097,7 +1097,7 @@ struct StrategyFormulaEditorView: View {
     private func tradeSegment(_ options: [TradeChipOption], onTap: @escaping (String) -> Void) -> some View {
         SegmentedBar(options: options.map { opt in
             SegmentedOption(id: opt.id, title: opt.title, selected: opt.selected, tint: opt.tint)
-        }, style: .tradePill) { onTap($0) }
+        }, style: .pillTrack) { onTap($0) }
     }
 
     /// 小 chip（选中蓝底白字，命中区 ≥44pt）

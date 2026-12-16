@@ -178,7 +178,7 @@ struct SimSymbolPickerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            SymbolSearchList(items: model.shown,
+            SearchResultList(items: model.shown,
                              headerText: model.isBrowsing
                                  ? "以下为全部标的（前 \(SimSymbolPickerModel.browseLimit) 条），输入关键字精确搜索"
                                  : nil,
@@ -187,15 +187,15 @@ struct SimSymbolPickerView: View {
                              rowAccessibilityPrefix: "simSymbolPicker.row.",
                              bottomPadding: 12,
                              onSelect: onPick) { meta in
-                SymbolSearchRow(name: meta.name,
-                                code: meta.displayCode,
+                SearchResultRow(title: meta.name,
+                                subtitle: meta.displayCode,
                                 layout: .stacked,
-                                nameFontSize: 15,
-                                nameWeight: .medium,
-                                nameColor: AppColors.textPrimary,
-                                codeFontSize: 11,
-                                codeColor: AppColors.textSecondary,
-                                nameCodeSpacing: 2,
+                                titleFontSize: 15,
+                                titleWeight: .medium,
+                                titleColor: AppColors.textPrimary,
+                                subtitleFontSize: 11,
+                                subtitleColor: AppColors.textSecondary,
+                                titleSubtitleSpacing: 2,
                                 horizontalPadding: 16,
                                 verticalPadding: 0,
                                 minHeight: 44,

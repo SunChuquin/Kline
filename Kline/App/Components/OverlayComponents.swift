@@ -3,7 +3,7 @@
 //  Kline
 //
 //  通用弹层外壳与选项面板、下拉触发按钮、底部面板容器、顶部圆角 Shape。
-//  自选/行情/搜索页共用遮罩弹层与长按面板，主题/布局/字段筛选共用列表式选项面板。
+//  提供遮罩弹层、底部面板、列表式选项面板与下拉触发按钮，供任意页面复用。
 //
 
 import SwiftUI
@@ -34,7 +34,6 @@ struct TopRoundedCornerRect: Shape {
 // MARK: - 遮罩弹层容器
 
 /// 面板 / 弹窗的容器层包装：25% 黑遮罩（可点关闭）+ 居中卡片 + 统一转场与层级。
-/// 自选页、行情页、搜索页共用。
 struct DismissibleOverlayCard<Content: View>: View {
     let onDismiss: () -> Void
     private let content: Content

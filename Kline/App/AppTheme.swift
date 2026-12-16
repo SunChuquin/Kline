@@ -87,6 +87,13 @@ enum AppColors {
     /// 下跌（绿）
     static let marketDown = AppColorPair.color(light: 0x1F9A5F, dark: 0x26A269)
 
+    // MARK: 通用趋势语义（正向 / 负向数值，供与业务无关的通用组件使用）
+
+    /// 正向趋势（红）
+    static let positive = AppColorPair.color(light: 0xE04141, dark: 0xF05252)
+    /// 负向趋势（绿）
+    static let negative = AppColorPair.color(light: 0x1F9A5F, dark: 0x26A269)
+
     // MARK: 金融语义：操作状态（与涨跌解耦，语义独立）
 
     /// 成功 / 在线 / 已完成

@@ -22,14 +22,11 @@ import SwiftUI
 
 // MARK: - 涨跌方向
 
-/// 涨跌方向：卡片配色的唯一语义来源（不让视图各自判断正负号）
-enum MarketQuoteDirection: String {
-    case up          // 涨（红）
-    case down        // 跌（绿）
-    case flat        // 平盘（灰）
-    case unavailable // 无有效值（灰）
+/// 行情域方向别名：底层复用通用 TrendDirection
+typealias MarketQuoteDirection = TrendDirection
 
-    /// 由涨跌幅（Decimal，避免浮点比较抖动）判定方向
+extension TrendDirection {
+    /// 行情业务规则：由涨跌幅（Decimal，避免浮点比较抖动）判定方向
     static func from(changePct: Decimal?) -> MarketQuoteDirection {
         guard let pct = changePct else { return .unavailable }
         if pct > 0 { return .up }

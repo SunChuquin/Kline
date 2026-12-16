@@ -4,8 +4,7 @@
 //
 //  通用设置面板构建块：Header / 分组标题 / 分组卡片 / 行间分隔线 / 选择行 / 开关行 /
 //  跳转行 / 状态行 / 提示行 / 信息横幅 / 内容面板卡片。
-//  抽取自 KlineDetailView 的 st* helper 与 ProfileDetailView / LocalUpdateView /
-//  SimCondEditorView / FormulaCenterView 等页面，统一视觉规格的同时保留可调 metrics。
+//  为任意设置/表单页面提供统一视觉规格的可调 metrics 构建块。
 //
 
 import SwiftUI
@@ -141,7 +140,7 @@ struct SettingsGroupCard<Content: View>: View {
 
 // MARK: - 内容面板卡片（标题 + 内边距内容卡）
 
-/// 内容面板卡片（回测 / 策略详情等）：标题 13pt semibold + 圆角卡片，内容自带内边距。
+/// 内容面板卡片：标题 13pt semibold + 圆角卡片，内容自带内边距。
 struct ContentPanelCard<Content: View>: View {
     let title: String
     var contentSpacing: CGFloat = 10
@@ -405,7 +404,7 @@ struct SettingsStatusRow<Icon: View>: View {
 
 // MARK: - 提示行 / 信息横幅
 
-/// 表单提示行：info 图标 + 11pt 次要文字（条件单编辑器等）。
+/// 表单提示行：info 图标 + 11pt 次要文字。
 struct SettingsHintRow: View {
     let text: String
     var verticalPadding: CGFloat = 7
@@ -425,7 +424,7 @@ struct SettingsHintRow: View {
     }
 }
 
-/// 信息横幅：纯文字 + 卡片底（公式管理中心等）。
+/// 信息横幅：纯文字 + 卡片底。
 struct InfoBanner: View {
     let text: String
     var fontSize: CGFloat = 11

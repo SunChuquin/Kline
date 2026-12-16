@@ -263,15 +263,15 @@ struct SearchPageView: View {
     /// （点击在行内容上、长按在行容器上），两种手势互不吞。
     private func resultRow(_ item: MetaItem, list: [MetaItem]) -> some View {
         VStack(spacing: 0) {
-            SymbolSearchRow(name: item.name,
-                            code: item.code,
+            SearchResultRow(title: item.name,
+                            subtitle: item.code,
                             layout: .stacked,
-                            nameFontSize: 16,
-                            nameWeight: .medium,
-                            nameColor: AppColors.textPrimary,
-                            codeFontSize: 12,
-                            codeColor: AppColors.textTertiary,
-                            nameCodeSpacing: 4,
+                            titleFontSize: 16,
+                            titleWeight: .medium,
+                            titleColor: AppColors.textPrimary,
+                            subtitleFontSize: 12,
+                            subtitleColor: AppColors.textTertiary,
+                            titleSubtitleSpacing: 4,
                             horizontalPadding: 16,
                             verticalPadding: 12,
                             minHeight: nil,

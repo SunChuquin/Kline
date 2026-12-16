@@ -3,7 +3,7 @@
 //  Kline
 //
 //  模拟账户汇总（首页数据适配层）：读取 HomePageModel / 模拟持仓并格式化为展示模型，
-//  交给 AccountSummaryView 渲染。
+//  交给 SummaryBlockView 渲染。
 //
 
 import SwiftUI
@@ -21,36 +21,39 @@ struct HomeSimSummaryBlock: View {
     var body: some View {
         let summary = model.simSummary(accountIDString: accountIDString)
         let positions = model.topPositions(accountIDString: accountIDString)
-        let positionModels = positions.map { position -> AccountPositionRowModel in
+        let rows = positions.map { position -> SummaryRowModel in
             let snap = model.simSnapshot(for: position)
-            return AccountPositionRowModel(
+            return SummaryRowModel(
                 id: String(describing: position.id),
-                name: position.name,
-                code: position.code,
-                priceText: SimFormat.price(snap.lastPrice),
-                profitText: SimFormat.signed(snap.profit),
-                profitPctText: SimFormat.pct(snap.profitPct * 100),
-                profitColor: MarketQuotePalette.profitColor(snap.profit),
-                profitPctColor: MarketQuotePalette.profitColor(snap.profitPct)
+                title: position.name,
+                subtitle: position.code,
+                valueText: SimFormat.price(snap.lastPrice),
+                detailText: SimFormat.signed(snap.profit),
+                detailSecondaryText: SimFormat.pct(snap.profitPct * 100),
+                detailColor: TrendPalette.emphasisColor(for: snap.profit),
+                detailSecondaryColor: TrendPalette.emphasisColor(for: snap.profitPct)
             )
         }
-        let viewModel = AccountSummaryViewModel(
-            totalAssetsText: SimFormat.amount0(summary.totalAssets),
-            dayProfitMetric: AccountSummaryMetricModel(
-                label: "当日盈亏",
-                value: SimFormat.signed0(summary.dayProfit),
-                extra: SimFormat.pct(summary.dayProfitPct * 100),
-                valueColor: MarketQuotePalette.profitColor(summary.dayProfit)
-            ),
-            positionPctMetric: AccountSummaryMetricModel(
-                label: "持仓占比",
-                value: SimFormat.pct(summary.positionPct * 100),
-                extra: nil,
-                valueColor: AppColors.textPrimary
-            ),
-            positions: positionModels,
+        let viewModel = SummaryBlockModel(
+            primaryLabel: "总资产",
+            primaryValueText: SimFormat.amount0(summary.totalAssets),
+            metrics: [
+                SummaryMetricModel(
+                    label: "当日盈亏",
+                    valueText: SimFormat.signed0(summary.dayProfit),
+                    extraText: SimFormat.pct(summary.dayProfitPct * 100),
+                    valueColor: TrendPalette.emphasisColor(for: summary.dayProfit)
+                ),
+                SummaryMetricModel(
+                    label: "持仓占比",
+                    valueText: SimFormat.pct(summary.positionPct * 100),
+                    extraText: nil,
+                    valueColor: AppColors.textPrimary
+                )
+            ],
+            rows: rows,
             emptyText: "暂无持仓"
         )
-        AccountSummaryView(model: viewModel, compact: compact, onTap: onTap)
+        SummaryBlockView(model: viewModel, compact: compact, onTap: onTap)
     }
 }

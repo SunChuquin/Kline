@@ -3,7 +3,6 @@
 //  Kline
 //
 //  通用 Chip / 状态 Tag：可选中筛选芯片与只读状态徽标。
-//  条件单/模拟/快捷面板的领域标签以 StatusBadge 为视觉内核薄包装。
 //
 
 import SwiftUI
@@ -12,15 +11,15 @@ import SwiftUI
 
 struct SelectableChip: View {
     enum Style {
-        /// 胶囊：选中蓝底白字，未选中中性底（训练设置）
+        /// 胶囊：选中蓝底白字，未选中中性底
         case capsule
-        /// 圆角 8：选中蓝底白字，未选中中性底（策略公式）
+        /// 圆角 8：选中蓝底白字，未选中中性底
         case rounded
-        /// 搜索筛选：胶囊大圆角，44pt 命中区（搜索页）
+        /// 搜索筛选：胶囊大圆角，44pt 命中区
         case search
-        /// 紧凑：11pt 小圆角（公式编辑器）
+        /// 紧凑：11pt 小圆角
         case compact
-        /// 筛选：圆角 6 + 选中描边/浅蓝底（模拟日志模块筛选）
+        /// 筛选：圆角 6 + 选中描边/浅蓝底
         case filter
     }
 

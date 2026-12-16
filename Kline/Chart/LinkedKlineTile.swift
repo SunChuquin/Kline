@@ -571,19 +571,19 @@ struct SearchContentView: View {
                     }
                 }
             } else {
-                SymbolSearchList(items: results,
+                SearchResultList(items: results,
                                  lazyAlignment: .leading,
                                  showsDivider: true,
                                  dividerLeadingInset: 12,
                                  onSelect: onSelect) { item in
-                    SymbolSearchRow(name: item.name,
-                                    code: item.displayCode,
+                    SearchResultRow(title: item.name,
+                                    subtitle: item.displayCode,
                                     layout: .inline,
-                                    nameFontSize: 14,
-                                    nameWeight: .regular,
-                                    nameColor: AppColors.textPrimary,
-                                    codeFontSize: 12,
-                                    codeColor: AppColors.textTertiary,
+                                    titleFontSize: 14,
+                                    titleWeight: .regular,
+                                    titleColor: AppColors.textPrimary,
+                                    subtitleFontSize: 12,
+                                    subtitleColor: AppColors.textTertiary,
                                     horizontalPadding: 12,
                                     verticalPadding: 9,
                                     minHeight: nil)

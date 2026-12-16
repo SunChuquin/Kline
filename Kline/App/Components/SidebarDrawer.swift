@@ -6,7 +6,7 @@
 //  为什么自绘而不用系统 .sheet：sheet 是模态呈现层（盖 tab 栏、自带转场与手势），
 //  侧栏收纳只需要页面内容区的轻量下拉——遮罩范围、锚点位置由调用方 overlay 挂载点决定，
 //  各页面既有导航语义（底部 tab 栏 / 返回手势）完全不变。
-//  使用方：自选 B（分组侧栏）、行情 B（分类侧栏）、模拟页账户抽屉复用同一组件与交互。
+//  使用方：任意页面的窄屏侧栏折叠抽屉均可复用同一组件与交互。
 //
 //  形态：半透明遮罩（点击关闭）+ 圆角面板（可选小标题 + 可滚动选项列表 + 可选底部操作区），
 //  面板停靠侧缘（默认左缘滑出，与常驻侧栏同侧）、锚定顶部，easeInOut 0.2s 滑入/滑出；
@@ -29,8 +29,8 @@ enum SidebarDrawerEdge {
 
 /// 通用侧栏抽屉（数据驱动的下拉选择面板）。
 /// - `Selection: Hashable`：选项值（模型结构体 / 枚举 / 标量皆可），同时驱动 ForEach 渲染与选中判定
-/// - `rowContent`：行视图闭包（入参 = 选项值 + 是否选中）；行内可自带次级按钮（如公式分组
-///   行内刷新），Button 优先于本组件外层 onTapGesture，不会误触「选中并收起」
+/// - `rowContent`：行视图闭包（入参 = 选项值 + 是否选中）；行内可自带次级按钮，
+///   Button 优先于本组件外层 onTapGesture，不会误触「选中并收起」
 /// - `footer`：面板底部操作区（如「新建分组 / 管理分组」），默认空
 /// - 用法：调用方自备锚定按钮（图标 + 当前选中名）toggle `isPresented`；本组件以 overlay
 ///   挂在页面内容区，遮罩范围 = 该内容区（挂在 header 下方时，面板即从 header 下缘
@@ -84,7 +84,7 @@ struct SidebarDrawer<Selection: Hashable, RowContent: View, Footer: View>: View 
 
     var body: some View {
         ZStack(alignment: edge == .leading ? .topLeading : .topTrailing) {
-            // 遮罩：拦截内容区误触，点击关闭（浓度与 FavoritesOverlayCard 同款 0.25 黑）
+            // 遮罩：拦截内容区误触，点击关闭（0.25 黑色半透明）
             Color.black.opacity(0.25)
                 .opacity(isPresented ? 1 : 0)
                 .onTapGesture { isPresented = false }
@@ -150,18 +150,18 @@ struct SidebarDrawer<Selection: Hashable, RowContent: View, Footer: View>: View 
 
 // MARK: - 预览（演示：分组抽屉基本形态）
 
-/// 演示页：模拟「header 锚点按钮 + 内容区抽屉」的标准挂法
+/// 演示页：「header 锚点按钮 + 内容区抽屉」的标准挂法
 private struct SidebarDrawerDemoPage: View {
     @State private var isPresented = false
     @State private var selection = "全部"
     private let groups: [(name: String, count: Int)] = [
-        ("全部", 36), ("科技龙头", 12), ("医药生物", 8), ("消费白马", 6),
-        ("新能源车", 5), ("红利低波", 4), ("公式·放量突破", 9), ("公式·低位金叉", 7)
+        ("全部", 36), ("分类 A", 12), ("分类 B", 8), ("分类 C", 6),
+        ("分类 D", 5), ("分类 E", 4), ("分类 F", 9), ("分类 G", 7)
     ]
 
     var body: some View {
         VStack(spacing: 0) {
-            // 模拟页面 header：锚点按钮（图标 + 当前选中名 + 下拉箭头）
+            // 演示页面 header：锚点按钮（图标 + 当前选中名 + 下拉箭头）
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
                     Image(systemName: "line.3.horizontal")
@@ -180,7 +180,7 @@ private struct SidebarDrawerDemoPage: View {
             .padding(.horizontal, 12)
             .frame(height: 46)
             Divider()
-            // 模拟页面内容区：抽屉 overlay 挂这里 → 面板从 header 下缘下拉展开
+            // 演示页面内容区：抽屉 overlay 挂这里 → 面板从 header 下缘下拉展开
             AppColors.cardBackground
                 .overlay {
                     Text("页面内容").foregroundColor(AppColors.textSecondary)

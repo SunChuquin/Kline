@@ -1,5 +1,5 @@
 //
-//  QuoteTableComponents.swift
+//  MarketTableComponents.swift
 //  Kline
 //
 //  行情 / 自选表格主体共享组件：吸顶表头（QuoteTableHeader）与行列表
