@@ -65,7 +65,11 @@ struct HomeLayoutScaffold<Content: View>: View {
             Divider()
 
             // 横滑快捷入口行（8 项 chip 合计宽度 > 1024pt，横屏下天然需要左右拖动）
-            HomeQuickEntryRow(onTap: onTapEntry)
+            QuickEntryRow(items: HomeEntryKind.allCases.map(\.quickEntryItem)) { item in
+                if let kind = HomeEntryKind(rawValue: item.id) {
+                    onTapEntry(kind)
+                }
+            }
 
             ScrollView {
                 VStack(spacing: 12) {

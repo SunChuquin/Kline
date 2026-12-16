@@ -36,7 +36,11 @@ struct HomeWidgetRegistry {
             } else {
                 kinds = HomeEntryKind.allCases
             }
-            return AnyView(HomeQuickEntryRow(kinds: kinds, onTap: ctx.onEntry))
+            return AnyView(QuickEntryRow(items: kinds.map(\.quickEntryItem)) { item in
+                if let kind = HomeEntryKind(rawValue: item.id) {
+                    ctx.onEntry(kind)
+                }
+            })
         }
 
         r.register("home.marketOverview") { ctx, p in

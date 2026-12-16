@@ -43,8 +43,10 @@ struct HomeFavoritesBlock: View {
         } else {
             VStack(spacing: 0) {
                 ForEach(rows) { row in
-                    HomeQuoteRow(row: row, context: rows, compact: effectiveCompact,
-                                 showsSparkline: effectiveSparkline, onOpen: onOpen)
+                    QuoteRowView(model: row.quoteRowModel(), compact: effectiveCompact,
+                                 showsSparkline: effectiveSparkline) {
+                        onOpen(row.meta, rows.map { $0.meta })
+                    }
                 }
             }
         }

@@ -23,7 +23,7 @@ struct HomeLayoutBView: View {
     var body: some View {
         HomeLayoutScaffold(onProfile: actions.onProfile,
                            onTapEntry: { actions.perform($0) }) {
-            HomeSectionCard(title: "大盘概览") {
+            SectionCard(title: "大盘概览") {
                 HomeMarketOverviewStrip(rows: model.indexQuotes, breadth: model.breadth,
                                         compact: false)
             }
@@ -32,7 +32,7 @@ struct HomeLayoutBView: View {
             // 竖屏垂直堆叠各占全宽——容器统一走 AdaptiveStack，与
             // 配置驱动路径 / 模拟页共用同一套紧凑判定
             AdaptiveStack(hAlignment: .top, hSpacing: 12, vSpacing: 12) {
-                HomeSectionCard(title: "我的自选", compact: isCompactWidth) {
+                SectionCard(title: "我的自选", compact: isCompactWidth) {
                     HomeFavoritesBlock(rows: model.favoriteRows, compact: isCompactWidth,
                                        showsSparkline: !isCompactWidth,
                                        onOpen: actions.openDetail,
@@ -40,14 +40,14 @@ struct HomeLayoutBView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
 
-                HomeSectionCard(title: "模拟账户", compact: isCompactWidth) {
+                SectionCard(title: "模拟账户", compact: isCompactWidth) {
                     HomeSimSummaryBlock(model: model, compact: isCompactWidth,
                                         onTap: { actions.onSelectTab(3) })
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
             }
 
-            HomeSectionCard(title: "涨幅榜") {
+            SectionCard(title: "涨幅榜") {
                 HomeTopGainersBlock(rows: model.topGainers, style: .list, compact: false,
                                     isReady: model.isMarketReady, onOpen: actions.openDetail)
             }
