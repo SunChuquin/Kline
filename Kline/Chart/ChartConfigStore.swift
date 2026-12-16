@@ -32,6 +32,11 @@ final class ChartConfigStore: ObservableObject {
     @Published var showBareK = false {
         didSet { UserDefaults.standard.set(showBareK, forKey: Self.showBareKKey) }
     }
+    /// 悬浮按钮显示开关（K 线设置「显示」）：默认关闭；
+    /// 关闭时禁用且不显示悬浮按钮，开启后恢复显示（持久化，重启保留）
+    @Published var showFloatingAccessory: Bool = false {
+        didSet { UserDefaults.standard.set(showFloatingAccessory, forKey: Self.showFloatingAccessoryKey) }
+    }
     // 当前行情周期（跨页面/跨标的持久，返回行情再进入时保持上次选择）
     @Published var selectedPeriod: KlinePeriod = .daily
     // K线类型与图层显示（设置面板）；显示组配置全标的统一持久记忆
@@ -76,6 +81,8 @@ final class ChartConfigStore: ObservableObject {
     static let chartStyleKey = "kline.config.chartStyle"
     static let showBareKKey = "kline.config.showBareK"
     static let displaySettingsKey = "kline.config.displaySettings"
+    /// UserDefaults 键：悬浮按钮显示开关（默认 false）
+    static let showFloatingAccessoryKey = "kline.config.showFloatingAccessory"
 
     /// 取 N 个视图的分隔线位置；长度不足时补齐到 N-1 个（默认均分）
     func dualDividers(for count: Int) -> [Double] {
@@ -137,6 +144,8 @@ final class ChartConfigStore: ObservableObject {
             chartStyle = style
         }
         showBareK = UserDefaults.standard.bool(forKey: Self.showBareKKey)
+        // 悬浮按钮开关：默认关闭（未设置过 → false）
+        showFloatingAccessory = UserDefaults.standard.bool(forKey: Self.showFloatingAccessoryKey)
         if let data = UserDefaults.standard.data(forKey: Self.displaySettingsKey),
            let ds = try? JSONDecoder().decode(ChartDisplaySettings.self, from: data) {
             displaySettings = ds

@@ -33,6 +33,8 @@ struct ContentView: View {
     @ObservedObject private var accessoryCoordinator = FloatingAccessoryCoordinator.shared
     /// 全 App 显示主题（个人中心可切换：日间 / 夜间 / 跟随系统）
     @ObservedObject private var themeStore = KlineThemeStore.shared
+    /// 图表配置（K 线设置「悬浮按钮」开关；默认关闭）
+    @ObservedObject private var chartConfig = ChartConfigStore.shared
     private let doubleTapInterval: TimeInterval = 0.3
 
     // 菜单按钮配置 - 参考通达信手机版风格
@@ -48,11 +50,13 @@ struct ContentView: View {
 
     private var detailItem: MetaItem? { detailRouter.item }
 
-    /// 悬浮按钮当前是否应显示：详情页打开 + 快捷交易面板没开 + K 线详情页无弹窗
+    /// 悬浮按钮当前是否应显示：K 线设置开关已开启（默认关闭）
+    /// + 详情页打开 + 快捷交易面板没开 + K 线详情页无弹窗
     /// + K 线详情页首屏已加载完成（加载中不显示，避免页面还在转圈时按钮先露面）。
     /// 联动多图光标自动移动另有 hidesDuringCursorAutoMove() modifier 处理，不在此聚合
     private var isButtonVisible: Bool {
-        !isAccessoryPanelPresented && !trainingCondRouter.isPresented
+        chartConfig.showFloatingAccessory
+            && !isAccessoryPanelPresented && !trainingCondRouter.isPresented
             && !accessoryCoordinator.isDetailViewPopupActive
             && accessoryCoordinator.isDetailViewLoaded
     }
@@ -185,7 +189,8 @@ struct ContentView: View {
         // 联动多图光标自动移动期间同样自动隐藏（hidesDuringCursorAutoMove）
         .overlay(
             Group {
-                if detailItem != nil || trainer.meta != nil {
+                // 仅 K 线设置开启「悬浮按钮」时才创建：关闭时彻底不显示、不接收手势（禁用）
+                if (detailItem != nil || trainer.meta != nil), chartConfig.showFloatingAccessory {
                     // 新按钮（转圈驱动光标）：点击 B' 让被驱动那一格的窗口朝更新方向平移一根（内部走协调对象命令，
                     // 不需要外层注入 action）；面板呈现期间同样隐藏，否则它会压在面板的全屏遮罩之上
                     FloatingAccessoryWheel(bottomClearance: bottomBarHeight)

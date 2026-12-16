@@ -448,7 +448,18 @@ struct KlineDetailView: View {
         .onChange(of: isDetailViewLoaded) { loaded in
             guard loaded, !didFinishInitialLoad else { return }
             didFinishInitialLoad = true
-            scheduleAccessoryAppear()
+            // 悬浮按钮开关默认关闭：关闭时不调度按钮出现；开启后由 [showFloatingAccessory] 的 onChange 补调度
+            if config.showFloatingAccessory { scheduleAccessoryAppear() }
+        }
+        // 悬浮按钮开关变化：关闭时立即复位「已加载可显示」并作废在途延迟任务；
+        // 开启时（图表首屏已加载完）补一次延迟出现流程，恢复显示悬浮按钮
+        .onChange(of: config.showFloatingAccessory) { on in
+            if on {
+                if didFinishInitialLoad { scheduleAccessoryAppear() }
+            } else {
+                accessoryShowToken += 1
+                FloatingAccessoryCoordinator.shared.setDetailViewLoaded(false)
+            }
         }
         // 键盘避让已由 ContentView 根部全局禁用（覆盖单图搜索与双联动 tile 搜索）；
         // 公式编辑器走 fullScreenCover 独立图层，自管键盘行为，不受影响
@@ -1444,6 +1455,11 @@ struct KlineDetailView: View {
                 SettingsToggleRow(title: "裸 K",
                                   subtitle: "开启后只显示 K 线、隐藏全部主图指标",
                                   isOn: $config.showBareK)
+                SettingsInsetDivider(leadingInset: 20)
+                SettingsToggleRow(title: "悬浮按钮",
+                                  subtitle: "开启后在 K 线页面显示悬浮按钮；关闭时禁用且不显示（默认关闭）",
+                                  isOn: $config.showFloatingAccessory,
+                                  accessibilityIdentifier: "kline.settings.floatingAccessory.toggle")
             }
         }
     }
