@@ -26,18 +26,7 @@ struct FavoritesView: View {
     @ObservedObject private var colCfg = MarketConfigStore.shared
 
     var body: some View {
-        Group {
-            switch layoutStore.favoritesLayout {
-            case .a:
-                FavoritesLayoutAView(model: model)
-            case .b:
-                FavoritesLayoutBView(model: model)
-            case .c:
-                FavoritesLayoutCView(model: model)
-            case .d:
-                FavoritesLayoutDView(model: model)
-            }
-        }
+        FavoritesLayoutBView(model: model)
         // 异形屏横屏贴边已由 ContentView 根布局统一处理，此处仅实测宿主宽度
         // （贴边后的真实可视宽），供 maxHOffset 计算横向滚动上限
         .marketTableHostWidth(to: $model.tableVisibleWidth)

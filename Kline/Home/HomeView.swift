@@ -42,15 +42,8 @@ struct HomeView: View {
                                    context: makeContext())
                     .view(for: root)
             } else {
-                // 配置不可用 → 回落硬编码布局视图（保底）
-                switch layoutStore.homeLayout {
-                case .b:
-                    HomeLayoutBView(model: model, actions: entryActions)
-                case .c:
-                    HomeLayoutCView(model: model, actions: entryActions)
-                case .d:
-                    HomeLayoutDView(model: model, actions: entryActions)
-                }
+                // 配置不可用 → 回落方案 B 硬编码布局视图（保底）
+                HomeLayoutBView(model: model, actions: entryActions)
             }
         }
         .homeOverlays(target: $overlayTarget)

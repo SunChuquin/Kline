@@ -108,27 +108,18 @@ struct PageLayoutEditorView: View {
         }
     }
 
-    // MARK: - 顶部（返回 / 标题 / 四档切换 / 全屏预览）
-    // 宽屏：单行（四档切换并入标题行，省一整行高度给编辑区）；
-    // 紧凑态（iPhone 竖屏 ~414pt）：单行实测需 ~459pt，全屏预览会被压成文字竖排，
-    // 故拆两行——第一行 返回+标题+全屏预览（保证「全屏预览」文字水平完整），
-    // 第二行四档 Picker 拉满宽度，杜绝截断与竖排。命中区尺寸两种形态完全一致。
+    // MARK: - 顶部（返回 / 标题 / 页面选择 / 全屏预览）
+    // 布局方案固定为 B，不再提供档位切换。
 
     @ViewBuilder
     private var header: some View {
         if isCompact {
-            VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    backButton
-                    titleText
-                    Spacer(minLength: 8)
-                    fullPreviewButton
-                }
-                HStack(spacing: 8) {
-                    pagePicker
-                    stylePicker
-                        .frame(maxWidth: .infinity)
-                }
+            HStack(spacing: 8) {
+                backButton
+                titleText
+                pagePicker
+                Spacer(minLength: 4)
+                fullPreviewButton
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
@@ -138,8 +129,6 @@ struct PageLayoutEditorView: View {
                 backButton
                 titleText
                 pagePicker
-                stylePicker
-                    .frame(width: 220)
                 Spacer(minLength: 8)
                 fullPreviewButton
             }
@@ -182,18 +171,6 @@ struct PageLayoutEditorView: View {
         .labelsHidden()
         .frame(width: 130)
         .accessibilityIdentifier("layoutEditor.pagePicker")
-    }
-
-    /// 档位风格切换（宽度由调用方按形态给：宽屏固定 220，紧凑态拉满）
-    private var stylePicker: some View {
-        Picker("", selection: $editor.styleID) {
-            ForEach(editor.page.styleIDs, id: \.self) { id in
-                Text(id).tag(id)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityIdentifier("layoutEditor.stylePicker")
     }
 
     /// 全屏预览入口：统一 IconButton（纯图标 + 无障碍标签）

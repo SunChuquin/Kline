@@ -46,7 +46,7 @@ struct ProfileDetailView: View {
             switch self {
             case .account:    return "账户信息与当前构建"
             case .appearance: return "日间 / 夜间 / 跟随系统"
-            case .layout:     return "首页、自选、行情、模拟与快捷面板的布局方案"
+            case .layout:     return "页面布局固定为方案 B，可微调页面配置"
             case .formula:    return "技术指标、选股指标与交易策略"
             case .sync:       return "本地服务、版本更新与局域网联机同步"
             case .debug:      return "引擎实验室与行情卡片样张"
@@ -70,16 +70,6 @@ struct ProfileDetailView: View {
 
     /// 主题选择弹窗开合（弹窗本身在页面容器层呈现，避免被 ScrollView 裁剪）
     @State private var showThemePanel = false
-    /// 快捷面板布局选择弹窗开合
-    @State private var showPanelLayoutPanel = false
-    /// 模拟页布局选择弹窗开合
-    @State private var showSimulationLayoutPanel = false
-    /// 自选页布局选择弹窗开合
-    @State private var showFavoritesLayoutPanel = false
-    /// 行情页布局选择弹窗开合
-    @State private var showMarketLayoutPanel = false
-    /// 首页布局选择弹窗开合
-    @State private var showHomeLayoutPanel = false
     /// 公式管理中心页（全屏 overlay）开合
     @State private var showFormulaCenter = false
     /// 布局编辑器（全屏 overlay）开合
@@ -91,8 +81,6 @@ struct ProfileDetailView: View {
     /// 联机同步（局域网设备间同步，全屏 overlay）
     @State private var showLANSync = false
     @ObservedObject private var themeStore = KlineThemeStore.shared
-    @ObservedObject private var tradingLayoutStore = TradingLayoutStore.shared
-    @ObservedObject private var pageLayoutStore = PageLayoutStore.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -124,46 +112,6 @@ struct ProfileDetailView: View {
                     KlineThemeOptionsPanel(theme: $themeStore.theme,
                                            onClose: { showThemePanel = false })
                 }
-            }
-            if showPanelLayoutPanel {
-                LayoutOptionsPanel(options: QuickPanelLayoutStyle.allCases,
-                                   selection: $tradingLayoutStore.panelLayout,
-                                   titleFor: { $0.title },
-                                   onClose: { showPanelLayoutPanel = false })
-                    .transition(.opacity)
-                    .zIndex(1000)
-            }
-            if showSimulationLayoutPanel {
-                LayoutOptionsPanel(options: SimulationLayoutStyle.allCases,
-                                   selection: $tradingLayoutStore.simulationLayout,
-                                   titleFor: { $0.title },
-                                   onClose: { showSimulationLayoutPanel = false })
-                    .transition(.opacity)
-                    .zIndex(1000)
-            }
-            if showFavoritesLayoutPanel {
-                LayoutOptionsPanel(options: FavoritesLayoutStyle.allCases,
-                                   selection: $pageLayoutStore.favoritesLayout,
-                                   titleFor: { $0.title },
-                                   onClose: { showFavoritesLayoutPanel = false })
-                    .transition(.opacity)
-                    .zIndex(1000)
-            }
-            if showMarketLayoutPanel {
-                LayoutOptionsPanel(options: MarketLayoutStyle.allCases,
-                                   selection: $pageLayoutStore.marketLayout,
-                                   titleFor: { $0.title },
-                                   onClose: { showMarketLayoutPanel = false })
-                    .transition(.opacity)
-                    .zIndex(1000)
-            }
-            if showHomeLayoutPanel {
-                LayoutOptionsPanel(options: HomeLayoutStyle.allCases,
-                                   selection: $pageLayoutStore.homeLayout,
-                                   titleFor: { $0.title },
-                                   onClose: { showHomeLayoutPanel = false })
-                    .transition(.opacity)
-                    .zIndex(1000)
             }
             // 公式管理中心：全屏页面（铺满，无遮罩），关闭走页内「返回」
             if showFormulaCenter {
@@ -200,28 +148,13 @@ struct ProfileDetailView: View {
         }
         // 浮层互斥：任一打开时关掉其余（iOS 15 的 onChange 为单参数闭包）
         .onChange(of: showThemePanel) { newValue in
-            if newValue { showPanelLayoutPanel = false; showSimulationLayoutPanel = false; showFavoritesLayoutPanel = false; showMarketLayoutPanel = false; showHomeLayoutPanel = false; showFormulaCenter = false; showLayoutEditor = false }
-        }
-        .onChange(of: showPanelLayoutPanel) { newValue in
-            if newValue { showThemePanel = false; showSimulationLayoutPanel = false; showFavoritesLayoutPanel = false; showMarketLayoutPanel = false; showHomeLayoutPanel = false; showFormulaCenter = false; showLayoutEditor = false }
-        }
-        .onChange(of: showSimulationLayoutPanel) { newValue in
-            if newValue { showThemePanel = false; showPanelLayoutPanel = false; showFavoritesLayoutPanel = false; showMarketLayoutPanel = false; showHomeLayoutPanel = false; showFormulaCenter = false; showLayoutEditor = false }
-        }
-        .onChange(of: showFavoritesLayoutPanel) { newValue in
-            if newValue { showThemePanel = false; showPanelLayoutPanel = false; showSimulationLayoutPanel = false; showMarketLayoutPanel = false; showHomeLayoutPanel = false; showFormulaCenter = false; showLayoutEditor = false }
-        }
-        .onChange(of: showMarketLayoutPanel) { newValue in
-            if newValue { showThemePanel = false; showPanelLayoutPanel = false; showSimulationLayoutPanel = false; showFavoritesLayoutPanel = false; showHomeLayoutPanel = false; showFormulaCenter = false; showLayoutEditor = false }
-        }
-        .onChange(of: showHomeLayoutPanel) { newValue in
-            if newValue { showThemePanel = false; showPanelLayoutPanel = false; showSimulationLayoutPanel = false; showFavoritesLayoutPanel = false; showMarketLayoutPanel = false; showFormulaCenter = false; showLayoutEditor = false }
+            if newValue { showFormulaCenter = false; showLayoutEditor = false }
         }
         .onChange(of: showFormulaCenter) { newValue in
-            if newValue { showThemePanel = false; showPanelLayoutPanel = false; showSimulationLayoutPanel = false; showFavoritesLayoutPanel = false; showMarketLayoutPanel = false; showHomeLayoutPanel = false; showLayoutEditor = false }
+            if newValue { showThemePanel = false; showLayoutEditor = false }
         }
         .onChange(of: showLayoutEditor) { newValue in
-            if newValue { showThemePanel = false; showPanelLayoutPanel = false; showSimulationLayoutPanel = false; showFavoritesLayoutPanel = false; showMarketLayoutPanel = false; showHomeLayoutPanel = false; showFormulaCenter = false }
+            if newValue { showThemePanel = false; showFormulaCenter = false }
         }
     }
 
@@ -367,24 +300,10 @@ struct ProfileDetailView: View {
         }
     }
 
-    /// 页面布局：五套布局方案 + 布局编辑器
+    /// 页面布局：统一方案 B，仅保留布局编辑器入口
     private var layoutSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            settingsCard("布局方案") {
-                settingRow { QuickPanelLayoutSettingRow(isOpen: $showPanelLayoutPanel) }
-                insetDivider
-                settingRow { SimulationLayoutSettingRow(isOpen: $showSimulationLayoutPanel) }
-                insetDivider
-                settingRow { FavoritesLayoutSettingRow(isOpen: $showFavoritesLayoutPanel) }
-                insetDivider
-                settingRow { MarketLayoutSettingRow(isOpen: $showMarketLayoutPanel) }
-                insetDivider
-                settingRow { HomeLayoutSettingRow(isOpen: $showHomeLayoutPanel) }
-            }
-
-            settingsCard("自定义") {
-                settingRow { LayoutEditorSettingRow { showLayoutEditor = true } }
-            }
+        settingsCard("自定义") {
+            settingRow { LayoutEditorSettingRow { showLayoutEditor = true } }
         }
     }
 
@@ -414,11 +333,6 @@ struct ProfileDetailView: View {
             linkRow("行情卡片样张（临时）", identifier: "profile.indexCardGallery.entry") {
                 // 与原实现一致：打开样张前先关掉其它浮层
                 showThemePanel = false
-                showPanelLayoutPanel = false
-                showSimulationLayoutPanel = false
-                showFavoritesLayoutPanel = false
-                showMarketLayoutPanel = false
-                showHomeLayoutPanel = false
                 showFormulaCenter = false
                 showLayoutEditor = false
                 showPythonLab = false

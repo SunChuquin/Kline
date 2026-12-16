@@ -44,13 +44,8 @@ struct SimulationView: View {
                     // JSON 配置优先：按当前档位的节点树渲染
                     SimConfigHost(model: model, root: root)
                 } else {
-                    // 配置不可用 → 回落硬编码布局视图（保底）：
-                    // A 账户侧栏 / B 账户卡片宫格 / C 券商经典顶栏
-                    switch layoutStore.simulationLayout {
-                    case .a: SimulationLayoutAView()
-                    case .b: SimulationLayoutBView()
-                    case .c: SimulationLayoutCView()
-                    }
+                    // 配置不可用 → 回落方案 B 硬编码布局视图（保底）
+                    SimulationLayoutBView()
                 }
             }
             .frame(maxHeight: .infinity)

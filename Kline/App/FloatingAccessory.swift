@@ -20,21 +20,15 @@ import Combine
 struct FloatingAccessoryPanel: View {
     let onClose: () -> Void
 
-    /// 布局偏好：面板打开期间在个人中心切换方案时实时换布局与高度
-    @ObservedObject private var layoutStore = TradingLayoutStore.shared
     /// 训练态：面板整体切到训练下单面板，标题与内容随之变化
     @ObservedObject private var training = TrainingSessionController.shared
 
-    /// 面板高度占屏幕高度比例（按方案不同：A 0.67 / B 0.60 / C 0.35）
+    /// 面板高度占屏幕高度比例（方案 B 固定 0.60）
     private var heightFraction: CGFloat {
         // 训练态：内容固定为「训练信息 + 持仓 + 条件单入口 + 紧凑票面 + 成交记录」，
-        // 与模拟交易三套布局无关，统一给足高度，避免票面/成交记录被裁
+        // 统一给足高度，避免票面/成交记录被裁
         if training.isActive { return 0.8 }
-        switch layoutStore.panelLayout {
-        case .a: return 0.67
-        case .b: return 0.60
-        case .c: return 0.35
-        }
+        return 0.60
     }
 
     var body: some View {
@@ -77,20 +71,13 @@ struct FloatingAccessoryPanel: View {
         }
     }
 
-    /// 按布局偏好分发面板内容；训练态下整块走训练面板（不渲染 A/B/C，避免误触模拟账户）
+    /// 面板内容：非训练态固定方案 B（分页式面板）；训练态整块走训练面板
     @ViewBuilder
     private var panelContent: some View {
         if training.isActive {
             QuickTrainingPanelView(onClose: onClose)
         } else {
-            switch layoutStore.panelLayout {
-            case .a:
-                QuickPanelAView(onClose: onClose)
-            case .b:
-                QuickPanelBView(onClose: onClose)
-            case .c:
-                QuickPanelCView(onClose: onClose)
-            }
+            QuickPanelBView(onClose: onClose)
         }
     }
 

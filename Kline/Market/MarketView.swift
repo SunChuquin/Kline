@@ -102,19 +102,9 @@ struct MarketView: View {
             }
     }
 
-    /// 布局分发：A 档经典表格 / B 档分类侧栏 + 表格 / C 档磁贴网格 / D 档概览 + 紧凑表格。
-    @ViewBuilder
+    /// 布局：固定方案 B（分类侧栏 + 表格）
     private var layoutContent: some View {
-        switch layoutStore.marketLayout {
-        case .a:
-            MarketLayoutAView(model: model)
-        case .b:
-            MarketLayoutBView(model: model)
-        case .c:
-            MarketLayoutCView(model: model)
-        case .d:
-            MarketLayoutDView(model: model)
-        }
+        MarketLayoutBView(model: model)
     }
 
     /// 把「当前布局自带常驻横向占位」写进 model（B 档分类侧栏 200pt，其余档 0）。
