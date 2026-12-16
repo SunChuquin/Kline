@@ -228,7 +228,6 @@ extension KlineChartView {
             : (mainFullscreen ? (count < maxVisibleCount ? "重新显示全部 K 线" : "退出主图放大") : "放大主图")
         return MainZoomButtonState(show: true, icon: icon,
                                    active: hasTwoCursors || mainFullscreen,
-                                   isFullscreen: mainFullscreen,
                                    accessibilityLabel: label)
     }
 

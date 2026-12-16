@@ -114,8 +114,6 @@ struct MainZoomButtonState: Equatable {
     var icon: String = "arrow.down.right.and.arrow.up.left"
     /// 是否高亮（放大中或存在两个十字光标）
     var active: Bool = false
-    /// 是否处于主图放大态（仅主图放大后，信息栏第一行才临时显示「向右旋转90°」按钮）
-    var isFullscreen: Bool = false
     /// 无障碍朗读文案
     var accessibilityLabel: String = "放大主图"
 }
@@ -237,10 +235,6 @@ struct KlineDetailView: View {
     @StateObject private var mainLegendPortal = MainLegendPortal(hideInChart: false)
     /// 联动：hideInChart=true → 各 tile 图内跳过按钮，按钮统一显示在信息栏每格左侧
     @State private var tilePortals: [MainLegendPortal] = (0..<4).map { _ in MainLegendPortal(hideInChart: true) }
-    /// 联动多图：主图放大态下「向右旋转90°」全屏横屏展示的目标视图下标（nil=未旋转）
-    @State private var rotatedViewIndex: Int? = nil
-    /// 旋转全屏覆盖层的独立 portal：避免覆盖层图表同步时覆盖/污染原 tile 的 portal 回调
-    @StateObject private var rotatedPortal = MainLegendPortal(hideInChart: true)
     /// 训练态标志（由根呈现层在训练会话激活时传入 true；默认 false 不影响既有调用点）
     private let isTraining: Bool
     /// 训练会话状态：观察训练日推进 / 交易笔数 / 完成态，驱动训练指示条与各 K 线图的右边界
@@ -1063,11 +1057,7 @@ struct KlineDetailView: View {
                                },
                                resetID: "linked.resetButton.\(v.index)",
                                zoomID: "linked.zoomButton.\(v.index)",
-                               onRotate: { toggleRotatedView(v.index) },
-                               rotateID: "linked.rotateButton.\(v.index)",
-                               isRotated: rotatedViewIndex == v.index,
                                onDrillIn: {
-                                    rotatedViewIndex = nil
                                     startDrillIn(metaID: v.metaID,
                                                  period: v.period,
                                                  name: v.name,
@@ -1192,15 +1182,8 @@ struct KlineDetailView: View {
                         let right = CGFloat(bounds[i + 1]) * totalWidth
                         // 最右侧视图 = 初始范围基准视图（用已取到的 views 判断，body 期不再读 store）
                         let cellW = right - left
-                        ZStack(alignment: .topLeading) {
-                            tile(v, isRangeBaseTile: i == views.count - 1)
-                            // 联动多图：某格主图放大态下点了「向右旋转90°」→ 仅该格单元格内旋转展示
-                            if rotatedViewIndex == v.index {
-                                rotatedInCellTile(v: v, size: CGSize(width: cellW, height: geo.size.height))
-                                    .zIndex(2)
-                            }
-                        }
-                        .frame(width: cellW, height: geo.size.height, alignment: .topLeading)
+                        tile(v, isRangeBaseTile: i == views.count - 1)
+                            .frame(width: cellW, height: geo.size.height, alignment: .topLeading)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1229,46 +1212,9 @@ struct KlineDetailView: View {
         config.dualSplitPositions = dividers
     }
 
-    /// 旋转按钮点击：已旋转则恢复取消旋转；否则进入该格的旋转视图（同一时间只旋转一格）
-    private func toggleRotatedView(_ index: Int) {
-        if rotatedViewIndex == index {
-            rotatedViewIndex = nil
-        } else {
-            rotatedViewIndex = index
-        }
-    }
-
-    /// 联动主图放大态 →「向右旋转90°」单元格内旋转展示：
-    /// 仅在该格所占矩形内，逻辑尺寸按单元格长宽互换（宽=格高、高=格宽），再顺时针旋转 90° 贴合本格。
-    /// 不覆盖整页；再次点击该格信息栏的旋转按钮即可取消旋转，原 tile 的放大态保持不变。
-    private func rotatedInCellTile(v: LinkedViewConfig, size: CGSize) -> some View {
-        let cellW = max(1, size.width)
-        let cellH = max(1, size.height)
-        // 逻辑横屏尺寸：宽=格高、高=格宽；顺时针旋转90°后视觉尺寸恰为 格宽×格高
-        let logicalW = cellH
-        let logicalH = cellW
-        return ZStack {
-            AppColors.pageBackground
-            tile(v, isRangeBaseTile: false,
-                 forceMainFullscreen: true,
-                 portalOverride: rotatedPortal,
-                 silentCursor: true)
-                .frame(width: logicalW, height: logicalH)
-                .rotationEffect(.degrees(90))
-                .frame(width: cellW, height: cellH)
-        }
-        .frame(width: cellW, height: cellH)
-        .background(AppColors.pageBackground)
-        .contentShape(Rectangle())
-        .clipped()
-    }
-
     /// 单个联动视图块
     @ViewBuilder
-    private func tile(_ v: LinkedViewConfig, isRangeBaseTile: Bool,
-                      forceMainFullscreen: Bool = false,
-                      portalOverride: MainLegendPortal? = nil,
-                      silentCursor: Bool = false) -> some View {
+    private func tile(_ v: LinkedViewConfig, isRangeBaseTile: Bool) -> some View {
         LinkedKlineTile(view: v,
                         ownerMetaID: item.id,
                         linkAutoCenter: v.index == 0,
@@ -1277,7 +1223,7 @@ struct KlineDetailView: View {
                         // 外层「联」字按钮统一控制光标联动开关、统一广播清光标
                         cursorLinkEnabled: cursorLinkEnabled,
                         cursorClearToken: cursorClearToken,
-                        mainLegendPortal: portalOverride ?? tilePortal(at: v.index),
+                        mainLegendPortal: tilePortal(at: v.index),
                         sharedLinkSync: linkSync,
                         // 训练态：各格右缘同样钳制到「日期 ≤ 训练日」的最后一根
                         trainingMaxDate: trainingMaxDateValue,
@@ -1288,11 +1234,10 @@ struct KlineDetailView: View {
                         // 多周期联动范围框：所有 tile 共享开关；只有最右侧视图发布初始范围
                         rangeLinkEnabled: rangeLinkEnabled,
                         isRangeBaseTile: isRangeBaseTile,
-                        forceMainFullscreen: forceMainFullscreen,
                         showCustomEditor: $showCustomEditor,
                         showSystemEditor: $showSystemEditor,
                         editorOwnerIndex: $editorOwnerIndex,
-                        onCursorChange: silentCursor ? { _ in } : { has in
+                        onCursorChange: { has in
                             // 联动多图：按视图下标聚合「是否有光标」，供工具条决定显示📌 还是「边」
                             if has { linkedCursorTiles.insert(v.index) } else { linkedCursorTiles.remove(v.index) }
                             chartHasCursor = has
@@ -1759,12 +1704,6 @@ private struct LinkedInfoCell: View {
     var resetID: String = "linked.resetButton"
     /// 主图放大按钮的 UI 测试定位标识（按视图索引区分）
     var zoomID: String = "linked.zoomButton"
-    /// 点击主图放大态旁的临时旋转按钮（向右旋转90°）；nil 时不显示该按钮
-    var onRotate: (() -> Void)? = nil
-    /// 旋转按钮的 UI 测试定位标识（按视图索引区分）
-    var rotateID: String = "linked.rotateButton"
-    /// 本格当前是否处于旋转态（高亮旋转按钮并隐藏放大按钮，避免旋转中退出放大导致无法取消旋转）
-    var isRotated: Bool = false
     /// 点击最右侧 chevron 按钮时触发；nil 时不显示钻取按钮
     var onDrillIn: (() -> Void)? = nil
     /// 适配范围框（仅「多周期联动范围框模式」下由外层传入非 nil）；nil 时不显示该按钮
@@ -1816,7 +1755,7 @@ private struct LinkedInfoCell: View {
                 .accessibilityLabel("适配范围框")
                 .accessibilityIdentifier(fitID)
             }
-            if portal.zoomState.show, !isRotated, let onZoomTap = portal.onZoomTap {
+            if portal.zoomState.show, let onZoomTap = portal.onZoomTap {
                 // 主图放大按钮：与单图主图栏同一图标/高亮/无障碍语义，仅作用于本格
                 // （放大 = 隐藏本格副图、主图裸K占满本格并全显本格全部K线）
                 Button(action: onZoomTap) {
@@ -1829,20 +1768,6 @@ private struct LinkedInfoCell: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(portal.zoomState.accessibilityLabel)
                 .accessibilityIdentifier(zoomID)
-            }
-            // 旋转按钮：本格进入主图放大态后显示在放大按钮旁，点击让对应 K 线视图在格内向右旋转90°；
-            // 旋转态保持高亮且再次点击取消旋转
-            if portal.zoomState.isFullscreen || isRotated, let onRotate {
-                Button(action: onRotate) {
-                    Image(systemName: "rotate.right")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(isRotated ? AppColors.accent : AppColors.textTertiary)
-                        .frame(width: 22, height: 22, alignment: .center)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isRotated ? "取消旋转" : "向右旋转90度")
-                .accessibilityIdentifier(rotateID)
             }
             if let onDrillIn {
                 Button(action: onDrillIn) {

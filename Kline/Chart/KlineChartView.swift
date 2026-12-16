@@ -264,7 +264,6 @@ struct KlineChartView: View {
          period: KlinePeriod = .daily,
          isolatedSubs: Bool = false,
          isLinkedTile: Bool = false,
-         startMainFullscreen: Bool = false,
          linkAutoCenter: Bool = false,
          cursorLinkEnabled: Bool = false,
          cursorClearToken: UUID = UUID(),
@@ -299,8 +298,6 @@ struct KlineChartView: View {
         self.period = period
         self.isolatedSubs = isolatedSubs
         self.isLinkedTile = isLinkedTile
-        // 旋转全屏等场景：创建即处于主图放大态（配合 onAppear 直接全显本格K线）
-        self._mainFullscreen = State(initialValue: startMainFullscreen)
         self.linkAutoCenter = linkAutoCenter
         self.cursorLinkEnabled = cursorLinkEnabled
         self.cursorClearToken = cursorClearToken
@@ -824,7 +821,7 @@ struct KlineChartView: View {
                 notifyHasCursor()
             }
             // 把主图竖直中线与高度同步给 @State（供悬浮按钮点击/转圈生成光标时取用）：
-            // 只在本视图自己读写，旋转 / 切换主图放大都会经 onChange 更新
+            // 只在本视图自己读写，切换主图放大会经 onChange 更新
             .onAppear {
                 accessoryMainCenterY = mainCenterY
                 accessoryMainHeight = mainHeight
@@ -837,11 +834,6 @@ struct KlineChartView: View {
             // 恢复联动持久化的缩放级别（.id 重建后 @State 已回到默认 100，这里写入保存值）
             if let saved = initialVisibleCount {
                 visibleCount = clamp(saved, 20, CGFloat(capVisibleCount))
-            }
-            // 初始即为主图放大态（联动多图旋转全屏）：直接全显本格全部 K 线，与手动点放大按钮一致
-            if mainFullscreen {
-                visibleCount = CGFloat(maxVisibleCount)
-                endOffset = 0
             }
             // 训练态：打开即以训练日为右缘（endOffset 取锚定值，使 endIndex 落在训练日）
             if trainingMaxDate != nil { endOffset = maxEndOffset }
