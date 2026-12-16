@@ -30,6 +30,56 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, kline-ios]
 
     steps:
+      # job 启动时实时读取 macOS 系统代理（每次运行都取当前值，而非 runner 服务启动时的快照）：
+      # 写入 GITHUB_ENV，后续 checkout / 构建 / gh release 等全部步骤自动走系统代理；
+      # 若当前系统未开启代理，则清空代理变量，保持直连。
+      - name: Use macOS system proxy
+        run: |
+          set -euo pipefail
+          PROXY_ENV="$(/usr/bin/python3 - <<'PY'
+          import subprocess
+          try:
+              out = subprocess.check_output(["/usr/sbin/scutil", "--proxy"], text=True, stderr=subprocess.DEVNULL)
+          except Exception:
+              out = ""
+
+          def value(key):
+              for line in out.splitlines():
+                  left, sep, right = line.partition(":")
+                  if sep and left.strip() == key:
+                      return right.strip()
+              return None
+
+          pairs = []
+          http_url = None
+          if value("HTTPEnable") == "1" and value("HTTPProxy") and value("HTTPPort"):
+              http_url = f"http://{value('HTTPProxy')}:{value('HTTPPort')}"
+              pairs += [("http_proxy", http_url), ("HTTP_PROXY", http_url)]
+          if value("HTTPSEnable") == "1" and value("HTTPSProxy") and value("HTTPSPort"):
+              url = f"http://{value('HTTPSProxy')}:{value('HTTPSPort')}"
+              pairs += [("https_proxy", url), ("HTTPS_PROXY", url)]
+          elif http_url:
+              pairs += [("https_proxy", http_url), ("HTTPS_PROXY", http_url)]
+          if not pairs and value("SOCKSEnable") == "1" and value("SOCKSProxy") and value("SOCKSPort"):
+              url = f"socks5h://{value('SOCKSProxy')}:{value('SOCKSPort')}"
+              pairs += [("all_proxy", url), ("ALL_PROXY", url)]
+          if pairs:
+              pairs += [("no_proxy", "localhost,127.0.0.1,::1"), ("NO_PROXY", "localhost,127.0.0.1,::1")]
+              for k, v in pairs:
+                  print(f"{k}={v}")
+          PY
+          )"
+          if [ -n "$PROXY_ENV" ]; then
+            printf '%s\n' "$PROXY_ENV" >> "$GITHUB_ENV"
+            echo "已按当前系统代理配置后续步骤:"
+            printf '%s\n' "$PROXY_ENV"
+          else
+            for key in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
+              echo "${key}=" >> "$GITHUB_ENV"
+            done
+            echo "系统未开启代理 → 后续步骤直连"
+          fi
+
       - uses: actions/checkout@v4
 
       - name: Build .app (unsigned)
