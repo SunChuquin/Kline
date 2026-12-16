@@ -1,26 +1,15 @@
 //
-//  QuickPanelLayoutsBC.swift
+//  QuickPanelBView.swift
 //  Kline
 //
-//  快捷面板方案 B（分页式面板）与方案 C（闪电下单条）的真实实现，以及两者共用的
-//  文件内私有子块（账户切换菜单 / 账户 chip / 交易时段指示 / 行情头 / 方向胶囊 /
-//  描边小按钮 / 居中提示行）。容器 FloatingAccessoryPanel 按
-//  TradingLayoutStore.shared.panelLayout 分发到本文件（B 高度系数 0.60、C 0.35 在容器侧设置），
-//  面板只收到 onClose，取数与交互全部在本文件内完成。
-//
-//  方案 A 见 QuickPanelLayouts.swift：其 helper 是 QuickPanelAView 的实例方法，跨类型不可直接调用，
-//  故本文件把 B / C 真正共用的部分提炼成独立的私有 struct 与私有自由函数，避免两份重复实现。
-//  金额压缩文案复用 QuickPanelLayouts.swift 的 qpAmountText（已放宽为文件外可见）。
-//
-//  配色：涨红跌绿；买入 AppColors.marketUp、卖出 AppColors.marketDown；
-//  背景一律语义色（systemBackground / secondarySystemBackground / tertiarySystemBackground /
-//  separator），支持深色模式。iOS 15 兼容：不使用 iOS 16+ API（onChange 为单参数闭包）。
+//  快捷面板方案 B（分页式面板）：账户条 +「交易 / 持仓 / 委托」三分段（带角标）+ 分段内容区。
+//  布局方案统一固定为 B，仅保留方案 B 实现。
 //
 
 import SwiftUI
 import Foundation
 
-// MARK: - 方案 B / C 文件内助手
+// MARK: - 方案 B 文件内助手
 
 /// 盈亏正负着色（涨红跌绿）
 private func qpProfitColor(_ value: Double) -> Color {
@@ -35,7 +24,7 @@ private func qpMetaItem(metaID: Int, code: String, name: String) -> MetaItem {
                     type: "", firstDate: nil, lastDate: nil)
 }
 
-// MARK: - 方案 B：分页式面板
+// MARK: - 方案 B：分页式面板（唯一布局）
 
 /// 方案 B：账户条 +「交易 / 持仓 / 委托」三分段（带角标）+ 分段内容区。
 /// 交易页复用 TradeTicketView(.panel)；持仓页行内「卖」带入标的与可卖数量后切回交易页。
@@ -375,248 +364,5 @@ struct QuickPanelBView: View {
             let price = order.price.map { SimFormat.price($0) } ?? "—"
             return "\(price) × \(SimFormat.shares(order.qty)) · \(order.status.title)"
         }
-    }
-}
-
-// MARK: - 方案 C：闪电下单条
-
-/// 方案 C：账户 chip 行 + 标的行情头 + 闪电下单条（TradeTicketView .bolt，默认市价），
-/// 可「展开」切换为完整下单卡（.panel，市价）；无标的上下文时改为自选迷你列表带入标的。
-struct QuickPanelCView: View {
-    let onClose: () -> Void
-
-    // MARK: 数据源（均为单例，只在 body / onAppear 等主线程上下文访问）
-
-    @ObservedObject private var store = SimStore.shared
-    @ObservedObject private var detailRouter = DetailRouter.shared
-    @ObservedObject private var rowCache = MarketRowCache.shared
-    @ObservedObject private var fav = FavoritesStore.shared
-    @ObservedObject private var dbm = DatabaseManager.shared
-
-    // MARK: 交互状态
-
-    /// 自选迷你列表点选的标的（详情页态为 nil 时才使用）
-    @State private var pickedMeta: MetaItem?
-    /// 自选迷你列表点选的方向（展开为完整下单卡时作为初始方向）
-    @State private var pickedDirection: SimOrderDirection = .buy
-    /// 闪电条是否展开为完整下单卡
-    @State private var isExpanded = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let meta = contextMeta {
-                if pickedMeta != nil && detailRouter.item == nil {
-                    backToWatchlistRow
-                }
-                accountChipRow
-                QuickQuoteHeader(meta: meta, nameSize: 16, priceSize: 22)
-
-                if let accountID = concreteAccountID {
-                    if isExpanded {
-                        collapseRow
-                        TradeTicketView(style: .panel,
-                                        accountID: accountID,
-                                        metaID: meta.id,
-                                        code: meta.code,
-                                        name: meta.name,
-                                        initialDirection: pickedDirection,
-                                        initialPriceType: .market,
-                                        initialQty: 100,
-                                        onSubmit: { _ in })
-                            .id("quickPanelC.panel.\(meta.id)-\(pickedDirection.rawValue)")
-                    } else {
-                        TradeTicketView(style: .bolt,
-                                        accountID: accountID,
-                                        metaID: meta.id,
-                                        code: meta.code,
-                                        name: meta.name,
-                                        initialDirection: .buy,
-                                        initialPriceType: .market,
-                                        initialQty: 100,
-                                        onExpand: { isExpanded = true },
-                                        onSubmit: { _ in })
-                            .id("quickPanelC.bolt.\(meta.id)")
-                    }
-                } else {
-                    QuickHintLine(text: "全部账户汇总不可下单，请先选择具体账户")
-                }
-            } else {
-                QuickHintLine(text: "闪电下单需要先选择标的", topPadding: 14)
-                watchlistMiniList
-            }
-
-            Spacer(minLength: 12)
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
-        .onAppear(perform: handleAppear)
-    }
-
-    private func handleAppear() {
-        // 注册行情预取（幂等，内部会做 T+1 日切）
-        Task { await store.prepareQuotes() }
-        if let meta = contextMeta { _ = rowCache.row(for: meta) }
-        let metas = Array(watchlistMetas.prefix(5))
-        if !metas.isEmpty { _ = rowCache.rows(for: metas) }
-    }
-
-    // MARK: - 派生数据
-
-    /// 可下单的具体账户 id（「全部账户汇总」或无效账户时为 nil）
-    private var concreteAccountID: UUID? {
-        guard let id = store.selectedAccountID, id != SimStore.allAccountID,
-              store.account(id: id) != nil else { return nil }
-        return id
-    }
-
-    /// 当前标的：详情页标的优先，其次自选迷你列表带入的标的
-    private var contextMeta: MetaItem? {
-        detailRouter.item ?? pickedMeta
-    }
-
-    /// 自选标的池（写法同 FavoritesView.prefetchAllGroups）
-    private var watchlistMetas: [MetaItem] {
-        let ids = Set(fav.allGroup.manualMetaIDs)
-        return dbm.metaList.filter { ids.contains($0.id) }
-    }
-
-    // MARK: - 账户 chip 行 / 展开与收起
-
-    /// 账户 chip 行：左账户切换 chip / 右「展开」入口（展开态由下方「收起」行收回）
-    private var accountChipRow: some View {
-        HStack(spacing: 8) {
-            QuickAccountChip()
-
-            Spacer(minLength: 8)
-
-            if !isExpanded {
-                Button {
-                    isExpanded = true
-                } label: {
-                    Text("展开")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(AppColors.accent)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 36)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(AppColors.separator).frame(height: 0.5)
-        }
-    }
-
-    /// 展开态的「收起」行（点回闪电条；容器高度不变，内容区已在 ScrollView 内可滚动）
-    private var collapseRow: some View {
-        HStack(spacing: 8) {
-            Button {
-                isExpanded = false
-            } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("收起")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundColor(AppColors.accent)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 8)
-
-            Text("完整下单卡 · 默认市价")
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 30)
-    }
-
-    /// 「返回自选」行（从自选迷你列表带入标的后可退回列表）
-    private var backToWatchlistRow: some View {
-        HStack(spacing: 8) {
-            Button {
-                pickedMeta = nil
-                isExpanded = false
-            } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("返回自选")
-                        .font(.system(size: 12))
-                }
-                .foregroundColor(AppColors.accent)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 8)
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 32)
-    }
-
-    // MARK: - 无标的上下文：自选迷你列表
-
-    /// 自选迷你列表（最多 5 行，行内「买 / 卖」带入标的）
-    private var watchlistMiniList: some View {
-        let metas = Array(watchlistMetas.prefix(5))
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("自选 · 点行内按钮带入标的")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(AppColors.textSecondary)
-                Spacer(minLength: 8)
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 24)
-
-            if metas.isEmpty {
-                QuickHintLine(text: "自选为空，请到「自选」Tab 添加标的", topPadding: 8)
-            } else {
-                ForEach(metas) { meta in
-                    watchlistMiniRow(meta: meta)
-                }
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private func watchlistMiniRow(meta: MetaItem) -> some View {
-        HStack(spacing: 8) {
-            Text(meta.name)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-                .frame(width: 80, alignment: .leading)
-            Text(meta.code)
-                .font(.system(size: 10.5))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-                .frame(width: 86, alignment: .leading)
-            Text(rowCache.numberFor(meta.id, .latestPrice).map { SimFormat.price($0) } ?? "—")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(rowCache.colorFor(meta.id, .changePct))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            QuickOutlineButton(title: "买", color: AppColors.marketUp) {
-                pickFromWatchlist(meta, .buy)
-            }
-            QuickOutlineButton(title: "卖", color: AppColors.marketDown) {
-                pickFromWatchlist(meta, .sell)
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 34)
-    }
-
-    /// 自选行内「买 / 卖」：带入标的与方向，切到闪电下单条
-    private func pickFromWatchlist(_ meta: MetaItem, _ direction: SimOrderDirection) {
-        pickedDirection = direction
-        pickedMeta = meta
-        isExpanded = false
     }
 }

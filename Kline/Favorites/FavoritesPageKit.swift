@@ -55,8 +55,6 @@ final class FavoritesPageModel: ObservableObject {
     @Published var batchNoteTarget: BatchNoteTarget? = nil
     /// 批量「移到分组」选择器开关（confirmationDialog 承载，沿用项目既有选择器规范）
     @Published var batchGroupPickerActive: Bool = false
-    /// C 档列表形态：true = 卡片流（默认），false = 表格
-    @Published var showsCardMode: Bool = true
     /// 搜索页面激活状态
     @Published var homeSearchActive: Bool = false
     /// 布局自身常驻占据的横向宽度（B 档左侧分组侧栏 216pt；其余档 0），
@@ -83,10 +81,6 @@ final class FavoritesPageModel: ObservableObject {
         // 跨分组 / 跨档位的多选语义不清（"看不见的行"不应被批量动作命中）→ 一旦切换就清空。
         // 放在模型里订阅，避免在 GroupTabs / B 侧栏 / D 看板 / 容器等每个写入点各加一段守卫。
         fav.$selectedGroupID
-            .dropFirst()
-            .sink { [weak self] _ in self?.setBatchSelection([]) }
-            .store(in: &cancellables)
-        PageLayoutStore.shared.$favoritesLayout
             .dropFirst()
             .sink { [weak self] _ in self?.setBatchSelection([]) }
             .store(in: &cancellables)

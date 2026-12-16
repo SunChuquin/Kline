@@ -14,7 +14,6 @@
 import SwiftUI
 
 struct SimulationView: View {
-    @ObservedObject private var layoutStore = TradingLayoutStore.shared
     /// 页面 JSON 布局配置仓库（已解码好的结果，body 内不做解码 / 遍历）
     @ObservedObject private var layoutConfig = PageLayoutConfigStore.shared
     /// 配置驱动渲染共享的页面状态模型（浮层 / 弹窗 / 模块切换等）
@@ -26,7 +25,7 @@ struct SimulationView: View {
             HStack {
                 Spacer()
                 // 当前布局指示（同时是既有 UITest 的锚点，标识不可改）
-                Text("模拟页 · 方案 \(layoutStore.simulationLayout.shortTitle)")
+                Text("模拟页 · 方案 B")
                     .font(.system(size: 11))
                     .foregroundColor(AppColors.textTertiary)
                     .accessibilityIdentifier("simulation.subtitle")
@@ -66,7 +65,7 @@ struct SimulationView: View {
     /// 当前档位在 JSON 配置里对应的节点树根；
     /// 配置不可用 / 档位缺失（且配置里没有 default 兜底）时返回 nil，交给硬编码布局视图
     private func configRoot() -> PageLayoutNode? {
-        layoutConfig.layout(id: layoutStore.simulationLayout.rawValue,
+        layoutConfig.layout(id: PageLayoutConfigStore.fixedLayoutID,
                             for: PageLayoutConfigStore.simulationPage)?.root
     }
 }

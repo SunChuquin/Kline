@@ -54,21 +54,8 @@ final class PageLayoutEditorModel: ObservableObject {
             }
         }
 
-        /// 页面当前选中的布局档位（编辑器打开时停在当前档位）
-        var currentStyleID: String {
-            switch self {
-            case .home: return PageLayoutStore.shared.homeLayout.rawValue
-            case .simulation: return TradingLayoutStore.shared.simulationLayout.rawValue
-            }
-        }
-
-        /// 页面可编辑的档位 id（与设置面板的档位集合一致）
-        var styleIDs: [String] {
-            switch self {
-            case .home: return HomeLayoutStyle.allCases.map(\.rawValue)
-            case .simulation: return SimulationLayoutStyle.allCases.map(\.rawValue)
-            }
-        }
+        /// 页面布局固定为方案 B
+        var currentStyleID: String { PageLayoutConfigStore.fixedLayoutID }
     }
 
     /// 当前编辑的页面（首页 / 模拟）；切换即换草稿底本与档位集合

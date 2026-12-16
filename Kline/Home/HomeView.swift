@@ -23,7 +23,6 @@ struct HomeView: View {
     @Binding var isProfilePresented: Bool
     @Binding var selectedTab: Int
     @State private var searchText = ""
-    @ObservedObject private var layoutStore = PageLayoutStore.shared
     /// 页面 JSON 布局配置仓库（已解码好的结果，body 内不做解码 / 遍历）
     @ObservedObject private var layoutConfig = PageLayoutConfigStore.shared
     /// 首页共享数据模型（B/C/D 三档与内容区共用）
@@ -60,7 +59,7 @@ struct HomeView: View {
     /// 当前档位在 JSON 配置里对应的节点树根；
     /// 配置不可用 / 档位缺失（且配置里没有 default 兜底）时返回 nil，交给硬编码布局视图
     private func configRoot() -> PageLayoutNode? {
-        layoutConfig.layout(id: layoutStore.homeLayout.rawValue,
+        layoutConfig.layout(id: PageLayoutConfigStore.fixedLayoutID,
                             for: PageLayoutConfigStore.homePage)?.root
     }
 

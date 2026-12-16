@@ -16,7 +16,6 @@ import SwiftUI
 /// 容器层只保留数据源观测（触发重算）与浮层挂载。
 struct FavoritesView: View {
     @StateObject private var model = FavoritesPageModel()
-    @ObservedObject private var layoutStore = PageLayoutStore.shared
 
     // 容器层保留的观测对象：数据源变化（分组增删改 / 加载完毕 / 行数据到达 / 列配置变更）时
     // 触发容器重绘，进而让各布局视图重算派生数据（写法与行情页 MarketView 同惯例）
@@ -36,9 +35,6 @@ struct FavoritesView: View {
             if dbm.isLoaded { model.prefetchAllGroups() }
             if model.tableWidthInset != sidebarInset { model.tableWidthInset = sidebarInset }
         }
-        .onChange(of: layoutStore.favoritesLayout) { _ in
-            if model.tableWidthInset != sidebarInset { model.tableWidthInset = sidebarInset }
-        }
         // 旋转 / 分屏让宿主宽跨过 600 阈值：B 档侧栏在「常驻 ↔ 抽屉收纳」间切换，inset 跟随重算
         .onChange(of: model.tableVisibleWidth) { _ in
             if model.tableWidthInset != sidebarInset { model.tableWidthInset = sidebarInset }
@@ -50,12 +46,9 @@ struct FavoritesView: View {
         .favoritesSheets(model: model)
     }
 
-    /// B 档常驻侧栏的表格横向占位：仅 B 档且 regular 宽（≥600）侧栏常驻时为 216；
-    /// 其余布局、或 B 档紧凑宽（侧栏已折叠为抽屉、工作区占满整页）均为 0。
-    /// 宽度未测得（0）时先按 regular 给足——与 B 档「未测宽先按宽屏渲染」的约定一致，
-    /// 首次测得后由 onChange(of: tableVisibleWidth) 校正
+    /// B 档常驻侧栏的表格横向占位：regular 宽（≥600）侧栏常驻时为 216；
+    /// 紧凑宽（侧栏已折叠为抽屉、工作区占满整页）为 0。
     private var sidebarInset: CGFloat {
-        guard layoutStore.favoritesLayout == .b else { return 0 }
         let w = model.tableVisibleWidth
         return CompactWidth.isCompact(w) ? 0 : FavoritesGroupSidebar.width
     }

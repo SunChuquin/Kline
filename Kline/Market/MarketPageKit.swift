@@ -28,23 +28,6 @@ struct MarketRowMetrics: Equatable {
     static let regular = MarketRowMetrics()
 }
 
-// MARK: - 市场宽度概览（D 档概览条）
-
-/// 当前分类快照的聚合统计：由 `MarketPageModel.scheduleRefresh()` 一次性算好写入 `model.overview`，
-/// 布局视图只读取、不在 `body` 里遍历全表。
-struct MarketOverview: Equatable {
-    /// 有效行数（`changePct` 非 nil 的行）
-    var validCount: Int = 0
-    var up: Int = 0
-    var down: Int = 0
-    var flat: Int = 0
-    /// 涨停 / 跌停：主板 10% 口径，pct >= 9.8 / <= -9.8
-    var limitUp: Int = 0
-    var limitDown: Int = 0
-    /// 有效行的成交额合计（元）
-    var totalTurnover: Double = 0
-}
-
 // MARK: - B 档侧栏条目
 
 /// 侧栏条目（B 档）：一级分区 + 其下二级条目；`badge` 为数量角标，nil 表示无真实数据源（界面显示 "-"）。
@@ -81,10 +64,6 @@ final class MarketPageModel: ObservableObject {
     // MARK: 列表快照与配置
     /// **渲染用的行快照**：由 `scheduleRefresh()` 写入，避免在计算属性里做预取副作用（否则会死循环触发重绘）。
     @Published var displayRows: [MarketRow] = []
-    /// D 档概览统计：在 `scheduleRefresh()` 里对 filtered 快照一次性算好（布局视图禁止在 body 内遍历全表）
-    @Published var overview: MarketOverview? = nil
-    /// C 档「磁贴 / 表格」分段切换：true = 磁贴网格，false = 复用表格主体
-    @Published var showsTileMode: Bool = true
     /// 「边」边线调节模式：开启后表头/数据行列边界显示可拖分隔线，左右拖动调整列宽并持久化
     @Published var edgeAdjust = false
     /// 整表横向滚动偏移（冻结前 N 列固定，其余列平移）
@@ -122,8 +101,6 @@ final class MarketPageModel: ObservableObject {
     var panAxisIsH: Bool? = nil
     /// 有字段筛选生效时，合并 bars 陆续到位触发的重筛选（防抖，避免每行刷全表）
     var filterDebounce: DispatchWorkItem? = nil
-    /// 概览统计的防抖重算任务（bars 陆续到位时合并触发，避免逐行 O(n) 重算）
-    var overviewDebounce: DispatchWorkItem? = nil
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -145,11 +122,6 @@ final class MarketPageModel: ObservableObject {
         $pickerSeg.dropFirst().sink { [weak self] _ in self?.setBatchSelection([]) }
             .store(in: &cancellables)
         $favSeg.dropFirst().sink { [weak self] _ in self?.setBatchSelection([]) }
-            .store(in: &cancellables)
-        $showsTileMode.dropFirst().sink { [weak self] _ in self?.setBatchSelection([]) }
-            .store(in: &cancellables)
-        PageLayoutStore.shared.$marketLayout.dropFirst()
-            .sink { [weak self] _ in self?.setBatchSelection([]) }
             .store(in: &cancellables)
 
         // ⚠️ 自选页没有的坑：切到无标的分类时四档都渲染空态视图，批量列表与「完成」按钮会一起消失，
@@ -234,11 +206,6 @@ final class MarketPageModel: ObservableObject {
         scheduleRefresh()
     }
 
-    /// C 档「磁贴 / 表格」切换（同值赋值加守卫）
-    func toggleTileMode(_ tile: Bool) {
-        if showsTileMode != tile { showsTileMode = tile }
-    }
-
     /// 当前「市场」二级分类下的全部标的（搜索已改为独立搜索页，不在此就地过滤）
     var tabItems: [MetaItem] {
         databaseManager.metaList.filter { currentTypes.contains($0.type) }
@@ -283,7 +250,6 @@ final class MarketPageModel: ObservableObject {
     func scheduleRefresh() {
         guard databaseManager.isLoaded else {
             displayRows = []
-            if overview != nil { overview = nil }
             return
         }
         let metas = tabItems
@@ -328,48 +294,6 @@ final class MarketPageModel: ObservableObject {
         if filtered.map(\.id) != displayRows.map(\.id) {
             displayRows = filtered
         }
-        // 6) D 档概览统计：对同一份 filtered 快照一次性算好（后续行内取值走 MarketRow 缓存，无额外副作用）
-        let stats = Self.makeOverview(filtered)
-        if overview != stats { overview = stats }
-    }
-
-    /// 概览统计口径（D 档）：
-    /// - 只统计 `row.number(.changePct)` 非 nil 的行（有效行）；
-    /// - 涨 / 跌 / 平 = pct > 0 / < 0 / == 0；
-    /// - 涨停 = pct >= 9.8、跌停 = pct <= -9.8（主板 10% 口径）；
-    /// - 总成交额 = 有效行中 `number(.turnover)` 可用值的合计（元）。
-    private static func makeOverview(_ rows: [MarketRow]) -> MarketOverview {
-        var up = 0, down = 0, flat = 0, limitUp = 0, limitDown = 0
-        var turnover: Double = 0
-        var valid = 0
-        for row in rows {
-            guard let pct = row.number(.changePct) else { continue }
-            valid += 1
-            if pct > 0 { up += 1 } else if pct < 0 { down += 1 } else { flat += 1 }
-            if pct >= 9.8 { limitUp += 1 }
-            if pct <= -9.8 { limitDown += 1 }
-            if let t = row.number(.turnover) { turnover += t }
-        }
-        return MarketOverview(validCount: valid, up: up, down: down, flat: flat,
-                              limitUp: limitUp, limitDown: limitDown, totalTurnover: turnover)
-    }
-
-    /// 用当前 `displayRows`（已是筛选后的快照）重算概览：不改列表、不触发预取
-    func refreshOverview() {
-        let next: MarketOverview? = databaseManager.isLoaded ? Self.makeOverview(displayRows) : nil
-        if overview != next { overview = next }
-    }
-
-    /// bars 陆续到位时防抖（250ms）重算概览：避免每行到达都做一次 O(n) 全表聚合
-    func scheduleOverviewRefresh() {
-        overviewDebounce?.cancel()
-        // 显式切回 MainActor 再调用（DispatchWorkItem 的 block 不保证隔离继承）
-        let m = self
-        let item = DispatchWorkItem {
-            Task { @MainActor in m.refreshOverview() }
-        }
-        overviewDebounce = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
     }
 
     /// 一级菜单点击：

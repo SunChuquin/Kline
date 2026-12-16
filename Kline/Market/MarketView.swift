@@ -47,7 +47,6 @@ enum MarketTab: String, CaseIterable, Identifiable {
 /// 容器层只保留副作用（刷新触发）与浮层挂载。
 struct MarketView: View {
     @StateObject private var model = MarketPageModel()
-    @ObservedObject private var layoutStore = PageLayoutStore.shared
 
     // 容器层保留的观测对象：仅用于 onChange / onReceive 触发刷新
     @ObservedObject private var databaseManager = DatabaseManager.shared
@@ -67,8 +66,6 @@ struct MarketView: View {
                 model.scheduleRefresh()
                 syncTableWidthInset()
             }
-            // 布局自带的常驻横向占位（B 档分类侧栏）→ 修正表格横向滚动上限（容器实测的是整页宽度）
-            .onChange(of: layoutStore.marketLayout) { _ in syncTableWidthInset() }
             // 旋转 / 分屏让宿主宽跨过 600 阈值：B 档侧栏在「常驻 ↔ 抽屉收纳」间切换，inset 跟随重算
             .onChange(of: model.tableVisibleWidth) { _ in syncTableWidthInset() }
             // 切 Tab / 数据库加载完毕
@@ -113,12 +110,9 @@ struct MarketView: View {
         if model.tableWidthInset != sidebarInset { model.tableWidthInset = sidebarInset }
     }
 
-    /// B 档常驻分类侧栏的表格横向占位：仅 B 档且 regular 宽（≥600）侧栏常驻时为 200；
-    /// 其余布局、或 B 档紧凑宽（<600，侧栏已折叠为抽屉、工作区占满整页）均为 0。
-    /// 宽度未测得（0）时先按 regular 给足——与 B 档「未测宽先按宽屏渲染」的约定一致，
-    /// 首次测得后由 onChange(of: tableVisibleWidth) 校正（与自选 FavoritesView.sidebarInset 同款）
+    /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）侧栏常驻时为 200；
+    /// 紧凑宽（<600，侧栏已折叠为抽屉、工作区占满整页）为 0。
     private var sidebarInset: CGFloat {
-        guard layoutStore.marketLayout == .b else { return 0 }
         let w = model.tableVisibleWidth
         return CompactWidth.isCompact(w) ? 0 : MarketCategorySidebar.width
     }

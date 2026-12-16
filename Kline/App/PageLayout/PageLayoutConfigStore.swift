@@ -26,6 +26,8 @@ final class PageLayoutConfigStore: ObservableObject {
     static let shared = PageLayoutConfigStore()
     static let homePage = "home"
     static let simulationPage = "simulation"
+    /// 页面布局统一固定为方案 B
+    static let fixedLayoutID = "B"
 
     /// 各页已解码的配置快照（@Published：任一页生效文本变化即发布，
     /// 各页面容器 observe 本仓库后按 `layout(id:for:)` 取用）

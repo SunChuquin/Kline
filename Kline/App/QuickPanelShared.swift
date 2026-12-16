@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import Foundation
 
 /// 账户切换菜单（「全部账户汇总」+ 各有效账户）
 struct QuickAccountMenu<Label: View>: View {
@@ -158,4 +159,14 @@ struct QuickHintLine: View {
     var body: some View {
         EmptyStateView(icon: nil, title: text, style: .hint, topPadding: topPadding)
     }
+}
+
+// MARK: - 金额压缩（面板内的大额统一按「万」展示）
+
+/// 金额文案：≥ 1 万时压缩成两位小数的「万」，否则退回千分位整数
+func qpAmountText(_ value: Double) -> String {
+    if abs(value) >= 10_000 {
+        return String(format: "%.2f万", value / 10_000)
+    }
+    return SimFormat.amount0(value)
 }
