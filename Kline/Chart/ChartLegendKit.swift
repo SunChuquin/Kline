@@ -187,7 +187,7 @@ extension KlineChartView {
                     }
                 }
                 // 主图放大开关：进入后主图全屏裸K、显示全部 K 线；放大期间若手势缩放/拖动或两光标定位改变了视口，
-                // 再次点击一律退出放大回到主图+副图，保留当前可见窗口。
+                // 再次点击一律退出放大回到主图+副图：全显状态退出恢复原视图，非全显状态保留当前可见窗口。
                 // 存在两个十字光标时（无论放大还是非放大），点击不切换放大状态，只定位到两个光标之间的 K 线。
                 // 联动 tile（portal.hideInChart=true）：按钮由外层信息栏第一行（LinkedInfoCell）渲染，
                 // 图内指标数值栏（第二行）不再重复显示。
@@ -239,10 +239,15 @@ extension KlineChartView {
                 applyExitWindowFromCursors()
             }
         } else if mainFullscreen {
-            // 处于放大态：直接退出放大回到主图+副图布局，保留当前可见窗口
-            // （包括手势缩放或两光标定位放大后的内容），不重置缩放范围
+            // 处于放大态：退出放大回到主图+副图布局。
+            // 全显状态（全部 K 线在视图内）→ 恢复原视图；
+            // 非全显（手势缩放或两光标定位放大后的内容）→ 保留当前可见窗口，不重置缩放
+            let isShowingAll = count >= maxVisibleCount
             withAnimation(.easeInOut(duration: 0.25)) {
                 mainFullscreen = false
+                if isShowingAll {
+                    applyExitWindowFromCursors()
+                }
             }
         } else {
             // 进入放大：主图全屏裸K，所有 K 线进入屏幕
