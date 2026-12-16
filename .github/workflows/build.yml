@@ -21,15 +21,11 @@ permissions:
 jobs:
   build:
     name: Build .app + .ipa (ad-hoc signed)
-    runs-on: macos-latest
+    # 由 Mac mini 常驻自托管 runner（标签 kline-ios）执行；沿用本机 xcode-select 选中的 Xcode
+    runs-on: [self-hosted, macOS, ARM64, kline-ios]
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
 
       - name: Build .app (unsigned)
         run: |

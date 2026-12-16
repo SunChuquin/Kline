@@ -14,6 +14,11 @@
 # 退出码：0 全部成功；非 0 = 构建/安装/启动失败，此时不会提交代码。
 set -euo pipefail
 
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  echo "检测到 GITHUB_ACTIONS=true：本脚本仅供 Mac 本地直装，禁止在 GitHub Actions runner 中运行"
+  exit 1
+fi
+
 PROJECT="Kline.xcodeproj"
 SCHEME="Kline"
 BUNDLE_ID="com.sunck.Kline"
