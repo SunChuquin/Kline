@@ -107,6 +107,10 @@ final class PyBridgeTransportBaselineTests: XCTestCase {
     ///   P2 数据型大包（30 标的 × 250 根）= 考察 payload 依赖度
     func testBridgeTransportBaseline() async throws {
         try await ensureEngineReady()
+        // 本用例读取沙盒 debug_log.txt 作为分段计时证据：临时开启文件日志，结束后还原
+        let wasLoggingEnabled = DebugLogger.isFileLoggingEnabled
+        DebugLogger.setFileLoggingEnabled(true)
+        defer { DebugLogger.setFileLoggingEnabled(wasLoggingEnabled) }
 
         // ① 冷启动首调（引擎刚 ready 后第一次过桥）：量的是「一次性冷启动」而非稳态成本
         let cold = await roundTrip("sim_rules", ["op": "sim_format", "fn": "price", "value": 1500.0])

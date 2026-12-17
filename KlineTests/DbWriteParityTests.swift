@@ -488,6 +488,10 @@ final class DbWriteParityTests: XCTestCase {
     /// 刻意**不碰真实单例 / 真实主库**（造价路径与场景 1–5 同款：临时库 + 独立实例）。
     func testPrefetchReadEnginePathParityAndLogEvidence() async throws {
         try await ensureEngineReady()
+        // 本用例读取沙盒 debug_log.txt 作为护栏/引擎路径证据：临时开启文件日志，结束后还原
+        let wasLoggingEnabled = DebugLogger.isFileLoggingEnabled
+        DebugLogger.setFileLoggingEnabled(true)
+        defer { DebugLogger.setFileLoggingEnabled(wasLoggingEnabled) }
         let dbPath = try makeTempDB("prefetch", metas: [(id: 1, file: "SH#600000")], tables: ["daily"])
 
         var db: OpaquePointer?

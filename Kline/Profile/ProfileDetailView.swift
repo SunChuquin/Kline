@@ -49,7 +49,7 @@ struct ProfileDetailView: View {
             case .layout:     return "页面布局固定为方案 B，可微调页面配置"
             case .formula:    return "技术指标、选股指标与交易策略"
             case .sync:       return "本地服务、版本更新与局域网联机同步"
-            case .debug:      return "引擎实验室与行情卡片样张"
+            case .debug:      return "调试日志、引擎实验室与行情卡片样张"
             }
         }
 
@@ -83,6 +83,8 @@ struct ProfileDetailView: View {
     @ObservedObject private var themeStore = KlineThemeStore.shared
     /// 行情行缓存（「启动预热全市场行情」持久开关绑定）
     @ObservedObject private var marketRows = MarketRowCache.shared
+    /// 调试日志写入开关（持久化，默认关闭）
+    @ObservedObject private var debugLogConfig = DebugLogConfigStore.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -340,19 +342,34 @@ struct ProfileDetailView: View {
         }
     }
 
-    /// 调试工具：Python 引擎实验室 + 行情卡片样张（临时）
+    /// 调试工具：调试日志写入开关 + Python 引擎实验室 + 行情卡片样张（临时）
     private var debugSection: some View {
-        settingsCard("调试入口") {
-            linkRow("Python 引擎实验室") { showPythonLab = true }
-            insetDivider
-            linkRow("行情卡片样张（临时）", identifier: "profile.indexCardGallery.entry") {
-                // 与原实现一致：打开样张前先关掉其它浮层
-                showThemePanel = false
-                showFormulaCenter = false
-                showLayoutEditor = false
-                showPythonLab = false
-                showLANSync = false
-                showIndexCardGallery = true
+        VStack(alignment: .leading, spacing: 24) {
+            // 调试日志写入开关（持久化，默认关闭）：关闭时 DebugLogger 不做任何写盘操作
+            settingsCard("调试日志") {
+                SettingsToggleRow(title: "写入调试日志",
+                                  subtitle: "默认关闭。开启后才会将运行日志写入 Documents/debug_log.txt 并输出系统日志（供排障取证）；关闭时不做任何日志写操作，避免额外磁盘开销",
+                                  isOn: $debugLogConfig.fileLoggingEnabled,
+                                  minHeight: 64,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.debug.fileLogging.toggle")
+            }
+
+            settingsCard("调试入口") {
+                linkRow("Python 引擎实验室") { showPythonLab = true }
+                insetDivider
+                linkRow("行情卡片样张（临时）", identifier: "profile.indexCardGallery.entry") {
+                    // 与原实现一致：打开样张前先关掉其它浮层
+                    showThemePanel = false
+                    showFormulaCenter = false
+                    showLayoutEditor = false
+                    showPythonLab = false
+                    showLANSync = false
+                    showIndexCardGallery = true
+                }
             }
         }
     }
