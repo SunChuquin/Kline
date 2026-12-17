@@ -265,16 +265,18 @@ final class MarketRowCache: ObservableObject {
         pythonSnapshotPending.removeAll()
 
         // 构建符合 quote_snapshot_batch 输入格式的 symbols 数组
+        // 性能验证：自选/行情页已移除多日涨幅、均线、量比等长周期字段，
+        // 仅保留基础字段（均只需最后一根 + 前一根 close），因此每只只传最近 2 根 bar：
+        // 快照 payload 由「40 只 × 80 根 × 7 字段」降为「40 只 × 2 根 × 7 字段」（约 40 倍缩减）。
         let allFields: [String] = [
             "latestPrice", "prevClose", "open", "high", "low", "volume", "turnover",
-            "change", "changePct", "amplitude", "volRatio",
-            "pct3d", "pct5d", "pct10d", "pct20d", "pct60d", "pctYTD",
-            "ma5", "ma10", "ma20", "ma60",
+            "change", "changePct", "amplitude",
         ]
         let symbols: [[String: Any]] = batch.map { (metaID, bars) in
-            let barsDict = bars.map { ["date": $0.date, "open": $0.open, "high": $0.high,
-                                       "low": $0.low, "close": $0.close,
-                                       "volume": $0.volume, "turnover": $0.turnover] }
+            let recentBars = Array(bars.suffix(2))
+            let barsDict = recentBars.map { ["date": $0.date, "open": $0.open, "high": $0.high,
+                                             "low": $0.low, "close": $0.close,
+                                             "volume": $0.volume, "turnover": $0.turnover] }
             return ["metaID": metaID, "bars": barsDict]
         }
 

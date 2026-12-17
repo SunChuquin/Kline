@@ -120,9 +120,11 @@ enum MarketField: String, CaseIterable, Codable, Identifiable, Hashable {
     ]
 
     /// 表头设置面板不支持配置的字段（不作为列显示、不在设置面板出现）
+    /// 性能验证：多日涨幅类（pct3d/5d/10d/20d/60d/pctYTD）暂不在自选/行情页展示
     static let nonConfigurable: Set<MarketField> = [
         .high, .low, .prevClose, .open,
         .turnoverRate, .volRatio,
+        .pct3d, .pct5d, .pct10d, .pct20d, .pct60d, .pctYTD,
         .ma5, .ma10, .ma20, .ma60,
         .type, .lastDate,
     ]
