@@ -139,6 +139,8 @@ final class HomePageModel: ObservableObject {
         if rows.map({ $0.meta.id }) != indexQuotes.map({ $0.meta.id }) {
             indexQuotes = rows
         }
+        // 迷你走势只给首页这几张卡片按需取长历史，不全市场取 80 根
+        rowCache.ensureSparklines(for: rows.map(\.meta))
     }
 
     // MARK: - 我的自选
@@ -150,6 +152,7 @@ final class HomePageModel: ObservableObject {
         if rows.map({ $0.meta.id }) != favoriteRows.map({ $0.meta.id }) {
             favoriteRows = rows
         }
+        rowCache.ensureSparklines(for: rows.map(\.meta))
     }
 
     // MARK: - 沪深主板聚合（涨跌家数 + 涨幅榜）
@@ -171,6 +174,8 @@ final class HomePageModel: ObservableObject {
         if etf.top.map({ $0.meta.id }) != etfTopGainers.map({ $0.meta.id }) {
             etfTopGainers = etf.top
         }
+        // 涨幅榜迷你走势也只对榜单前 5 只按需取长历史
+        rowCache.ensureSparklines(for: main.top.map(\.meta) + etf.top.map(\.meta))
     }
 
     /// 单个板块口径聚合：有效行（hasBars 且 changePct 非 nil）涨跌家数 + 涨幅榜 Top 5
@@ -220,6 +225,7 @@ final class HomePageModel: ObservableObject {
                 : primary
             let metas = Array(pool.prefix(cap))
             guard !metas.isEmpty else { return indexQuotes }
+            scheduleIndexSparklines(metas)
             // 指数 bars 归启动预热统一管，这里不触发预取
             return rowsReadyOnly(metas, prefetch: false)
         }
@@ -235,8 +241,17 @@ final class HomePageModel: ObservableObject {
             if metas.count >= cap { break }
         }
         guard !metas.isEmpty else { return indexRows(selectedIDs: nil, limit: cap) }
+        scheduleIndexSparklines(metas)
         // 指数 bars 归启动预热统一管，这里不触发预取
         return rowsReadyOnly(metas, prefetch: false)
+    }
+
+    /// 布局控件 body 内调用 indexRows 时，延后一帧注册迷你走势按需预取，避免视图更新期间发布状态
+    private func scheduleIndexSparklines(_ metas: [MetaItem]) {
+        guard !metas.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.rowCache.ensureSparklines(for: metas)
+        }
     }
 
     /// 我的自选行：

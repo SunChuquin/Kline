@@ -15,14 +15,22 @@ import UIKit
 final class MarketRow: Identifiable, Hashable {
     let metaID: Int
     let meta: MetaItem
-    /// 预取最近 N 根 K 线（升序，旧→新）。nil = 尚未完成预取
+    /// 预取最近 N 根 K 线（升序，旧→新）；默认仅 2 根（基础行情字段所需）。
+    /// nil = 尚未完成预取
     private(set) var recentBars: [KlineItem]?
+    /// 迷你走势收盘价（只对首页卡片等少数标的按需拉取长历史，不随全市场行预取）
+    private(set) var sparklineCloses: [Double] = []
 
     /// K 线是否已就绪（非 nil 且非空）。空数组也被视为未就绪，便于触发重取
     var hasBars: Bool { (recentBars?.isEmpty ?? true) == false }
 
-    /// 近 N 根日线收盘价（升序，旧→新），供卡片 / 磁贴的迷你走势使用；无数据返回空数组
-    var recentCloses: [Double] { (recentBars ?? []).map(\.close) }
+    /// 迷你走势用的收盘价序列（按需加载）；无数据返回空数组
+    var recentCloses: [Double] { sparklineCloses }
+
+    /// 写入按需加载的迷你走势收盘价
+    func setSparklineCloses(_ closes: [Double]) {
+        sparklineCloses = closes
+    }
 
     /// 引擎计算的字段值缓存（阶段 C / §11.41：**字段计算的唯一来源**）
     private var pythonValues: [MarketField: Double?] = [:]
@@ -107,8 +115,11 @@ final class MarketRow: Identifiable, Hashable {
         case .name: return meta.name
         case .type: return meta.type
         case .lastDate:
-            guard let bars = bars, let last = bars.last else { return "-" }
-            return last.formattedDate
+            // 数据日期直接取 meta.lastDate，不再依赖行缓存保留历史 K 线
+            guard let lastDate = meta.lastDate else { return "-" }
+            let s = String(lastDate)
+            guard s.count == 8 else { return s }
+            return "\(s.prefix(4))-\(s.dropFirst(4).prefix(2))-\(s.dropFirst(6))"
         case .volume:
             guard let v = number else { return "-" }
             return formatVolume(v)

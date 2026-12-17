@@ -128,7 +128,7 @@ final class KlinePythonBridge {
                 DebugLogger.shared.log("[PyBridge] ensureReady：引擎已加载")
                 DispatchQueue.main.async {
                     SimRulesTrust.shared.refresh()
-                    SimRulesProjection.shared.requestAll()
+                    // 条件单文案投影改为条件单页按需请求，启动不再批量请求
                     SimTradeRulesProjection.shared.reset()
                     StrategyProjection.shared.reset()
                     // A5-5：引擎就绪 → 策略库自动重载（E-2 取舍 #2；`.engine` 下按引擎加载，
@@ -151,7 +151,7 @@ final class KlinePythonBridge {
                         DebugLogger.shared.log(String(format: "[PyBridge] ensureReady：加载成功（%.0fms）", ms))
                         DispatchQueue.main.async {
                             SimRulesTrust.shared.refresh()
-                            SimRulesProjection.shared.requestAll()
+                            // 条件单文案投影改为条件单页按需请求，启动不再批量请求
                             SimTradeRulesProjection.shared.reset()
                             StrategyProjection.shared.reset()
                             // A5-5：引擎就绪 → 策略库自动重载（同上，fail-closed 恢复）

@@ -1035,6 +1035,8 @@ struct SimCondEditorView: View {
         // 触发一次行情预取，避免最新价长期为空（训练态取训练日收盘价，不预取行情）
         if !isTraining, let meta = SimQuoteCenter.meta(metaID: metaID) {
             _ = rowCache.row(for: meta)
+            // 编辑器会显示 MA 等扩展字段：只对当前这一只标的按需取长历史
+            Task { await MarketRowCache.shared.prepareConditionSnapshots(for: [metaID]) }
         }
         guard !didSetup else { return }
         didSetup = true

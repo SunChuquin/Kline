@@ -88,6 +88,9 @@ enum StrategyCondGenerator {
         let store = SimStore.shared
         var outcome = StrategyGenOutcome()
 
+        // 生成条件单前按需准备涉及标的的行情快照（含 MA 等长历史字段）
+        await MarketRowCache.shared.prepareConditionSnapshots(for: metas.map(\.id))
+
         for accountID in accountIDs {
             // 1. 账户闸门：不存在或已归档 → 整账户跳过
             guard let account = store.account(id: accountID), !account.isArchived else {

@@ -749,44 +749,46 @@ final class FavoritesStore: ObservableObject {
             return
         }
 
-        // 先把 rows 批量取出来，让每行都触发 bars 预取
-        let rows = cache.rows(for: candidates)
-        var matched: [Int] = []
-        let lock = NSLock()
-        var done = 0
-        let group = DispatchGroup()
+        // 公式求值需要 80 根历史日线：仅在用户点击「刷新选股」后按需批量准备，不占用启动预取
+        cache.prepareFormulaHistory(metas: candidates) { [weak self] in
+            guard let self = self else { completion(0); return }
+            var matched: [Int] = []
+            let lock = NSLock()
+            var done = 0
+            let group = DispatchGroup()
 
-        for (i, r) in rows.enumerated() {
-            group.enter()
-            // 分批：每 20 只后暂停一下（防止 computeQueue 爆炸）
-            let deadline: DispatchTime = .now() + 0.0001 * Double(i)
-            cache.computeQueue.asyncAfter(deadline: deadline) {
-                cache.matchFormula(metaID: r.metaID, formulaRaw: formula) { ok in
-                    if ok {
+            for (i, meta) in candidates.enumerated() {
+                group.enter()
+                // 分批：每 20 只后暂停一下（防止 computeQueue 爆炸）
+                let deadline: DispatchTime = .now() + 0.0001 * Double(i)
+                cache.computeQueue.asyncAfter(deadline: deadline) {
+                    cache.matchFormula(metaID: meta.id, formulaRaw: formula) { ok in
+                        if ok {
+                            lock.lock()
+                            matched.append(meta.id)
+                            lock.unlock()
+                        }
                         lock.lock()
-                        matched.append(r.metaID)
+                        done += 1
+                        let d = done
                         lock.unlock()
+                        DispatchQueue.main.async { progress(d, total) }
+                        group.leave()
                     }
-                    lock.lock()
-                    done += 1
-                    let d = done
-                    lock.unlock()
-                    DispatchQueue.main.async { progress(d, total) }
-                    group.leave()
                 }
             }
-        }
-        group.notify(queue: .main) { [weak self] in
-            guard let self = self else { return }
-            // 保持候选顺序（与 candidates 一致，用户观感一致）
-            let orderMap: [Int: Int] = Dictionary(
-                uniqueKeysWithValues: candidates.enumerated().map { ($0.element.id, $0.offset) }
-            )
-            matched.sort { (orderMap[$0] ?? Int.max) < (orderMap[$1] ?? Int.max) }
-            self.groups[groupIdx].cachedMatches = matched
-            self.groups[groupIdx].updatedAt = Date()
-            self.saveToDisk()
-            completion(matched.count)
+            group.notify(queue: .main) { [weak self] in
+                guard let self = self else { return }
+                // 保持候选顺序（与 candidates 一致，用户观感一致）
+                let orderMap: [Int: Int] = Dictionary(
+                    uniqueKeysWithValues: candidates.enumerated().map { ($0.element.id, $0.offset) }
+                )
+                matched.sort { (orderMap[$0] ?? Int.max) < (orderMap[$1] ?? Int.max) }
+                self.groups[groupIdx].cachedMatches = matched
+                self.groups[groupIdx].updatedAt = Date()
+                self.saveToDisk()
+                completion(matched.count)
+            }
         }
     }
 

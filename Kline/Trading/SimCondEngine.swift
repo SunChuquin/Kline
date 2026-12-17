@@ -65,6 +65,9 @@ extension SimStore {
         let monitoring = conditionalOrders.filter { $0.status == .monitoring }
         guard !monitoring.isEmpty else { return result }
 
+        // 条件单仅在手动检查时处理：按需为涉及标的取长历史并刷新 MA 等扩展快照字段
+        await MarketRowCache.shared.prepareConditionSnapshots(for: monitoring.map(\.metaID))
+
         // 阶段 C：整轮结算**一次进引擎**（`cond_sweep` op），Swift 只装配入参 + 应用增量。
         // 口径由 `scripts/verify_cond_sweep_parity.py`（整环 op vs 细粒度 op 序列，12 例：hold /
         // fire / expired / abort / 网格 / 分批 / 仅提醒 / 被拒）逐字段锁死，改 op 前必跑该对拍。

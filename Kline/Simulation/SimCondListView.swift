@@ -129,6 +129,13 @@ struct SimCondListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppColors.pageBackground.ignoresSafeArea())
         .overlay(alignment: .bottom) { toastView }
+        // 条件单文案投影按需请求（进入列表页 / 条件单变化时），启动阶段不再自动请求引擎
+        .onAppear {
+            SimRulesProjection.shared.request(store.condOrders(accountID: accountID))
+        }
+        .onChange(of: store.conditionalOrders) { _ in
+            SimRulesProjection.shared.request(store.condOrders(accountID: accountID))
+        }
         .fullScreenCover(item: coverBinding) { item in
             switch item {
             case .listPicker:

@@ -17,8 +17,14 @@ final class MarketRowCache: ObservableObject {
     static let shared = MarketRowCache()
     private let db: DatabaseManager = DatabaseManager.shared
 
-    /// 每只标的需要最近多少根（MA60 + YTD 要够用，取 80 足够覆盖常规字段；换手/股本缺）
-    private let lookback = 80
+    /// 每只标的默认预取最近 2 根日线（基础字段只需要最后一根 + 前一根 close）。
+    /// 长周期字段（MA/多日涨幅/YTD）已移出行情页，公式求值、条件单均线、首页迷你走势
+    /// 改为用户触发或按需对少数标的单独取长历史，避免启动时全市场拉 80 根。
+    private let lookback = 2
+    /// 首页迷你走势等按需场景的历史长度
+    private let sparklineLookback = 80
+    /// 条件单快照字段（含 MA）按需取数长度
+    private let conditionSnapshotLookback = 80
 
     /// key: metaID
     @Published private(set) var rows: [Int: MarketRow] = [:]
@@ -30,6 +36,14 @@ final class MarketRowCache: ObservableObject {
     private var pythonSnapshotPending: [Int: [KlineItem]] = [:]
     /// 阶段 C：Python 快照计算防抖定时器
     private var pythonSnapshotTimer: Timer?
+
+    // MARK: - 按需长历史（不进入行缓存 recentBars）
+    /// 首页迷你走势已加载的 metaID（按需，只服务首页少数卡片）
+    private var sparklineLoaded: Set<Int> = []
+    private var sparklineInFlight: Set<Int> = []
+    /// 公式求值用 80 根日线缓存（仅用户点击刷新选股/跑选股时填充）
+    private var formulaHistory: [Int: [KlineItem]] = [:]
+    private var formulaHistoryInFlight: Set<Int> = []
     /// 阶段 C：防抖间隔（收集多个标的后一次性批量计算）
     private let pythonSnapshotDebounce: TimeInterval = 0.2
     /// 单批上限：待算标的达到此数即**立即结算**。
@@ -220,8 +234,150 @@ final class MarketRowCache: ObservableObject {
         let affected = rows.values.map { $0.meta }
             .filter { covered.isEmpty || covered.contains($0.file) }
         guard !affected.isEmpty else { return }
+        // 基础数据变化 → 公式历史与迷你走势缓存失效（下次使用时按需重取）
+        formulaHistory.removeAll()
+        sparklineLoaded.removeAll()
         DebugLogger.shared.log("[Cache] dataVersion 变化 → 重取行 n=\(affected.count) coveredFile=\(covered.count)")
         prefetch(metas: affected)
+    }
+
+    // MARK: - 迷你走势按需加载（只取首页需要的少数标的）
+
+    /// 为指定标的按需加载迷你走势收盘价（长历史只拉这些，不拉全市场）。
+    /// 幂等：已加载/加载中的标的跳过；完成后写回行并通知一次刷新。
+    func ensureSparklines(for metas: [MetaItem]) {
+        var targets: [MetaItem] = []
+        for m in metas where !sparklineLoaded.contains(m.id) && !sparklineInFlight.contains(m.id) {
+            sparklineInFlight.insert(m.id)
+            targets.append(m)
+        }
+        guard !targets.isEmpty else { return }
+        let limit = sparklineLookback
+        let dbm = db
+        let metaByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
+        computeQueue.async { [weak self] in
+            var closesByMeta: [Int: [Double]] = [:]
+            var start = 0
+            while start < targets.count {
+                let end = min(start + 50, targets.count)
+                let chunk = Array(targets[start..<end])
+                let requests = chunk.map { (metaID: $0.id, limit: limit) }
+                let barsByMeta = dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                for m in chunk {
+                    let bars = Array((barsByMeta[m.id] ?? []).reversed())
+                    if !bars.isEmpty { closesByMeta[m.id] = bars.map(\.close) }
+                }
+                start = end
+            }
+            Task { @MainActor in
+                guard let self else { return }
+                for m in targets { self.sparklineInFlight.remove(m.id) }
+                for (id, closes) in closesByMeta {
+                    if self.rows[id] == nil, let meta = metaByID[id] {
+                        _ = self.row(for: meta, prefetch: false)
+                    }
+                    self.sparklineLoaded.insert(id)
+                    self.rows[id]?.setSparklineCloses(closes)
+                }
+                if !closesByMeta.isEmpty { self.objectWillChange.send() }
+            }
+        }
+    }
+
+    // MARK: - 公式求值用历史日线（按需：用户点击刷新选股/跑选股时批量加载）
+
+    /// 批量准备公式求值历史（最近 80 根，升序）。必须在用户手动触发刷新后才调用。
+    /// 完成后在主线程回调；未取到数据的标的不会进入公式求值（命中判定为未命中）。
+    func prepareFormulaHistory(metas: [MetaItem], limit: Int? = nil,
+                               completion: @escaping () -> Void) {
+        let lookback = limit ?? 80
+        let need = metas.filter { formulaHistory[$0.id] == nil && !formulaHistoryInFlight.contains($0.id) }
+        guard !need.isEmpty else { completion(); return }
+        for m in need { formulaHistoryInFlight.insert(m.id) }
+        let batchSize = engineBatchSize
+        let dbm = db
+        computeQueue.async { [weak self] in
+            var results: [Int: [KlineItem]] = [:]
+            var start = 0
+            while start < need.count {
+                let end = min(start + batchSize, need.count)
+                let chunk = Array(need[start..<end])
+                let requests = chunk.map { (metaID: $0.id, limit: lookback) }
+                let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                for m in chunk {
+                    let bars = Array((map[m.id] ?? []).reversed())
+                    if !bars.isEmpty { results[m.id] = bars }
+                }
+                start = end
+            }
+            Task { @MainActor in
+                guard let self else { return }
+                for m in need { self.formulaHistoryInFlight.remove(m.id) }
+                for (id, bars) in results { self.formulaHistory[id] = bars }
+                completion()
+            }
+        }
+    }
+
+    // MARK: - 条件单检查用快照字段（按需取 80 根计算 MA 等）
+
+    /// 条件单「立即检查」前按需准备扩展快照字段（含 MA5/10/20/60）。
+    /// 只对本次涉及的标的取最近 80 根日线并调用引擎计算，不依赖全市场行预取保留长历史。
+    func prepareConditionSnapshots(for metaIDs: [Int]) async {
+        let unique = Array(Set(metaIDs))
+        guard !unique.isEmpty else { return }
+        // 若标的尚未注册行壳，先补壳以便写回字段
+        for id in unique where rows[id] == nil {
+            if let meta = db.metaList.first(where: { $0.id == id }) {
+                _ = row(for: meta, prefetch: false)
+            }
+        }
+        let dbm = db
+        let batchSize = engineBatchSize
+        let lookback = conditionSnapshotLookback
+        let barsByMeta: [Int: [KlineItem]] = await withCheckedContinuation { cont in
+            computeQueue.async {
+                var out: [Int: [KlineItem]] = [:]
+                var start = 0
+                while start < unique.count {
+                    let end = min(start + batchSize, unique.count)
+                    let chunk = Array(unique[start..<end])
+                    let requests = chunk.map { (metaID: $0, limit: lookback) }
+                    let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                    for id in chunk {
+                        let bars = Array((map[id] ?? []).reversed())
+                        if !bars.isEmpty { out[id] = bars }
+                    }
+                    start = end
+                }
+                cont.resume(returning: out)
+            }
+        }
+        guard !barsByMeta.isEmpty else { return }
+        let fields = ["latestPrice", "prevClose", "high", "low", "changePct",
+                      "ma5", "ma10", "ma20", "ma60"]
+        let symbols: [[String: Any]] = barsByMeta.map { (metaID, bars) in
+            let barsDict = bars.map { ["date": $0.date, "open": $0.open, "high": $0.high,
+                                       "low": $0.low, "close": $0.close,
+                                       "volume": $0.volume, "turnover": $0.turnover] }
+            return ["metaID": metaID, "bars": barsDict]
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            QuoteSnapshotBridge.snapshotBatch(symbols: symbols, fields: fields) { [weak self] r in
+                guard let self else { cont.resume(); return }
+                if case .success(let results) = r {
+                    for (metaIDStr, fieldValues) in results {
+                        guard let metaID = Int(metaIDStr), let row = self.rows[metaID] else { continue }
+                        for (fieldName, value) in fieldValues {
+                            guard let field = MarketField(rawValue: fieldName) else { continue }
+                            row.setPythonValue(value as? Double, for: field)
+                        }
+                    }
+                    self.objectWillChange.send()
+                }
+                cont.resume()
+            }
+        }
     }
 
     // MARK: - 阶段 C：Python 引擎行情快照批量计算
@@ -462,41 +618,34 @@ final class MarketRowCache: ObservableObject {
 
     // MARK: - 指标公式条件分组的计算（给自动分组用）
 
-    /// 计算「某条件公式」在某只标的上的最新结果。
+    /// 计算「某条件公式」在某只标的上的最新结果（仅用户触发刷新选股 / 跑选股时调用）。
+    /// 公式求值使用按需准备的 80 根历史日线（`prepareFormulaHistory` 填充），
+    /// 不再依赖行缓存 recentBars（默认只有 2 根）。
     /// 规则：
     ///   - 公式必须有至少 1 条 OUTPUT 语句（或无冒号赋值 := 的最后一行）
     ///   - 取「最后一条输出线 values.last ?? 0」> 0 → 命中
     ///   - 解析/求值出错 → 未命中（默认未命中，日志丢到 DebugLogger）
     nonisolated func matchFormula(metaID: Int, formulaRaw: String, completion: @escaping (Bool) -> Void) {
-        // rows / prefetch 都在 MainActor 隔离下；本方法被 computeQueue 后台闭包调用，
-        // 先切到 MainActor 读取行并触发预取，耗时求值再丢回 computeQueue，避免阻塞主线程。
         Task { @MainActor in
-            guard let row = rows[metaID] else {
+            guard let bars = formulaHistory[metaID], !bars.isEmpty else {
+                // 未准备历史日线（未点击刷新/无数据）→ 未命中，绝不阻塞预取
                 completion(false)
                 return
             }
-            if let bars = row.recentBars, !bars.isEmpty {
-                // bars 已就绪：直接跑（耗时求值在 computeQueue 上串行推进）
-                computeQueue.async {
-                    switch PyTDXFormulaBridge.evaluateText(formulas: [formulaRaw], data: bars).first {
-                    case .some(.success(let outputs)):
-                        guard let first = outputs.first else {
-                            completion(false); return
-                        }
-                        let v = first.values.last ?? 0
-                        completion(v > 0)
-                    case .some(.failure(let msg)):
-                        DebugLogger.shared.log("[MarketRowCache] matchFormula failed meta=\(metaID) err=\(msg)")
-                        completion(false)
-                    case .none:
-                        completion(false)
+            computeQueue.async {
+                switch PyTDXFormulaBridge.evaluateText(formulas: [formulaRaw], data: bars).first {
+                case .some(.success(let outputs)):
+                    guard let first = outputs.first else {
+                        completion(false); return
                     }
+                    let v = first.values.last ?? 0
+                    completion(v > 0)
+                case .some(.failure(let msg)):
+                    DebugLogger.shared.log("[MarketRowCache] matchFormula failed meta=\(metaID) err=\(msg)")
+                    completion(false)
+                case .none:
+                    completion(false)
                 }
-            } else {
-                // bars 还没好：先触发一次预取，之后返回 false；
-                // 用户刷新时会再来一次（下一轮可能 bars 就有了）。
-                prefetch(metas: [row.meta])
-                completion(false)
             }
         }
     }

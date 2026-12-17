@@ -231,9 +231,10 @@ enum SimQuoteCenter {
     private static func engineBars(metaID: Int) -> [[String: Any]]? {
         guard let row = MarketRowCache.shared.rows[metaID],
               let bars = row.recentBars, !bars.isEmpty else { return nil }
-        return bars.map { ["date": $0.date, "open": $0.open, "high": $0.high,
-                           "low": $0.low, "close": $0.close,
-                           "volume": $0.volume, "turnover": $0.turnover] }
+        // 最新价 / 昨收只需要最后 2 根 bar
+        return Array(bars.suffix(2)).map { ["date": $0.date, "open": $0.open, "high": $0.high,
+                                             "low": $0.low, "close": $0.close,
+                                             "volume": $0.volume, "turnover": $0.turnover] }
     }
 
     /// 最新价异步版：调引擎 `quote_snapshot`；未就绪 / 失败 → nil（显式空态 + 日志，不兜底）。
