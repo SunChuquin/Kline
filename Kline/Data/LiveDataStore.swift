@@ -635,10 +635,7 @@ final class LiveDataStore: ObservableObject {
         available = true
         _loadLiveTableNamesLocked(handle!)
         _loadCoveredLocked()
-        metaCount = _scalarLocked(handle!, sql: "SELECT COUNT(*) FROM live_meta;")
-        dailyCount = _scalarLocked(handle!, sql: "SELECT COUNT(*) FROM live_daily;")
-        latestDate = _scalarLocked(handle!, sql: "SELECT MAX(date) FROM live_daily;")
-        earliestDate = _scalarLocked(handle!, sql: "SELECT MIN(date) FROM live_daily;")
+        _refreshStatsLocked(handle!)
         appliedHash = newFP.sha256
 
         s.isAvailable = true
@@ -729,6 +726,22 @@ final class LiveDataStore: ObservableObject {
         guard sqlite3_step(statement) == SQLITE_ROW,
               sqlite3_column_type(statement, 0) != SQLITE_NULL else { return 0 }
         return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    /// 刷新行数 / 日期区间统计（仅供状态展示与日志）。
+    /// 链路 6 调试开关关闭时跳过全表 COUNT / MAX / MIN 扫描（置 0，不影响取数与合并逻辑）。
+    private func _refreshStatsLocked(_ handle: OpaquePointer) {
+        guard DebugPerfSwitches.chain6LiveScanEnabled else {
+            metaCount = 0
+            dailyCount = 0
+            latestDate = 0
+            earliestDate = 0
+            return
+        }
+        metaCount = _scalarLocked(handle, sql: "SELECT COUNT(*) FROM live_meta;")
+        dailyCount = _scalarLocked(handle, sql: "SELECT COUNT(*) FROM live_daily;")
+        latestDate = _scalarLocked(handle, sql: "SELECT MAX(date) FROM live_daily;")
+        earliestDate = _scalarLocked(handle, sql: "SELECT MIN(date) FROM live_daily;")
     }
 
     // MARK: - 表名映射 / 写入实现（以下均需已在 queue 上执行）
@@ -1628,10 +1641,7 @@ final class LiveDataStore: ObservableObject {
         cache.removeAll()
         _loadCoveredLocked()
         _loadLiveTableNamesLocked(handle)
-        metaCount = _scalarLocked(handle, sql: "SELECT COUNT(*) FROM live_meta;")
-        dailyCount = _scalarLocked(handle, sql: "SELECT COUNT(*) FROM live_daily;")
-        latestDate = _scalarLocked(handle, sql: "SELECT MAX(date) FROM live_daily;")
-        earliestDate = _scalarLocked(handle, sql: "SELECT MIN(date) FROM live_daily;")
+        _refreshStatsLocked(handle)
         // 只有「写入前已发布过内容」时才刷新 fp（用于抑制 5 分钟轮询误判为外部写入）；
         // 首次新建 / 修复损坏库时保留旧（nil）指纹，让随后的 reloadAsync 能侦测到「不可用 → 可用」的变化。
         if appliedHash != nil {
@@ -1704,9 +1714,14 @@ final class LiveDataStore: ObservableObject {
     }
 
     /// 完整指纹：(size, mtime) + 内容 sha256（mmap 读取，避免整file进内存）
+    /// 链路 6 调试开关关闭时跳过整文件 SHA-256，改用 size/mtime 合成快速指纹（重启后生效）。
     private static func fullFingerprint(ofPath path: String) -> LiveDBFingerprint? {
         guard let quick = quickKey(ofPath: path) else { return nil }
         var result = LiveDBFingerprint(size: quick.size, mtime: quick.mtime, sha256: nil)
+        guard DebugPerfSwitches.chain6LiveScanEnabled else {
+            result.sha256 = "quick-\(quick.size)-\(Int(quick.mtime))"
+            return result
+        }
         if let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) {
             result.sha256 = sha256Hex(data)
         }

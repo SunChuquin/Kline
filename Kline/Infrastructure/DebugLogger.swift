@@ -140,3 +140,70 @@ final class DebugLogConfigStore: ObservableObject {
         fileLoggingEnabled = DebugLogger.isFileLoggingEnabled
     }
 }
+
+// MARK: - 启动性能对比开关（个人中心 → 调试工具）
+
+/// 启动卡顿排查用的链路开关（持久化，**默认全部开启** = 保持现行行为）。
+/// 关闭某项即绕过对应链路，用于逐项对比定位瓶颈；涉及启动时序的开关**重启 App 后生效**。
+nonisolated enum DebugPerfSwitches {
+    static let chain1Key = "kline.debug.perf.chain1Prefetch"
+    static let chain2Key = "kline.debug.perf.chain2RowNotify"
+    static let chain3Key = "kline.debug.perf.chain3Snapshot"
+    static let chain4Key = "kline.debug.perf.chain4EngineWarmup"
+    static let chain6Key = "kline.debug.perf.chain6LiveScan"
+
+    /// 读取布尔开关；未设置过默认 true（全部开启）
+    private static func flag(_ key: String) -> Bool {
+        (UserDefaults.standard.object(forKey: key) as? Bool) ?? true
+    }
+
+    /// 链路 1：启动首屏预取（自选全分组主动预取 + 全市场预热 + 行缓存预取入口）
+    static var chain1PrefetchEnabled: Bool { flag(chain1Key) }
+    /// 链路 2：逐行 UI 刷新（每回写一只标的一次 objectWillChange；关闭后按批合并通知）
+    static var chain2RowNotifyEnabled: Bool { flag(chain2Key) }
+    /// 链路 3：Python 行情快照批次（含主线程 JSON 编解码；关闭后跳过快照计算）
+    static var chain3SnapshotEnabled: Bool { flag(chain3Key) }
+    /// 链路 4：启动引擎预热与未就绪首轮预取（关闭后跳过 tdx_eval 预热，且引擎就绪前不发起预取）
+    static var chain4EngineWarmupEnabled: Bool { flag(chain4Key) }
+    /// 链路 6：增量库启动全量指纹与统计扫描（关闭后仅用 size/mtime 快速指纹并跳过统计查询）
+    static var chain6LiveScanEnabled: Bool { flag(chain6Key) }
+
+    fileprivate static func set(_ key: String, _ value: Bool) {
+        UserDefaults.standard.set(value, forKey: key)
+    }
+}
+
+/// 性能对比开关的 UI 配置仓（与 `DebugPerfSwitches` 一一对应，@Published 驱动开关行）
+@MainActor
+final class DebugPerfConfigStore: ObservableObject {
+    static let shared = DebugPerfConfigStore()
+
+    @Published var chain1PrefetchEnabled: Bool {
+        didSet { guard chain1PrefetchEnabled != oldValue else { return }
+            DebugPerfSwitches.set(DebugPerfSwitches.chain1Key, chain1PrefetchEnabled) }
+    }
+    @Published var chain2RowNotifyEnabled: Bool {
+        didSet { guard chain2RowNotifyEnabled != oldValue else { return }
+            DebugPerfSwitches.set(DebugPerfSwitches.chain2Key, chain2RowNotifyEnabled) }
+    }
+    @Published var chain3SnapshotEnabled: Bool {
+        didSet { guard chain3SnapshotEnabled != oldValue else { return }
+            DebugPerfSwitches.set(DebugPerfSwitches.chain3Key, chain3SnapshotEnabled) }
+    }
+    @Published var chain4EngineWarmupEnabled: Bool {
+        didSet { guard chain4EngineWarmupEnabled != oldValue else { return }
+            DebugPerfSwitches.set(DebugPerfSwitches.chain4Key, chain4EngineWarmupEnabled) }
+    }
+    @Published var chain6LiveScanEnabled: Bool {
+        didSet { guard chain6LiveScanEnabled != oldValue else { return }
+            DebugPerfSwitches.set(DebugPerfSwitches.chain6Key, chain6LiveScanEnabled) }
+    }
+
+    private init() {
+        chain1PrefetchEnabled = DebugPerfSwitches.chain1PrefetchEnabled
+        chain2RowNotifyEnabled = DebugPerfSwitches.chain2RowNotifyEnabled
+        chain3SnapshotEnabled = DebugPerfSwitches.chain3SnapshotEnabled
+        chain4EngineWarmupEnabled = DebugPerfSwitches.chain4EngineWarmupEnabled
+        chain6LiveScanEnabled = DebugPerfSwitches.chain6LiveScanEnabled
+    }
+}

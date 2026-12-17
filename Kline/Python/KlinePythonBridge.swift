@@ -86,6 +86,8 @@ final class KlinePythonBridge {
             self.ensureOnceTriggered = true
             self.ensureReady { result in
                 guard case .success = result else { return }
+                // 链路 4 调试开关关闭：只加载引擎，不跑 tdx_eval 空转预热（减少启动期引擎队列争抢）
+                guard DebugPerfSwitches.chain4EngineWarmupEnabled else { return }
                 DispatchQueue.global(qos: .utility).async { self.preheatTDXEval() }
             }
         }

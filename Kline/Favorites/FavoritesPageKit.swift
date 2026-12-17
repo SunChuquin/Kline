@@ -169,8 +169,9 @@ final class FavoritesPageModel: ObservableObject {
 
     // MARK: - 动作
 
-    /// 预取所有分组内标的的行数据
+    /// 预取所有分组内标的的行数据（链路 1 调试开关关闭时跳过，避免启动即大面积预取）
     func prefetchAllGroups() {
+        guard DebugPerfSwitches.chain1PrefetchEnabled else { return }
         var all: Set<Int> = []
         for g in tabs {
             for m in items(groupID: g.id) {

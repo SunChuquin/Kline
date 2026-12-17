@@ -108,6 +108,8 @@ final class MarketRowCache: ObservableObject {
     /// 受个人中心「启动预热全市场行情」开关（`prewarmOnLaunch`，默认关闭）门控：
     /// 关闭时跳过且不置 `didPrewarm`，之后手动打开开关仍可触发一次预热。
     private func prewarmMarketBars(isLoaded: Bool? = nil) {
+        // 链路 1 调试开关关闭：不做启动全市场预热（重启后生效）
+        guard DebugPerfSwitches.chain1PrefetchEnabled else { return }
         let loaded = isLoaded ?? db.isLoaded
         guard !didPrewarm, loaded else { return }
         guard prewarmOnLaunch else {
@@ -227,6 +229,8 @@ final class MarketRowCache: ObservableObject {
     /// 将标的加入 Python 快照计算 pending 队列，启动 debounce 定时器。
     /// 达到 debounce 间隔后，一次性批量调用 Python 引擎计算所有 pending 标的的字段值。
     private func enqueuePythonSnapshot(metaID: Int, bars: [KlineItem]) {
+        // 链路 3 调试开关关闭：跳过 Python 快照计算（数值列显示 "-"，用于隔离其主线程 JSON 开销）
+        guard DebugPerfSwitches.chain3SnapshotEnabled else { return }
         pythonSnapshotPending[metaID] = bars
         pythonSnapshotTimer?.invalidate()
         // §11.41：长预取期间防抖会被每只重置（结算饿死）→ 达到单批上限立即结算，
@@ -248,6 +252,12 @@ final class MarketRowCache: ObservableObject {
     /// 执行 Python 快照批量计算：收集所有 pending 标的，一次性调用 quote_snapshot_batch，
     /// 计算结果写入对应 MarketRow.pythonValues，并通知 UI 重绘。
     private func flushPythonSnapshot() {
+        guard DebugPerfSwitches.chain3SnapshotEnabled else {
+            pythonSnapshotTimer?.invalidate()
+            pythonSnapshotTimer = nil
+            pythonSnapshotPending.removeAll()
+            return
+        }
         guard !pythonSnapshotPending.isEmpty else { return }
         pythonSnapshotTimer = nil
 
@@ -311,6 +321,10 @@ final class MarketRowCache: ObservableObject {
     /// 置顶/自选标的请用 `prefetchPrioritized(high:low:)` 先放高优先级。
     private func prefetch(metas: [MetaItem]) {
         guard !metas.isEmpty else { return }
+        // 链路 1 关闭：不发起任何主动/按需行预取（重启后生效）
+        guard DebugPerfSwitches.chain1PrefetchEnabled else { return }
+        // 链路 4 关闭：引擎就绪前不发首轮预取（避免失败后整批重取）；就绪后由 retryEmptyRows 补首次取数
+        guard DebugPerfSwitches.chain4EngineWarmupEnabled || KlinePythonBridge.shared.isReady else { return }
         var targets: [MetaItem] = []
         for m in metas {
             guard !inFlight.contains(m.id) else { continue }
@@ -342,6 +356,8 @@ final class MarketRowCache: ObservableObject {
     func prefetchPrioritized(high: [MetaItem], low: [MetaItem]) {
         // 本方法本身在 MainActor：先在主线程做 inFlight 去重，切到后台后不能再碰 inFlight。
         guard !high.isEmpty || !low.isEmpty else { return }
+        guard DebugPerfSwitches.chain1PrefetchEnabled else { return }
+        guard DebugPerfSwitches.chain4EngineWarmupEnabled || KlinePythonBridge.shared.isReady else { return }
         var highTargets: [MetaItem] = []
         for m in high {
             guard !inFlight.contains(m.id) else { continue }
@@ -392,10 +408,19 @@ final class MarketRowCache: ObservableObject {
             let chunk = Array(targets[start..<end])
             let requests = chunk.map { (metaID: $0.id, limit: lookback) }
             let barsByMeta = read(requests)
-            for m in chunk {
-                let arr = Array((barsByMeta[m.id] ?? []).reversed())
+            if DebugPerfSwitches.chain2RowNotifyEnabled {
+                // 链路 2 开启（现行行为）：批内逐只回主线程回写并逐只通知 UI 刷新
+                for m in chunk {
+                    let arr = Array((barsByMeta[m.id] ?? []).reversed())
+                    Task { @MainActor in
+                        MarketRowCache.shared.applyPrefetchedBars(metaID: m.id, bars: arr, label: label, verbose: verbose)
+                    }
+                }
+            } else {
+                // 链路 2 关闭：整批一次回主线程回写，批末只发一次 objectWillChange
+                let entries = chunk.map { (metaID: $0.id, bars: Array((barsByMeta[$0.id] ?? []).reversed())) }
                 Task { @MainActor in
-                    MarketRowCache.shared.applyPrefetchedBars(metaID: m.id, bars: arr, label: label, verbose: verbose)
+                    MarketRowCache.shared.applyPrefetchedBarsBatch(entries, label: label, verbose: verbose)
                 }
             }
             start = end
@@ -405,6 +430,13 @@ final class MarketRowCache: ObservableObject {
     /// 预取结果主线程回写（`inFlight` 摘除 + setBars + 快照入队 + 逐只刷新）。
     /// 与 `runEngineBatches` 配对：读取在后台、写入在主线程。
     private func applyPrefetchedBars(metaID: Int, bars: [KlineItem], label: String, verbose: Bool) {
+        applyPrefetchedBarsItem(metaID: metaID, bars: bars, label: label, verbose: verbose)
+        // 逐只刷新：用户能看到行一个个出来，置顶先行
+        objectWillChange.send()
+    }
+
+    /// 单只回写实现（不发 UI 通知，由调用方决定逐只发还是批末发）
+    private func applyPrefetchedBarsItem(metaID: Int, bars: [KlineItem], label: String, verbose: Bool) {
         inFlight.remove(metaID)
         rows[metaID]?.setBars(bars)
         if bars.isEmpty {
@@ -414,7 +446,15 @@ final class MarketRowCache: ObservableObject {
         }
         // 阶段 C：将该标的加入 Python 快照计算 pending 队列（批量 debounce）
         enqueuePythonSnapshot(metaID: metaID, bars: bars)
-        // 逐只刷新：用户能看到行一个个出来，置顶先行
+    }
+
+    /// 链路 2 关闭时的批量回写：整批写完只发一次 UI 刷新通知
+    private func applyPrefetchedBarsBatch(_ entries: [(metaID: Int, bars: [KlineItem])],
+                                          label: String, verbose: Bool) {
+        guard !entries.isEmpty else { return }
+        for e in entries {
+            applyPrefetchedBarsItem(metaID: e.metaID, bars: e.bars, label: label, verbose: verbose)
+        }
         objectWillChange.send()
     }
 

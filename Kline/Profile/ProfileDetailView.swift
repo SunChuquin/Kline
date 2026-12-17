@@ -85,6 +85,8 @@ struct ProfileDetailView: View {
     @ObservedObject private var marketRows = MarketRowCache.shared
     /// 调试日志写入开关（持久化，默认关闭）
     @ObservedObject private var debugLogConfig = DebugLogConfigStore.shared
+    /// 启动性能对比开关（持久化，默认全部开启）
+    @ObservedObject private var debugPerfConfig = DebugPerfConfigStore.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -356,6 +358,59 @@ struct ProfileDetailView: View {
                                   titleFontSize: 16,
                                   subtitleFontSize: 12,
                                   accessibilityIdentifier: "profile.debug.fileLogging.toggle")
+            }
+
+            // 启动性能对比开关：默认全部开启（保持现行行为），关闭某项后重启 App 对比启动流畅度
+            settingsCard("性能对比开关（默认开启，关闭后重启生效）") {
+                SettingsToggleRow(title: "链路1 启动预取",
+                                  subtitle: "启动时主动预取自选全部分组与全市场预热；关闭后不做主动预取（行情数值不加载）",
+                                  isOn: $debugPerfConfig.chain1PrefetchEnabled,
+                                  minHeight: 64,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.debug.perf.chain1.toggle")
+                insetDivider
+                SettingsToggleRow(title: "链路2 逐行刷新",
+                                  subtitle: "每回写一只标的立即触发整页 UI 刷新；关闭后改为每批合并通知一次",
+                                  isOn: $debugPerfConfig.chain2RowNotifyEnabled,
+                                  minHeight: 64,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.debug.perf.chain2.toggle")
+                insetDivider
+                SettingsToggleRow(title: "链路3 Python 快照",
+                                  subtitle: "行情字段的 Python 快照计算（含主线程 JSON 编解码）；关闭后跳过计算，数值列显示 -",
+                                  isOn: $debugPerfConfig.chain3SnapshotEnabled,
+                                  minHeight: 64,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.debug.perf.chain3.toggle")
+                insetDivider
+                SettingsToggleRow(title: "链路4 引擎预热",
+                                  subtitle: "启动加载引擎并空跑 tdx_eval 预热 + 未就绪首轮预取；关闭后跳过预热，等引擎就绪再首次预取",
+                                  isOn: $debugPerfConfig.chain4EngineWarmupEnabled,
+                                  minHeight: 64,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.debug.perf.chain4.toggle")
+                insetDivider
+                SettingsToggleRow(title: "链路6 增量库扫描",
+                                  subtitle: "启动对 tdx_live.db 做整文件 SHA-256 与行数/日期区间统计；关闭后仅用文件大小/修改时间做快速指纹",
+                                  isOn: $debugPerfConfig.chain6LiveScanEnabled,
+                                  minHeight: 64,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.debug.perf.chain6.toggle")
             }
 
             settingsCard("调试入口") {
