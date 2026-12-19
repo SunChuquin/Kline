@@ -2,6 +2,11 @@
 """
 tdx_parser.py —— 通达信 hsjday + gbbq → 前复权 tdx.db 全自动生成
 
+联网约定：
+  · 本脚本内所有下载/请求（通达信版本检查、hsjday.zip、gbbq.zip、腾讯名称接口）
+    固定直连、始终绕过系统代理与环境变量代理（curl --noproxy '*' / urllib 空 ProxyHandler），
+    不再提供走代理的开关，避免被本机代理配置影响而失败。
+
 数据来源（默认全自动，不再需要人工从通达信导出前复权 txt）：
   1. hsjday.zip（沪深京全量未复权日线 .day，32 字节/条）
      页面：https://www.tdx.com.cn/article/vipdata.html
@@ -474,6 +479,14 @@ def sort_like_windows(file_list):
 # 网络 / 数据源版本管理（hsjday.zip、gbbq.zip）
 # ============================================================================
 
+# 本脚本所有联网请求固定直连，始终绕过系统代理与代理环境变量：
+#   · curl 显式加 --noproxy '*'（同时覆盖 ~/.curlrc、http_proxy/https_proxy/all_proxy）
+#   · urllib 统一走空 ProxyHandler 的 opener（不读 macOS 系统代理 / 环境变量）
+# 通达信与腾讯行情源直连更稳定；不要再改回走系统代理。
+_CURL_NO_PROXY_ARGS = ['--noproxy', '*']
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _curl_bin():
     return shutil.which('curl.exe') or shutil.which('curl')
 
@@ -483,13 +496,14 @@ def _http_get_text(url: str, timeout: int = 20) -> Optional[str]:
     curl = _curl_bin()
     try:
         if curl:
-            r = subprocess.run([curl, '-sL', '-A', UA, '--max-time', str(timeout), url],
+            r = subprocess.run([curl, '-sL', *_CURL_NO_PROXY_ARGS, '-A', UA,
+                                '--max-time', str(timeout), url],
                                capture_output=True, timeout=timeout + 10)
             if r.returncode == 0 and r.stdout:
                 return r.stdout.decode('utf-8', 'ignore')
         else:
             req = urllib.request.Request(url, headers={'User-Agent': UA})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
                 return resp.read().decode('utf-8', 'ignore')
     except Exception as e:
         print(f"  [net] 请求失败 {url}: {e}")
@@ -500,12 +514,13 @@ def _http_head(url: str, timeout: int = 20) -> Optional[Dict[str, Any]]:
     curl = _curl_bin()
     try:
         if curl:
-            r = subprocess.run([curl, '-sIL', '-A', UA, '--max-time', str(timeout), url],
+            r = subprocess.run([curl, '-sIL', *_CURL_NO_PROXY_ARGS, '-A', UA,
+                                '--max-time', str(timeout), url],
                                capture_output=True, timeout=timeout + 10)
             text = r.stdout.decode('iso-8859-1', 'ignore') if r.stdout else ''
         else:
             req = urllib.request.Request(url, method='HEAD', headers={'User-Agent': UA})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
                 text = 'HTTP/1.1 200 OK\r\n' + '\r\n'.join(
                     f'{k}: {v}' for k, v in resp.headers.items())
     except Exception:
@@ -536,13 +551,13 @@ def _download_file(url: str, dest: str, timeout: int = 900) -> Tuple[int, float]
     curl = _curl_bin()
     ok = False
     if curl:
-        r = subprocess.run([curl, '-sSL', '--fail', '--retry', '2', '-A', UA,
-                            '--max-time', str(timeout), '-o', part, url])
+        r = subprocess.run([curl, '-sSL', *_CURL_NO_PROXY_ARGS, '--fail', '--retry', '2',
+                            '-A', UA, '--max-time', str(timeout), '-o', part, url])
         ok = (r.returncode == 0 and os.path.isfile(part))
     else:
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA})
-            with urllib.request.urlopen(req, timeout=timeout) as resp, open(part, 'wb') as f:
+            with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp, open(part, 'wb') as f:
                 shutil.copyfileobj(resp, f, 1 << 20)
             ok = True
         except Exception as e:
@@ -675,7 +690,14 @@ def _extract_hsjday_zip(zip_path: str, dest_dir: str, marker: dict) -> Tuple[int
     with zipfile.ZipFile(zip_path) as z:
         names = z.namelist()
         for i, name in enumerate(names, 1):
-            z.extract(name, tmp)
+            # 通达信 zip 内部用 Windows 反斜杠路径（如 sh\lday\sh600010.day），
+            # macOS/Linux 上需规范化为 '/' 才能解出 sh/lday/ 目录结构
+            norm = name.replace('\\', '/').lstrip('/')
+            if norm and not norm.endswith('/') and '..' not in norm.split('/'):
+                target = os.path.join(tmp, *norm.split('/'))
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with z.open(name) as src, open(target, 'wb') as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
             if i % 3000 == 0:
                 print(f"  [hsjday] 解压 {i}/{len(names)} ...", flush=True)
     _write_json(os.path.join(tmp, '.hsjday_source.json'), marker)
@@ -1231,7 +1253,7 @@ def _fetch_tencent_names(codes: List[Tuple[str, str]], batch_size: int = NAME_BA
             try:
                 url = TENCENT_QT_URL + ','.join(m + c for m, c in batch)
                 req = urllib.request.Request(url, headers={'User-Agent': UA})
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
                     raw = resp.read()
                 return _parse_tencent_quote_names(raw.decode('gbk', 'ignore')), None
             except Exception as e:
