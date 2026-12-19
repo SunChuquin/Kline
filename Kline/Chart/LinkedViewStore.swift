@@ -2,10 +2,12 @@
 //  LinkedViewStore.swift
 //  Kline
 //
-//  联动视图配置（按标的持久记忆）：
-//  保存「打开某标的时，联动视图的数量、以及每个视图各自的(标的,周期)」，
-//  落地到沙盒 Documents/LinkedViews.json。首次使用某标的无记录时，
-//  默认 2 个视图：左视图=当前标的·日线，右视图=当前标的·周线。
+//  联动视图配置（全局只存一套，不按标的区分）：
+//  - 持久化「视图数量 + 每个视图选择的周期」到沙盒 Documents/LinkedViews.json；
+//    每格的标的/名称/代码/类型不持久化，运行时统一跟随当前打开的标的。
+//  - 首次无文件时默认 2 个视图：日线 + 周线。
+//  - 各视图的可见 K 线数不再在此按标的记忆，改由 K 线设置中按周期配置
+//    （ChartConfigStore.visibleCount(for:)）。
 //
 //  Created by 孙楚昆 on 2026/8/31.
 //
@@ -25,7 +27,8 @@ enum LinkedViewCount: Int, CaseIterable, Identifiable, Codable {
     var label: String { "\(rawValue) 个视图" }
 }
 
-/// 单个联动视图的配置：该视图显示的 (标的, 周期)。每视图可独立选择。
+/// 单个联动视图的配置：该视图显示的 (标的, 周期)。
+/// 标的/名称/代码/类型由当前主标的实时填充，不写入持久化文件；持久化只记 index + period。
 struct LinkedViewConfig: Codable, Identifiable, Hashable {
     /// 视图下标（0-based），用于稳定标识
     var index: Int
@@ -70,27 +73,22 @@ final class LinkedTileDataSlot {
     var inFlightStart: Date?
 }
 
-/// 联动视图缩放持久化 key：跟随「视图内容 (标地, 周期)」而非视图下标。
-/// 这样删除/排序联动视图、重排 index 时，缩放级别仍跟着那个 (标地, 周期) 走，不会错位。
-struct LinkedZoomKey: Codable, Hashable {
-    let owner: Int
-    let meta: Int
-    let period: KlinePeriod
+/// 联动布局持久化结构：全局唯一一套（视图数量 = periods.count，每格只存周期）
+private struct LinkedLayoutFile: Codable {
+    var schemaVersion: Int
+    var periods: [KlinePeriod]
 }
 
-/// 按「当前打开的主标的 metaID」记忆该标的的联动视图配置
+/// 联动视图配置仓库：全局单套布局（视图数量 + 各格周期），每格标的跟随当前打开标的
 final class LinkedViewStore: ObservableObject {
     static let shared = LinkedViewStore()
 
-    /// key = 打开的主标的 metaID；value = 该标的的联动视图配置数组
-    @Published private(set) var configs: [Int: [LinkedViewConfig]] = [:]
+    /// 默认 2 视图：日线 + 周线
+    static let defaultPeriods: [KlinePeriod] = [.daily, .weekly]
+    private static let currentSchema = 2
 
-    /// 各联动视图保存的可见K线数（缩放级别）。**刻意不用 @Published**：
-    /// 双指缩放时 visibleCount 高频变化，若发布会每帧触发整页（含重型K线图）重绘。
-    /// 只做静默落盘，视图身份用 .id 重建时从磁盘读回。
-    private var zooms: [LinkedZoomKey: CGFloat] = [:]
-    /// 缩放落盘的防抖任务（0.5s 内多次变化合并为一次写盘）
-    private var zoomWriteWorkItem: DispatchWorkItem?
+    /// 全局联动布局：下标 = 视图 index，长度 = 视图数量，元素 = 该格周期
+    @Published private(set) var periods: [KlinePeriod] = LinkedViewStore.defaultPeriods
 
     /// 进程内全局的 tile 数据槽。key = (ownerMetaID, tileIndex)。
     /// series/isLoading/inFlight 都挂在这，彻底解耦单个 SwiftUI tile 实例的生命周期。
@@ -178,226 +176,89 @@ final class LinkedViewStore: ObservableObject {
         objectWillChange.send()
     }
 
-    /// 关联到某个主标的的联动视图配置文件（沙盒 Documents/LinkedViews.json）
+    // MARK: - 持久化（Documents/LinkedViews.json：全局单套布局）
+
     private var fileURL: URL {
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("LinkedViews.json")
     }
 
-    /// 联动视图缩放级别文件（沙盒 Documents/LinkedZooms.json）
-    private var zoomFileURL: URL {
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("LinkedZooms.json")
-    }
-
     private init() {
         loadFromDisk()
-        loadZoomsFromDisk()
     }
-
-    /// 联动视图缩放级别：返回该 (owner, 标地, 周期) 保存过的可见K线数；
-    /// 从未保存 → **多图默认可见数**（见 `defaultZoom(owner:)`，即"单图默认 ÷ 视图数量"）。
-    func zoom(owner: Int, meta: Int, period: KlinePeriod) -> CGFloat {
-        zooms[LinkedZoomKey(owner: owner, meta: meta, period: period)] ?? defaultZoom(owner: owner)
-    }
-
-    /// 多图默认可见 K 线数 = **单图默认可见数 ÷ 本标的联动视图数量**，取整数（截断）。
-    /// 分子取自 `KlineChartView.defaultVisibleCount`、分母取自当前视图数量，**不写死 100/x**；
-    /// 下限 20 与图表侧可见数下限（`KlineChartView` onAppear 的 clamp）一致。
-    /// - Parameter owner: 主标的 metaID
-    func defaultZoom(owner: Int) -> CGFloat {
-        let viewCount = max(1, configs[owner]?.count ?? LinkedViewCount.two.rawValue)
-        let divided = Int(KlineChartView.defaultVisibleCount) / viewCount   // 整数除法 = 取整数（截断）
-        return CGFloat(max(20, divided))
-    }
-
-    /// 清除某 (owner, 标的, 周期) 的缩放记忆，恢复**该内容的多图默认可见数**（单视图重置用），立即落盘。
-    /// 与整组 reset 清光 owner 缩放不同，这里只清目标内容键，其余视图/内容的缩放记忆保留
-    func removeZoom(owner: Int, meta: Int, period: KlinePeriod) {
-        let key = LinkedZoomKey(owner: owner, meta: meta, period: period)
-        guard zooms[key] != nil else { return }
-        zooms[key] = nil
-        if let data = try? JSONEncoder().encode(zooms) {
-            try? data.write(to: zoomFileURL, options: .atomic)
-        }
-    }
-
-    /// 记录联动视图缩放级别：最新值立即写入内存（供视图读取），磁盘写入做 0.5s 防抖，
-    /// 连续变化只合并成一次落盘，避免缩放过程中逐帧编码/写文件造成无谓擦写与卡顿。
-    func setZoom(_ value: CGFloat, owner: Int, meta: Int, period: KlinePeriod) {
-        let rounded = value.rounded()
-        let key = LinkedZoomKey(owner: owner, meta: meta, period: period)
-        guard zooms[key] != rounded else { return }
-        zooms[key] = rounded
-        // 取消上一次待写盘任务（若手势未停），重新计时
-        zoomWriteWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            if let data = try? JSONEncoder().encode(self.zooms) {
-                try? data.write(to: self.zoomFileURL, options: .atomic)
-            }
-        }
-        zoomWriteWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
-    }
-
-    private func loadZoomsFromDisk() {
-        guard let data = try? Data(contentsOf: zoomFileURL),
-              let decoded = try? JSONDecoder().decode([LinkedZoomKey: CGFloat].self, from: data) else {
-            zooms = [:]
-            return
-        }
-        zooms = decoded
-    }
-
-    // MARK: - 读取 / 写入
 
     private func loadFromDisk() {
         guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([Int: [LinkedViewConfig]].self, from: data) else {
-            configs = [:]
+              let file = try? JSONDecoder().decode(LinkedLayoutFile.self, from: data),
+              file.periods.count >= LinkedViewCount.two.rawValue,
+              file.periods.count <= LinkedViewCount.four.rawValue else {
+            // 无文件 / 旧格式（按标的 metaID 的字典结构）→ 重置为默认全局布局并落盘
+            periods = Self.defaultPeriods
+            saveToDisk()
             return
         }
-        configs = decoded
+        periods = file.periods
     }
 
     private func saveToDisk() {
-        if let data = try? JSONEncoder().encode(configs) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
+        let file = LinkedLayoutFile(schemaVersion: Self.currentSchema, periods: periods)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(file) else { return }
+        try? data.write(to: fileURL, options: .atomic)
     }
 
-    /// 取某主标的当前的联动视图配置。无记录时创建默认：2 个视图（日线/周线，标的=该主标的），并立即落盘。
-    ///
-    /// ⚠️ 返回值**强制按 LinkedViewConfig.index 升序排序**。这是消除「信息栏按数组 offset 渲染、
-    /// 图表 ForEach 按 element.index 保持 identity」之间错位的根本措施：一旦 JSON 读写或
-    /// append/remove 操作导致数组内顺序漂移，信息栏显示的（按 offset 取）周期/代码就会和
-    /// 真实渲染的 chartSeries（按 identity 匹配到的旧 @State 缓存）对不上，表现为"日线
-    /// 标签实际显示周线数据，但 DB 数据本身没错"。统一 index 排序后，数组 offset 恒等
-    /// 于 element.index，信息栏与图表永远一一对应。
-    ///
-    /// - Parameters:
-    ///   - metaID: 主标的 ID
-    ///   - nameHint: 主标的 (name, code, type) 信息，由调用方（当前详情页/当前 tile 视图）传入；
-    ///     用于首次初始化时填充默认视图，以及**修复旧版遗留空数据**（旧版 currentName 有自引用 bug，
-    ///     生成的默认视图 name/code/type 全空，导致信息栏代码永远不显示）
+    // MARK: - 读取（纯推导：标的跟随当前打开标的）
+
+    /// 当前标的的联动视图配置：由全局 periods + 当前主标的（metaID/nameHint）实时拼装
     func configs(for metaID: Int,
                  nameHint: (name: String, code: String, type: String)? = nil) -> [LinkedViewConfig] {
-        if var existing = configs[metaID], !existing.isEmpty {
-            // 旧数据补丁：任意元素 name/code 为空时用 hint 补齐，并立即回写磁盘
-            if let hint = nameHint, existing.contains(where: { $0.name.isEmpty || $0.code.isEmpty || $0.type.isEmpty }) {
-                for i in existing.indices {
-                    if existing[i].name.isEmpty { existing[i].name = hint.name }
-                    if existing[i].code.isEmpty { existing[i].code = hint.code }
-                    if existing[i].type.isEmpty { existing[i].type = hint.type }
-                }
-                existing.sort { $0.index < $1.index }
-                configs[metaID] = existing
-                saveToDisk()
-                return existing
+        let name = nameHint?.name ?? ""
+        let code = nameHint?.code ?? ""
+        let type = nameHint?.type ?? ""
+        return periods.enumerated().map { idx, period in
+            LinkedViewConfig(index: idx, metaID: metaID,
+                             name: name, code: code, type: type, period: period)
+        }
+    }
+
+    // MARK: - 修改
+
+    /// 设置联动视图数量（2/3/4）：扩容按 KlinePeriod.allCases 顺序补周期
+    /// （槽位 0=日线 / 1=周线 / 2=月线 / 3=季线），缩容保留前面的视图；修改后立即落盘（全局生效）
+    func setViewCount(_ count: LinkedViewCount) {
+        var next = periods
+        let target = count.rawValue
+        if next.count < target {
+            let all = KlinePeriod.allCases
+            while next.count < target {
+                let idx = next.count
+                next.append(all.indices.contains(idx) ? all[idx] : .daily)
             }
-            existing.sort { $0.index < $1.index }
-            return existing
+        } else if next.count > target {
+            next = Array(next.prefix(target))
         }
-        let n = nameHint ?? currentName(for: metaID)
-        let def: [LinkedViewConfig] = [
-            LinkedViewConfig(index: 0, metaID: metaID, name: n.0, code: n.1, type: n.2, period: .daily),
-            LinkedViewConfig(index: 1, metaID: metaID, name: n.0, code: n.1, type: n.2, period: .weekly),
-        ]
-        configs[metaID] = def
-        saveToDisk()
-        return def
-    }
-
-    /// 覆盖保存某主标的的联动视图配置（保留 tail 与关节/替换都传完整数组）。
-    /// 保存前强制按 element.index 升序排序，保证落盘 JSON 顺序与渲染顺序一致。
-    func setConfigs(_ views: [LinkedViewConfig], for metaID: Int) {
-        let sorted = views.sorted { $0.index < $1.index }
-        configs[metaID] = sorted
+        guard next != periods else { return }
+        periods = next
         saveToDisk()
     }
 
-    /// 更新某主标的的第 index 个视图配置（按元素 index 字段匹配位置，不信任数组下标顺序）
-    func updateView(_ view: LinkedViewConfig, for metaID: Int) {
-        var cur = configs(for: metaID)
-        if let matchIdx = cur.firstIndex(where: { $0.index == view.index }) {
-            cur[matchIdx] = view
-        } else {
-            cur.append(view)
+    /// 修改某一格的周期（联动副图一滑动切周期）：全局持久化
+    func setPeriod(_ period: KlinePeriod, forIndex index: Int) {
+        guard periods.indices.contains(index), periods[index] != period else { return }
+        var next = periods
+        next[index] = period
+        periods = next
+        saveToDisk()
+    }
+
+    /// 重置为默认配置：默认 2 视图（日线/周线）；全局分隔线位置清空（按均分显示）
+    func reset() {
+        if periods != Self.defaultPeriods {
+            periods = Self.defaultPeriods
+            saveToDisk()
         }
-        cur.sort { $0.index < $1.index }
-        configs[metaID] = cur
-        saveToDisk()
-    }
-
-    /// 清空某主标的的联动视图配置（重置：恢复默认 2 视图 + 均分布局宽度）
-    func reset(for metaID: Int,
-               nameHint: (name: String, code: String, type: String)? = nil) {
-        configs[metaID] = nil
-        // 一并清掉该标的的联动缩放记忆
-        for key in zooms.keys where key.owner == metaID { zooms[key] = nil }
-        // 重置联动视图分隔线布局宽度：dualSplitPositions 是全局共享的，
-        // reset 后视图数量回到 2（默认），旧的 3/4 视图分隔线位置如果不清理，
-        // 用户下次切回 3/4 视图时 dualDividers(for:) 会因 count 匹配直接返回旧值，
-        // 而非默认均分，表现为"重置了视图数量但宽度没有重置"。
-        // 置空后 dualDividers(for:) 会因长度不匹配自动重建为均分。
         ChartConfigStore.shared.dualSplitPositions = []
-        _ = configs(for: metaID, nameHint: nameHint)   // 触发默认重建并落盘
-    }
-
-    /// 删除一个视图（数量 2→1 时保留最小为 2，因最少 2 个视图）
-    func removeView(at index: Int, for metaID: Int,
-                    nameHint: (name: String, code: String, type: String)? = nil) {
-        var cur = configs(for: metaID, nameHint: nameHint)
-        cur.sort { $0.index < $1.index }
-        guard index < cur.count, cur.count > 2 else { return }
-        cur.remove(at: index)
-        // 重排 index
-        for i in cur.indices { cur[i].index = i }
-        configs[metaID] = cur
-        saveToDisk()
-    }
-
-    /// 数量控制：把某主标的强制为指定视图数量（不足补默认、多余裁剪）。
-    /// 新增视图继承 nameHint（优先）或 cur.first（次优先）的 name/code/type，保证新视图代码非空
-    func setViewCount(_ count: LinkedViewCount, for metaID: Int,
-                      nameHint: (name: String, code: String, type: String)? = nil) {
-        var cur = configs(for: metaID, nameHint: nameHint)
-        cur.sort { $0.index < $1.index }
-        let countChanged = cur.count != count.rawValue
-        if cur.count < count.rawValue {
-            // 补到目标数量的默认视图（后面补齐的用未占用周期）
-            let periods = KlinePeriod.allCases
-            while cur.count < count.rawValue {
-                let idx = cur.count
-                let p = periods.indices.contains(idx) ? periods[idx] : .daily
-                let name = nameHint.map { ($0.name, $0.code, $0.type) } ?? displayInfo(of: cur.first)
-                cur.append(LinkedViewConfig(index: idx, metaID: metaID, name: name.0, code: name.1, type: name.2, period: p))
-            }
-        } else if cur.count > count.rawValue {
-            // 裁剪到目标数量（保留前面的）
-            cur = Array(cur.prefix(count.rawValue))
-        }
-        // 重排 index，保证连续性
-        for i in cur.indices { cur[i].index = i }
-        configs[metaID] = cur
-        saveToDisk()
-        // 视图数量变化 → 清掉本标的的缩放记忆：各格的默认可见数（= 单图默认 ÷ 视图数量）随之改变，
-        // 沿用旧记忆值会让"改数量后仍显示旧根数"。清掉后 `zoom()` 立刻回落到新默认，
-        // 各格图表在 `initialVisibleCount` 变化时立即应用（见 KlineChartView 的 onChange）→ 改动即时生效。
-        // 代价：本标的手动缩放记忆在布局变更时被清除（用户已确认接受）。
-        if countChanged {
-            let hadZoom = zooms.keys.contains { $0.owner == metaID }
-            for key in zooms.keys where key.owner == metaID { zooms[key] = nil }
-            if hadZoom { saveZoomsToDisk() }
-        }
-    }
-
-    /// 缩放记忆落盘（与 `setZoom` 的防抖写盘同格式；这里用于需要立即生效的场景）
-    private func saveZoomsToDisk() {
-        if let data = try? JSONEncoder().encode(zooms) {
-            try? data.write(to: zoomFileURL, options: .atomic)
-        }
     }
 
     // MARK: - 辅助
@@ -408,18 +269,5 @@ final class LinkedViewStore: ObservableObject {
         guard let cur = candidates.firstIndex(where: { $0.id == view.metaID }) else { return false }
         let t = cur + dir
         return t >= 0 && t < candidates.count
-    }
-
-    private func currentName(for metaID: Int) -> (String, String, String) {
-        // 优先用配置里已有的名称兜底（避免跨标的命名错误）
-        if let cur = configs[metaID], let first = cur.first {
-            return (first.name, first.code, first.type)
-        }
-        return ("", "", "")
-    }
-
-    private func displayInfo(of view: LinkedViewConfig?) -> (String, String, String) {
-        guard let view else { return ("", "", "") }
-        return (view.name, view.code, view.type)
     }
 }

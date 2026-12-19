@@ -50,6 +50,34 @@ final class ChartConfigStore: ObservableObject {
             }
         }
     }
+    /// 各周期可见 K 线数量（K 线设置「K线数量」下拉，全局持久化、与标的无关）
+    @Published var visibleCountByPeriod: [KlinePeriod: Int] = [:] {
+        didSet {
+            var box: [String: Int] = [:]
+            for (period, count) in visibleCountByPeriod {
+                box[period.rawValue] = count
+            }
+            if let data = try? JSONEncoder().encode(box) {
+                UserDefaults.standard.set(data, forKey: Self.visibleCountByPeriodKey)
+            }
+        }
+    }
+    /// 某周期当前配置的可见 K 线数量（未设置过 → 默认 100）
+    func visibleCountOption(for period: KlinePeriod) -> Int {
+        visibleCountByPeriod[period] ?? Self.defaultVisibleCountOption
+    }
+    /// 某周期当前配置的可见 K 线数量（CGFloat，供图表初始化）
+    func visibleCount(for period: KlinePeriod) -> CGFloat {
+        CGFloat(visibleCountOption(for: period))
+    }
+    /// 设置某周期的可见 K 线数量（仅接受下拉候选值 20~120 步进 10）
+    func setVisibleCount(_ count: Int, for period: KlinePeriod) {
+        guard Self.visibleCountOptions.contains(count),
+              visibleCountOption(for: period) != count else { return }
+        var next = visibleCountByPeriod
+        next[period] = count
+        visibleCountByPeriod = next
+    }
     // 主图自定义指标（按周期独立）
     @Published var activeCustomByPeriod: [KlinePeriod: UUID] = [:]
     /// 当前周期激活的自定义指标 id
@@ -83,6 +111,11 @@ final class ChartConfigStore: ObservableObject {
     static let displaySettingsKey = "kline.config.displaySettings"
     /// UserDefaults 键：悬浮按钮显示开关（默认 false）
     static let showFloatingAccessoryKey = "kline.config.showFloatingAccessory"
+    /// UserDefaults 键：各周期可见 K 线数量（全局，与标的无关）
+    static let visibleCountByPeriodKey = "kline.config.visibleCountByPeriod"
+    /// K 线数量下拉候选（20、30、...、120）
+    static let visibleCountOptions: [Int] = Array(stride(from: 20, through: 120, by: 10))
+    static let defaultVisibleCountOption = 100
 
     /// 取 N 个视图的分隔线位置；长度不足时补齐到 N-1 个（默认均分）
     func dualDividers(for count: Int) -> [Double] {
@@ -149,6 +182,16 @@ final class ChartConfigStore: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: Self.displaySettingsKey),
            let ds = try? JSONDecoder().decode(ChartDisplaySettings.self, from: data) {
             displaySettings = ds
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.visibleCountByPeriodKey),
+           let box = try? JSONDecoder().decode([String: Int].self, from: data) {
+            var loaded: [KlinePeriod: Int] = [:]
+            for (raw, count) in box {
+                guard let period = KlinePeriod(rawValue: raw),
+                      Self.visibleCountOptions.contains(count) else { continue }
+                loaded[period] = count
+            }
+            visibleCountByPeriod = loaded
         }
         subTop.kind = "CDJ"
         subBottom.kind = "COL"

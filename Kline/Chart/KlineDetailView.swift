@@ -27,10 +27,6 @@ final class DetailRouter: ObservableObject {
 
     /// 从列表打开：记录候选列表与当前位置，便于第二副图左右滑动切换标的
     func open(_ item: MetaItem, in list: [MetaItem]) {
-        // 打开标的默认进入联动多图：提前建好该标的的联动视图配置（首次默认 2 视图：日线/周线），
-        // 避免详情页首帧 body 里 configs(for:) 建档写 @Published 触发「Modifying state during view update」
-        _ = LinkedViewStore.shared.configs(for: item.id,
-                                           nameHint: (item.name, item.code, item.type))
         navItems = list
         navIndex = list.firstIndex(where: { $0.id == item.id }) ?? 0
         self.item = item
@@ -44,6 +40,14 @@ final class DetailRouter: ObservableObject {
         let next = navItems[i]
         item = next
         return next
+    }
+
+    /// 直接选中某标的（搜索切换）：同步 item，若在候选列表中则同步 navIndex
+    func select(_ next: MetaItem) {
+        item = next
+        if let i = navItems.firstIndex(where: { $0.id == next.id }) {
+            navIndex = i
+        }
     }
 
     /// 查询某方向是否可切换（-1 上一个 / +1 下一个），用于副图滑动提示
@@ -118,6 +122,12 @@ struct MainZoomButtonState: Equatable {
     var accessibilityLabel: String = "放大主图"
 }
 
+/// K 线设置「K线数量」下拉候选项（20/30/.../120）
+private struct VisibleCountOption: Identifiable, Hashable {
+    let value: Int
+    var id: Int { value }
+}
+
 struct KlineDetailView: View {
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var detailRouter = DetailRouter.shared
@@ -183,38 +193,51 @@ struct KlineDetailView: View {
     /// 这也是项目既有规范（见 SimCondListView 注释「同一视图不叠多个 presentation modifier」）。
     @State private var activeSettingsPicker: SettingsPicker?
 
-    /// 设置面板的三个选择器种类（单值驱动唯一浮层）
-    private enum SettingsPicker: Int, Identifiable, Equatable {
-        case period, viewCount, chartStyle
-        var id: Int { rawValue }
+    /// 设置面板的选择器种类（单值驱动唯一浮层）
+    private enum SettingsPicker: Identifiable, Equatable {
+        case period
+        case viewCount
+        case chartStyle
+        case visibleCount(KlinePeriod)
+        var id: String {
+            switch self {
+            case .period: return "period"
+            case .viewCount: return "viewCount"
+            case .chartStyle: return "chartStyle"
+            case .visibleCount(let period): return "visibleCount.\(period.rawValue)"
+            }
+        }
     }
 
     /// 当前选中的设置分类（左侧导航）
     @State private var selectedSettingsSection: SettingsSection = .general
 
     /// 设置分类（左导航项，顺序即展示顺序）。
-    /// 目前现有配置只覆盖「通用」「显示」两类；其余分类待有对应配置项后再加，避免造假设置。
     private enum SettingsSection: String, CaseIterable, Identifiable, Equatable {
         case general
         case display
+        case visibleCount
 
         var id: String { rawValue }
         var title: String {
             switch self {
             case .general: return "通用"
             case .display: return "显示"
+            case .visibleCount: return "K线数量"
             }
         }
         var subtitle: String {
             switch self {
             case .general: return "行情周期与联动视图数量"
             case .display: return "K 线样式与图层显示"
+            case .visibleCount: return "各周期可见的 K 线根数（与标的无关）"
             }
         }
         var icon: String {
             switch self {
             case .general: return "slider.horizontal.3"
             case .display: return "eye"
+            case .visibleCount: return "chart.bar"
             }
         }
     }
@@ -277,12 +300,11 @@ struct KlineDetailView: View {
     /// 单图：主 series 查询结束（`isLoading` 落回 false）即可；
     /// 联动：还要等全部 tile 各自的共享数据槽跑完首屏加载（tile 在 HStack 中全部立即出现，
     /// 槽位由其 loadData 创建，故「槽位缺失」只可能是刚进入联动的那一两帧，按未加载处理）。
-    /// ⚠️ 只读 `configs` / `tileData`，不调用会写 @Published 与落盘的 `configs(for:nameHint:)`
-    /// （本属性在 body 期求值，写状态会触发「Modifying state during view update」）
+    /// ⚠️ 只读 `configs` / `tileData`；`configs(for:nameHint:)` 已改为纯推导（不写 @Published、不落盘）
     private var isDetailViewLoaded: Bool {
         guard !isLoading, !drillInLoading else { return false }
         guard effectiveDual else { return true }
-        let views = linkedStore.configs[item.id] ?? []
+        let views = linkedStore.configs(for: item.id, nameHint: (item.name, item.code, item.type))
         guard !views.isEmpty else { return false }
         return views.allSatisfy { v in
             linkedStore.tileData[LinkedTileDataKey(ownerMetaID: item.id, tileIndex: v.index)]?.isLoading == false
@@ -303,14 +325,13 @@ struct KlineDetailView: View {
         }
     }
 
-    /// 当前标的的联动视图数量（用于设置页下拉勾选；无记录时默认 2 视图）。
-    /// 传 nameHint：首次初始化/修复旧数据时，把主标的 name/code/type 同步写入 2 个默认视图
+    /// 当前标的的联动视图数量（全局联动布局；无记录时默认 2 视图）
     private var linkedViewCount: LinkedViewCount {
         let hint = (name: item.name, code: item.code, type: item.type)
         return LinkedViewCount(rawValue: linkedStore.configs(for: item.id, nameHint: hint).count) ?? .two
     }
 
-    /// 当前标的的联动视图配置（用于信息栏列出各视图代码+周期）
+    /// 当前标的的联动视图配置（全局周期布局 + 当前主标的填充，用于信息栏列出各视图代码+周期）
     private var linkedViews: [LinkedViewConfig] {
         let hint = (name: item.name, code: item.code, type: item.type)
         return linkedStore.configs(for: item.id, nameHint: hint)
@@ -524,6 +545,7 @@ struct KlineDetailView: View {
                     searchText = ""
                     searchFocused = false
                     // 切换到搜索选中的标的并重新加载数据
+                    detailRouter.select(result)
                     item = result
                     loadData()
                 }
@@ -1043,8 +1065,8 @@ struct KlineDetailView: View {
     /// 联动信息栏：按视图数分格（与主图分隔线位置对齐，2/3/4视图均跟随 dualSplitPositions）
     ///
     /// ⚠️ 必须与 dualLinkArea 的 ForEach 完全对齐：两边都按 (offset → 第 N 格 → views[N] → views[N].index)
-    /// 的顺序，然后「portal / 数据 / 渲染」全部用 views[N].index 访问。现在 LinkedViewStore 已在
-    /// configs(for:) / setConfigs 强制按 element.index 升序排序，所以 offset == element.index 恒成立；
+    /// 的顺序，然后「portal / 数据 / 渲染」全部用 views[N].index 访问。LinkedViewStore.configs(for:)
+    /// 按 periods 顺序生成元素（index 恒等于数组下标），所以 offset == element.index 恒成立；
     /// 即便将来出现疏漏未排序，信息栏和 dualLinkArea 读同一个 views 数组的同一 offset，仍能保证
     /// 「显示名=该视图名」「显示周期=该视图 period」「chartSeries=该 tile identity 下的 series」
     /// 三者严格对齐，彻底消除「日线标签实际是周线数据」的错位观感。
@@ -1114,30 +1136,42 @@ struct KlineDetailView: View {
         return periods.indices.contains(slot) ? periods[slot] : .daily
     }
 
-    /// 视图配置是否偏离默认（改过标的或周期）。**按配置计算而非脏标记**：
-    /// 设置页整组重置/改视图数量后各视图回到默认 → 自动变灰，
-    /// 天然满足"排除仅重置联动视图配置的情况"；手动改回默认也会自动变灰
+    /// 视图配置是否偏离默认（周期偏离默认，或该视图信息行内容被拖动过）。
+    /// 标的统一跟随当前主标的，不再参与判定；**按配置计算而非脏标记**：
+    /// 设置页整组重置/改视图数量后各视图回到默认 → 自动变灰；手动改回默认也会自动变灰
     private func isLinkedViewModified(_ v: LinkedViewConfig) -> Bool {
-        // 标的/周期偏离默认，或该视图信息行内容被拖动过 → 重置按钮高亮可点
-        v.metaID != item.id
-            || v.period != defaultLinkedPeriod(slot: v.index)
+        v.period != defaultLinkedPeriod(slot: v.index)
             || linkedStore.isInfoRowPanned(owner: item.id, index: v.index)
     }
 
-    /// 单视图重置：恢复该视图默认配置（主标的 + 槽位默认周期）并清该内容键的缩放记忆。
-    /// 走 updateView（与副图二搜索切标的同一通道），tile 检测到 (metaID, period) 变化
-    /// 自动走加载流程（loading 转圈 = 重置过程反馈），完成后按钮自动变灰
+    /// 单视图重置：恢复该视图默认周期（写回全局联动布局），tile 检测到 period 变化自动走加载流程
+    /// （loading 转圈 = 重置过程反馈），完成后按钮自动变灰
     private func resetLinkedView(_ v: LinkedViewConfig) {
         guard isLinkedViewModified(v) else { return }
-        let hint = (name: item.name, code: item.code, type: item.type)
-        let def = LinkedViewConfig(index: v.index,
-                                   metaID: item.id,
-                                   name: hint.name,
-                                   code: hint.code,
-                                   type: hint.type,
-                                   period: defaultLinkedPeriod(slot: v.index))
-        LinkedViewStore.shared.removeZoom(owner: item.id, meta: def.metaID, period: def.period)
-        LinkedViewStore.shared.updateView(def, for: item.id)
+        LinkedViewStore.shared.setPeriod(defaultLinkedPeriod(slot: v.index), forIndex: v.index)
+    }
+
+    /// 联动 tile 副图二左右滑动切标的：切换当前打开标的（所有联动视图统一跟随）
+    private func switchLinkedMainItem(_ dir: Int) {
+        guard let next = detailRouter.neighbor(dir) else { return }
+        applyLinkedMainItemChange(next)
+    }
+
+    /// 联动 tile 副图二搜索选中标的：切换当前打开标的（所有联动视图统一跟随）
+    private func selectLinkedMainItem(_ meta: MetaItem) {
+        detailRouter.select(meta)
+        applyLinkedMainItemChange(meta)
+    }
+
+    /// 联动模式下切换主标的：清掉旧标的的光标残留 + 切 item（各 tile 按新标的重新建槽加载）
+    private func applyLinkedMainItemChange(_ next: MetaItem) {
+        pinEnabled = false
+        cursorClearToken = UUID()
+        linkSync.cursorDate = nil
+        linkSync.sourceRange = nil
+        linkSync.sourceID = nil
+        linkedCursorTiles.removeAll()
+        item = next
     }
 
     private var chartArea: some View {
@@ -1173,8 +1207,8 @@ struct KlineDetailView: View {
     /// 中间分界线可分条按住拖动，调整对应两视图的宽度；占比持久记忆（config.dualSplitPositions）。
     /// 分界线是独立子视图，拖动时只重画分隔线本身（实时跟随、不重渲染左右图表，也不干扰图表手势），
     /// 松手才一次性把最终比例写入 config，图表随之调整。
-    /// 双联动：按 LinkedViewStore 的配置横向排布 2/3/4 个视图（每个视图独立标的+周期）。
-    /// 视图之间以细分界线分隔；副图一切周期、副图二切标的（由 LinkedKlineTile 内部接管）。
+    /// 双联动：按 LinkedViewStore 的全局布局横向排布 2/3/4 个视图（标的统一跟随当前主标的，每格独立周期）。
+    /// 视图之间以细分界线分隔；副图一切周期（写回全局布局）、副图二切标的（切换当前主标的）。
     /// 2 个视图时「边」开启可拖动分界线调节左视图占比（保持既有功能）；3/4 视图等宽排列、仅显示划分界线。
     private func dualLinkArea() -> some View {
         GeometryReader { geo in
@@ -1245,6 +1279,9 @@ struct KlineDetailView: View {
                         // 多周期联动范围框：所有 tile 共享开关；只有最右侧视图发布初始范围
                         rangeLinkEnabled: rangeLinkEnabled,
                         isRangeBaseTile: isRangeBaseTile,
+                        // 副图二切标的/搜索：切换当前打开标的（所有联动视图统一跟随）
+                        onSwitchMainItem: { dir in switchLinkedMainItem(dir) },
+                        onSelectMainMeta: { meta in selectLinkedMainItem(meta) },
                         showCustomEditor: $showCustomEditor,
                         showSystemEditor: $showSystemEditor,
                         editorOwnerIndex: $editorOwnerIndex,
@@ -1461,6 +1498,19 @@ struct KlineDetailView: View {
                                   isOn: $config.showFloatingAccessory,
                                   accessibilityIdentifier: "kline.settings.floatingAccessory.toggle")
             }
+        case .visibleCount:
+            SettingsGroupCard {
+                VStack(spacing: 0) {
+                    ForEach(Array(KlinePeriod.allCases.enumerated()), id: \.element) { idx, period in
+                        if idx > 0 { SettingsInsetDivider(leadingInset: 20) }
+                        SettingsSelectionRow(title: period.rawValue,
+                                             value: "\(config.visibleCountOption(for: period))") {
+                            DebugLogger.shared.log("[settings] 点击「\(period.rawValue) K线数量」行")
+                            activeSettingsPicker = .visibleCount(period)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1489,14 +1539,24 @@ struct KlineDetailView: View {
                 footerActions: [
                     SelectionPopoverAction(title: "重置为默认配置", isDestructive: true) {
                         DebugLogger.shared.log("[picker] 联动视图数量: 点击重置")
-                        let hint = (name: item.name, code: item.code, type: item.type)
-                        LinkedViewStore.shared.reset(for: item.id, nameHint: hint)
+                        LinkedViewStore.shared.reset()
                     }
                 ],
                 onSelect: { count in
                     DebugLogger.shared.log("[picker] 联动视图数量选择: \(count.rawValue) → \(count.label)")
-                    let hint = (name: item.name, code: item.code, type: item.type)
-                    LinkedViewStore.shared.setViewCount(count, for: item.id, nameHint: hint)
+                    LinkedViewStore.shared.setViewCount(count)
+                },
+                onClose: { activeSettingsPicker = nil }
+            )
+        case .visibleCount(let period):
+            SelectionPopover(
+                title: "\(period.rawValue) K线数量",
+                items: ChartConfigStore.visibleCountOptions.map { VisibleCountOption(value: $0) },
+                selection: VisibleCountOption(value: config.visibleCountOption(for: period)),
+                titleFor: { "\($0.value)" },
+                onSelect: { option in
+                    DebugLogger.shared.log("[picker] \(period.rawValue) K线数量: \(option.value)")
+                    config.setVisibleCount(option.value, for: period)
                 },
                 onClose: { activeSettingsPicker = nil }
             )
@@ -1573,6 +1633,7 @@ struct KlineDetailView: View {
                        },
                        mainLegendPortal: mainLegendPortal,
                        linkSync: linked ? linkSync : nil,
+                       initialVisibleCount: config.visibleCount(for: period),
                        // 单图（含钻取单图）即主格：消费悬浮按钮转圈发出的光标命令
                        isMainTile: true)
             .id(series.sorted)

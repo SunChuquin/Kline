@@ -2,9 +2,9 @@
 //  LinkedKlineTile.swift
 //  Kline
 //
-//  联动多视图中的单个视图块：持有独立(标的,周期)，自行加载该标的该周期的数据，
-//  并渲染 KlineChartView。副图一滑动切周期、副图二滑动切标的（与常规一致），
-//  副图二指标栏最右侧提供 🔍 搜索（覆盖式搜索栏 + 系统键盘）。
+//  联动多视图中的单个视图块：标的统一跟随当前打开标的，周期由联动布局（全局配置）指定；
+//  自行加载该标的该周期的数据并渲染 KlineChartView。副图一滑动切周期（写入全局布局），
+//  副图二滑动/🔍搜索切换当前打开标的（所有视图跟随）。
 //
 //  Created by 孙楚昆 on 2026/8/31.
 //
@@ -15,9 +15,9 @@ import Combine
 
 /// 联动单视图块：负责加载数据 + 渲染图表 + 副图搜索
 struct LinkedKlineTile: View {
-    /// 当前视图的配置（标的 + 周期），父层驱动；变化时本视图重新加载
+    /// 当前视图的配置（标的跟随当前主标的 + 本格周期），父层驱动；变化时本视图重新加载
     var view: LinkedViewConfig
-    /// 所属主标的（用于把本视图的周期/标的变更持久化到该标的名下）
+    /// 当前主标的 metaID（运行时 tile 数据槽 / 信息行拖动标记按它分桶；联动布局持久化不再按标的）
     let ownerMetaID: Int
     /// 历史保留参数：早期左右不对称联动时仅第一个（左）视图据此居中。当前所有视图联动一律居中，
     /// 该值图表内部已不读取，仅沿调用链透传（仍按 v.index == 0 传入以保持调用形态）
@@ -43,6 +43,10 @@ struct LinkedKlineTile: View {
     var rangeLinkEnabled: Bool = false
     /// 是否最右侧视图（初始范围基准视图）：只有它负责发布初始范围
     var isRangeBaseTile: Bool = false
+    /// 副图二左右滑动切标的：上抛父层切换「当前打开标的」（所有联动视图统一跟随）
+    var onSwitchMainItem: ((Int) -> Void)? = nil
+    /// 副图二搜索选中标的：上抛父层切换「当前打开标的」（所有联动视图统一跟随）
+    var onSelectMainMeta: ((MetaItem) -> Void)? = nil
 
     @Binding var showCustomEditor: Bool
     @Binding var showSystemEditor: Bool
@@ -324,50 +328,24 @@ struct LinkedKlineTile: View {
                        // 训练起始日：本格按自身周期聚合到包含起始日的那根 K 线上画竖轴
                        trainingStartDate: trainingStartDate,
                        onPeriodSwitch: { newPeriod in
-                           // 副图二切周期（联动态）：只改本视图周期，持久化到 owner
+                           // 副图一切周期（联动态）：写入全局联动布局（每格只存周期）
                            pinReservedHelper()
                            let idx = view.index
                            let oldPeriod = view.period
-                           // 诊断日志：外层滑动回调触发的那一刻，把新/旧周期都记下来。
-                           DebugLogger.shared.log("[LinkedTile#\(idx)] SWIPE_CALLBACK \(oldPeriod.rawValue) → \(newPeriod.rawValue) owner=\(ownerMetaID)")
+                           DebugLogger.shared.log("[LinkedTile#\(idx)] SWIPE_CALLBACK \(oldPeriod.rawValue) → \(newPeriod.rawValue)")
                            guard newPeriod != oldPeriod else { return }
-                           var v = view
-                           v.period = newPeriod
-                           let afterList = replace(v, in: ownerMetaID)
-                           linkedStore.setConfigs(afterList, for: ownerMetaID)
-                           // 写后回读：绝不能相信"写入就成功了"。如果 setConfigs 内部有任何
-                           // 缓存/排序/重写逻辑把 period 拉回旧值，这里立刻会打红级日志，
-                           // 直接钉死根因在 store 层而不是 tile/chart 层。
-                           let hint = (name: view.name, code: view.code, type: view.type)
-                           let reread = linkedStore.configs(for: ownerMetaID, nameHint: hint)
-                           if let match = reread.first(where: { $0.index == idx }) {
-                               if match.period != newPeriod {
-                                   DebugLogger.shared.log("🛑 [LinkedTile#\(idx)] 写后回读不一致！ 期望=\(newPeriod.rawValue) 实际=\(match.period.rawValue) 强制修正")
-                                   var list2 = reread
-                                   if let i2 = list2.firstIndex(where: { $0.index == idx }) {
-                                       list2[i2].period = newPeriod
-                                       linkedStore.setConfigs(list2, for: ownerMetaID)
-                                   }
-                               } else {
-                                   // ✅ 写入成功。立刻显式触发一次 loadData，
-                                   // 不再依赖 SwiftUI body 重算 / .id 重建后的 onAppear。
-                                   // 关键：直接把 newPeriod（本次回调参数的新周期）显式传入，
-                                   // 完全绕开「onChange 里 self.view 是旧快照」的语义坑，
-                                   // 且 tryBeginFlight 保证后面新实例 onAppear 到达时
-                                   // 发现已登记 inFlight → SKIP，不会重复查 / 反向覆盖。
-                                   DebugLogger.shared.log("[LinkedTile#\(idx)] SWIPE_IMMEDIATE_LOAD meta=\(v.metaID) period=\(newPeriod.rawValue)（不依赖 onChange）")
-                                   loadData(targetMetaID: v.metaID, targetPeriod: newPeriod,
-                                            initiator: "SWIPE_IMMEDIATE_LOAD")
-                               }
-                           } else {
-                               DebugLogger.shared.log("🛑 [LinkedTile#\(idx)] 写后回读找不到第 \(idx) 格视图！ reread.count=\(reread.count)")
-                           }
+                           linkedStore.setPeriod(newPeriod, forIndex: idx)
+                           // 写后立刻显式取一次（当前主标的 / 新周期）。tryBeginFlight 会防止
+                           // .id 重建后的新实例 onAppear 再重复发起一次查询。
+                           DebugLogger.shared.log("[LinkedTile#\(idx)] SWIPE_IMMEDIATE_LOAD meta=\(view.metaID) period=\(newPeriod.rawValue)（不依赖 onChange）")
+                           loadData(targetMetaID: view.metaID, targetPeriod: newPeriod,
+                                    initiator: "SWIPE_IMMEDIATE_LOAD")
                        },
                        onPeriodPrefetched: { _ in },
                        onSwitchItem: { dir in
-                           // 副图一切标的（联动态）
+                           // 副图二切标的（联动态）：切换当前打开标的，所有联动视图统一跟随
                            pinReservedHelper()
-                           switchItem(dir)
+                           onSwitchMainItem?(dir)
                        },
                        canSwitchItem: { dir in
                            linkedStore.canSwitchItem(current: view, dir: dir)
@@ -389,10 +367,7 @@ struct LinkedKlineTile: View {
                        linkSync: sharedLinkSync,
                        selfIndex: view.index, editorOwnerIndex: $editorOwnerIndex,
                        onEditorActivate: { editorOwnerIndex = view.index },
-                       initialVisibleCount: linkedStore.zoom(owner: ownerMetaID, meta: view.metaID, period: view.period),
-                       onVisibleCountChange: { newZoom in
-                           linkedStore.setZoom(newZoom, owner: ownerMetaID, meta: view.metaID, period: view.period)
-                       },
+                       initialVisibleCount: config.visibleCount(for: view.period),
                        onInfoRowPanned: { panned in
                            // 信息行被拖动 → 标记该视图重置按钮高亮可点
                            if panned { linkedStore.markInfoRowPanned(owner: ownerMetaID, index: view.index) }
@@ -422,43 +397,6 @@ struct LinkedKlineTile: View {
 
     /// 占位（原详情页在切周期/标的时会重置 pin；本 tile 已无全局 pin，保留空实现保证类型一致）
     private func pinReservedHelper() {}
-
-    /// 在本 owner 的配置里替换第 view.index 个视图（按元素的 index 字段查找，不信任数组下标）。
-    /// 历史上文件读写/重排可能导致 JSON 数组顺序与 LinkedViewConfig.index 字段不一致，
-    /// 此时继续用 list[newView.index] 替换会把新周期写到另一视图的位置，造成"信息栏显示周期A、
-    /// 实际加载周期B的数据"。改为精确匹配 element.index 字段，彻底消除顺序漂移风险。
-    private func replace(_ newView: LinkedViewConfig, in metaID: Int) -> [LinkedViewConfig] {
-        let hint = (name: view.name, code: view.code, type: view.type)
-        var list = linkedStore.configs(for: metaID, nameHint: hint)
-        if let matchIdx = list.firstIndex(where: { $0.index == newView.index }) {
-            list[matchIdx] = newView
-        } else {
-            list.append(newView)
-        }
-        return list
-    }
-
-    /// 本视图按候选列表切换标的（dir = -1 上一个 / +1 下一个）
-    private func switchItem(_ dir: Int) {
-        guard DetailRouter.shared.item != nil else { return }
-        let candidates = DetailRouter.shared.navItems
-        guard !candidates.isEmpty else { return }
-        guard let curIdx = candidates.firstIndex(where: { $0.id == view.metaID }) else { return }
-        let t = curIdx + dir
-        guard t >= 0, t < candidates.count else { return }
-        let next = candidates[t]
-        var v = view
-        v.metaID = next.id
-        v.name = next.name
-        v.code = next.code
-        v.type = next.type
-        let p = v.period
-        DebugLogger.shared.log("[LinkedTile#\(v.index)] SWITCH_ITEM meta=\(view.metaID)→\(next.id) keep period=\(p.rawValue)")
-        linkedStore.setConfigs(replace(v, in: ownerMetaID), for: ownerMetaID)
-        // 写后立刻显式取一次（新 metaID / 原周期）。tryBeginFlight 会防止 .id 重建后的
-        // 新实例 onAppear 再重复发起一次查询。
-        loadData(targetMetaID: next.id, targetPeriod: p, initiator: "SWITCH_ITEM")
-    }
 
     // MARK: - 副图二搜索栏（覆盖式）
 
@@ -527,20 +465,12 @@ struct LinkedKlineTile: View {
 
     private var searchResultList: some View {
         SearchContentView(searchText: $searchText) { result in
-            // 副图二搜索：把选中标的应用到本视图（只改本视图，选中后关闭搜索栏）
-            var v = view
-            v.metaID = result.id
-            v.name = result.name
-            v.code = result.code
-            v.type = result.type
-            let p = v.period
-            DebugLogger.shared.log("[LinkedTile#\(v.index)] SEARCH_SELECT meta=\(view.metaID)→\(result.id) keep period=\(p.rawValue) name=\(result.name) code=\(result.code)")
-            linkedStore.setConfigs(replace(v, in: ownerMetaID), for: ownerMetaID)
+            // 副图二搜索：切换当前打开标的（所有联动视图统一跟随，选中后关闭搜索栏）
             showSearch = false
             searchText = ""
             searchFocused = false
-            // 写后立刻显式取一次（新 metaID / 原周期）。tryBeginFlight 防止新实例 onAppear 重复查。
-            loadData(targetMetaID: result.id, targetPeriod: p, initiator: "SEARCH")
+            DebugLogger.shared.log("[LinkedTile#\(view.index)] SEARCH_SELECT meta=\(view.metaID)→\(result.id) period=\(view.period.rawValue) name=\(result.name) code=\(result.code)")
+            onSelectMainMeta?(result)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

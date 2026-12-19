@@ -148,17 +148,13 @@ struct KlineChartView: View {
     @Binding var editorOwnerIndex: Int?
     /// 编辑器被激活时冒泡（联动 tile 据此把 editorOwnerIndex = 自己下标）。
     var onEditorActivate: (() -> Void)?
-    /// 进入时用该值初始化可见K线数（缩放级别）。nil = 用单图默认 `defaultVisibleCount`；仅联动视图由 LinkedViewStore 传入持久化值。
+    /// 进入时用该值初始化可见K线数（来自 K 线设置里各周期「K线数量」配置；nil = 默认 100）。
     var initialVisibleCount: CGFloat? = nil
-    /// 单图的**默认可见 K 线数**（多图 tile 的默认 = 本值 ÷ 视图数量，见 `LinkedViewStore.zoom`）。
-    /// 所有"默认可见数"都以它为准，不散落写死 100。
+    /// 单图的**默认可见 K 线数**（各周期「K线数量」配置缺省时的兜底值，所有默认可见数均以此为基准）
     static let defaultVisibleCount: CGFloat = 100
-    /// 本视图的**默认可见 K 线数**：单图 = `defaultVisibleCount`；多图 tile = 外层传入的
-    /// （持久化缩放，或"单图默认 ÷ 视图数"的等分值）。
-    /// 「回到最新 / 恢复默认窗口」等复位路径都复用它，避免在多图里突然跳成单图的 100 根。
+    /// 本视图的**默认可见 K 线数**：有配置用配置值，无配置回落 `defaultVisibleCount`。
+    /// 「回到最新 / 恢复默认窗口」等复位路径都复用它，避免复位后与当前周期配置不一致。
     var viewDefaultVisibleCount: CGFloat { initialVisibleCount ?? Self.defaultVisibleCount }
-    /// 可见K线数变化回调（联动持久化缩放级别用）。nil = 不回调（单图模式无需持久化）。
-    var onVisibleCountChange: (@MainActor (CGFloat) -> Void)? = nil
     /// 信息行被拖动上报（多图重置按钮高亮用）：任一信息行内容被拖动置 true。
     var onInfoRowPanned: ((Bool) -> Void)? = nil
     /// 是否为主格（单图 / 联动多图的第一格）：只有主格消费悬浮按钮（新按钮）转圈发出的光标命令，
@@ -288,7 +284,6 @@ struct KlineChartView: View {
          editorOwnerIndex: Binding<Int?> = .constant(nil),
          onEditorActivate: (() -> Void)? = nil,
          initialVisibleCount: CGFloat? = nil,
-         onVisibleCountChange: (@MainActor (CGFloat) -> Void)? = nil,
          onInfoRowPanned: ((Bool) -> Void)? = nil,
          isMainTile: Bool = false,
          rangeLinkEnabled: Bool = false,
@@ -322,7 +317,6 @@ struct KlineChartView: View {
         self._editorOwnerIndex = editorOwnerIndex
         self.onEditorActivate = onEditorActivate
         self.initialVisibleCount = initialVisibleCount
-        self.onVisibleCountChange = onVisibleCountChange
         self.onInfoRowPanned = onInfoRowPanned
         self.isMainTile = isMainTile
         self.rangeLinkEnabled = rangeLinkEnabled
@@ -831,7 +825,7 @@ struct KlineChartView: View {
         }
         .background(AppColors.pageBackground)
         .onAppear {
-            // 恢复联动持久化的缩放级别（.id 重建后 @State 已回到默认 100，这里写入保存值）
+            // 应用当前周期的 K 线数量配置（.id 重建后 @State 已回到默认 100，这里写入配置值）
             if let saved = initialVisibleCount {
                 visibleCount = clamp(saved, 20, CGFloat(capVisibleCount))
             }
@@ -891,18 +885,8 @@ struct KlineChartView: View {
                   idx == selfIndex else { return }
             fitLinkedRangeToViewport()
         }
-        .onChange(of: visibleCount) { newValue in
-            // 联动持久化缩放级别：把每次可见K线数变化上抛给外层（LinkedKlineTile 负责落盘）。
-            // 主图放大期间不上报：放大态是"临时全显本格全部K线"，若写进缩放记忆，
-            // 退出页面后再次进入该格会被恢复成全显（用户视角=缩放记忆被污染）。
-            if !mainFullscreen {
-                onVisibleCountChange?(newValue)
-            }
-        }
-        // 外层传入的默认可见数变化（典型：改动联动视图数量 → 各格默认 = 单图默认 ÷ 视图数量）
-        // → **立即应用**，让布局改动即时生效，而不是等该格图表实例被重建。
-        // 此时该内容在 store 里的缩放记忆已被清空（见 LinkedViewStore.setViewCount），
-        // 所以这里收到的就是新默认值。
+        // 外层传入的可见 K 线数变化（典型：在 K 线设置里修改当前周期的「K线数量」）
+        // → **立即应用**，无需等待图表实例重建。
         .onChange(of: initialVisibleCount) { newValue in
             guard let v = newValue else { return }
             visibleCount = clamp(v, 20, CGFloat(capVisibleCount))
