@@ -138,7 +138,7 @@ final class WatchlistSyncManager: ObservableObject {
         DebugLogger.shared.log("[WatchlistSync] \(reason)：清单并集 \(files.count) 只 → 分流可映射标的")
 
         // ② 清单并集 ∩ 主库 meta → 分流（与 GapBackfill.perform() **同一预过滤口径**）：
-        //    不可映射腾讯码 / 62#·102# 定制段（腾讯无码）/ 无 last_date → 先记跳过，不发起请求
+        //    无腾讯码映射 / 无 last_date → 先记跳过，不发起请求
         var metaByFile: [String: MetaItem] = [:]
         for m in DatabaseManager.shared.metaList where metaByFile[m.file] == nil { metaByFile[m.file] = m }
         var candidates: [MetaItem] = []
@@ -150,11 +150,6 @@ final class WatchlistSyncManager: ObservableObject {
             }
             guard ProbeItem(file: m.file, type: m.type) != nil else {
                 skips.append(QuoteSkip(file: file, reason: .unmappable, detail: "无腾讯码映射"))
-                continue
-            }
-            if Self.isNoSourceSegment(m.file) {
-                skips.append(QuoteSkip(file: file, reason: .noSourceSegment,
-                                       detail: "62#/102# 定制段腾讯无码"))
                 continue
             }
             guard let last = m.lastDate, last > 0 else {
@@ -239,16 +234,8 @@ final class WatchlistSyncManager: ObservableObject {
         })
     }
 
-    /// 62#/102# **定制段**（930/931/932/950/987/970/CN 等）腾讯无码 → 预过滤跳过，
-    /// 与 `GapBackfill.perform()` 的筛选逐字一致（000/399/980 段腾讯有源）。
-    private static func isNoSourceSegment(_ file: String) -> Bool {
-        guard file.hasPrefix("62#") || file.hasPrefix("102#") else { return false }
-        let seg = file.split(separator: "#", maxSplits: 1).last.map(String.init) ?? ""
-        return !(seg.hasPrefix("000") || seg.hasPrefix("399") || seg.hasPrefix("980"))
-    }
-
     /// ④ 拉取结果 → 状态 / 日志 → 写入增量库
-    /// - Parameter preSkips: 取数前预过滤的跳过清单（不可映射 / 腾讯无码段 / 无锚点行），与 `result.skipped` 合并统计
+    /// - Parameter preSkips: 取数前预过滤的跳过清单（不可映射 / 无锚点行），与 `result.skipped` 合并统计
     private func handle(result: QuoteFetchResult, preSkips: [QuoteSkip], reason: String, slot: String?) {
         let allSkips = preSkips + result.skipped
         let skipSample = Self.skipSummary(allSkips)

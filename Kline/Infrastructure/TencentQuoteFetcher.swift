@@ -18,9 +18,8 @@
 //   - 产出 = **最新一根**（`date > 锚点日` 的最后一行）；通常就是当日盘中/收盘那根。
 //     中间空档日不在此处补 —— 同一时刻的「清单范围补缺口」已在前面跑过（见 `TdxSyncManager.checkSchedule`）。
 //
-//  file → 腾讯码映射：复用 `GapBackfill` 的 `ProbeItem`（SH#→sh、SZ#→sz、27#→hk、12#→us、
-//  SH#999999→sh000001、62#/102# 000 段→sh 其余→sz；映射不到 → 该只跳过）。
-//  62#/102# **定制段**（930/931/932/950/987/970/CN 等）腾讯无码 → 预过滤跳过（`noSourceSegment`）。
+//  file → 腾讯码映射：复用 `GapBackfill` 的 `ProbeItem`（SH#→sh、SZ#→sz、
+//  SH#999999→sh000001、62#000 段→sh；映射不到 → 该只跳过）。
 //
 //  线程约定：`fetch(jobs:completion:)` 全流程在内部串行队列上执行（并发取数，24 路 × 4 条 h2 连接），
 //  `completion` 也在该队列回调；调用方需自行切回主线程更新 UI / @Published 状态。
@@ -44,10 +43,8 @@ struct QuoteDailyBar {
 
 /// 跳过 / 失败的原因分类（逐条记录）。
 enum QuoteSkipReason {
-    /// `ProbeItem` 映射不到腾讯码（42#/46# 等两源皆无）
+    /// `ProbeItem` 映射不到腾讯码（未知前缀）
     case unmappable
-    /// 62#/102# 定制段：腾讯无码，预过滤跳过
-    case noSourceSegment
     /// 主库无该 file 的锚点行（`meta.last_date` 缺失 / 主库日线缺那一行）→ 无从自校准
     case noBaseline
     /// 锚点日已不早于今日 → 本来就无新 bar（非交易日 / 已最新）
@@ -64,7 +61,6 @@ enum QuoteSkipReason {
     var text: String {
         switch self {
         case .unmappable:     return "无腾讯码映射"
-        case .noSourceSegment: return "腾讯无源段"
         case .noBaseline:     return "无主库锚点"
         case .upToDate:       return "已最新"
         case .suspended:      return "停牌"

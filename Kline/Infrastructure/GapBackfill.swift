@@ -13,8 +13,8 @@
 //    ③ 逐只拉 `[mainLatest, today]` 的日线（4 条 h2 连接 × 24 路并发；根数按缺口自然日差
 //       动态算 + 10 余量、封顶 320）。**单源腾讯**（2026-10-05 起东财下线：批量取数中途
 //       东财开始超时/拒连，362 次失败重试把吞吐从 146 只/s 拖到 6 只/s；且其 push2his 对
-//       单 IP 并发敏感，稳定性和腾讯不在一个量级）。62#/102# 定制段（930/931 等）腾讯无码
-//       → 预过滤跳过（宁可少补，绝不卡吞吐）；
+//       单 IP 并发敏感，稳定性和腾讯不在一个量级）。主库已移除腾讯无码的 276 只扩展/恒生
+//       指数（27#/62# 定制段/102#），现存标的全部可映射腾讯码；
 //    ④ 用基准当天那一行做**自校准**（价格必须逐字段相等；量比吸附到 1 或 100；额比须 ≈1），
 //       任一条不符 → 判为口径异常并**丢弃该只**（宁可少补，绝不静默写错值）；
 //    ⑤ 生成 `date > mainLatest` 的缺口行（量按自校准系数折算到**主库口径**），
@@ -74,15 +74,11 @@ struct ProbeItem {
     let volIsRaw: Bool
 
     /// `SH#600000` → ProbeItem；不可映射 → nil
-    /// 映射规则（2026-10-03 PC 全量对拍 299 只扩展行情实测）：
+    /// 映射规则（主库现仅含 沪深主板 / 沪深京指数 + 62#000 段扩展行情指数；
+    /// 27#/62# 定制段/102# 共 276 只已从主库与 universe 移除）：
     ///   · `SH#`/`SZ#` → `sh`/`sz`（上证指数伪代码 999999 → 000001）
-    ///   · `12#NDX` 等纳指系 → `usNDX`（us 前缀；当前 meta 无 12#，留作扩展）
-    ///   · `62#`/`102#` → **全段映射**：000 段→sh、其余→sz（腾讯市场码猜测值）。
-    ///     其中 000/399/980 段腾讯有源；930/931/932/950/987/970/CN 等定制段腾讯无码
-    ///     （原落东财兜底，2026-10-05 东财下线后由 perform() 预过滤跳过）
-    ///   · 其余 42#/46#（贵金属等）→ 两源皆无，nil
-    ///   · `27#HSI` 等恒生系 → `hkHSI`（hk 前缀；2026-10-04 复检：主库 vol = 源÷1e7 整数舍入、
-    ///     amo = 源×0.01，30 日×3 只验证精确稳定 → 可安全换算，由补缺口 1e-7 窗口吸附）
+    ///   · `62#000xxx`（扩展行情指数，仅剩 000 段）→ `sh`
+    ///   · 其余前缀 → nil
     /// 兜底：错映射是**安全的**——补缺口自校准要求锚点日价格逐字段相等 + 量比吸附，对不上判异常丢弃
     init?(file: String, type: String) {
         let parts = file.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
@@ -96,11 +92,8 @@ struct ProbeItem {
         switch prefix {
         case "SH": market = "sh"
         case "SZ": market = "sz"
-        case "27": market = "hk"                    // 恒生系指数（量纲 = 源÷1e7 舍入，可安全换算）
-        case "12": market = "us"                    // 纳斯达克系指数
-        case "62", "102":                           // 国证/中证扩展全段：000 段→sh，其余→sz
-            market = code.hasPrefix("000") ? "sh" : "sz"   // 000/399/980 段腾讯有源；定制段腾讯无码→预过滤跳过
-        default: return nil                         // 42#/46# 等两源皆无
+        case "62" where code.hasPrefix("000"): market = "sh"   // 扩展行情指数仅剩 000 段（映射沪市指数）
+        default: return nil
         }
         let isIndex = type.contains("指数")
         self.file = file
@@ -208,9 +201,10 @@ final class GapBackfill: ObservableObject {
     /// 而「既不像 1 也不像 100」的比值仍会被拦下（宁可少补，绝不写错量纲）。
     static let volRatioBand1: ClosedRange<Double> = 0.5...2
     static let volRatioBand100: ClosedRange<Double> = 50...200
-    /// 中证/国证指数（62#/102# 的 000/399/980 段）：主库 vol = 源 vol ÷ 10000（PC 全量对拍精确 1e-4）
+    /// 扩展指数（62#000 段）：主库 vol = 源 vol ÷ 10000（PC 全量对拍精确 1e-4）
     static let volRatioBand0_0001: ClosedRange<Double> = 0.00005...0.0002
-    /// 恒生系（27# → hk）：主库 vol = 源 vol ÷ 1e7 **再四舍五入到整数**。
+    /// 历史恒生系（27# 已从主库/universe 移除，保留该吸附带兼容既有校准 golden）：
+    /// 主库 vol = 源 vol ÷ 1e7 **再四舍五入到整数**。
     /// 2026-10-03 复检（30 日 × 3 只）：round(源/1e7)==主库vol 90 样本仅 2 例边界违例（银行家舍入），
     /// amo 关系精确 ×0.01 —— 主库港股指数口径就是「成交额(港元)÷1e7」，可安全换算
     static let volRatioBand1e_7: ClosedRange<Double> = 0.00000008...0.000000125
@@ -439,19 +433,10 @@ final class GapBackfill: ObservableObject {
         var jobs: [GapJob] = []
         var unmappable = 0
         var noBaseline = 0
-        var noSource = 0
         for m in metas {
             let last = m.lastDate ?? 0
             guard last < today else { continue }              // 已到今日（或无 last_date）→ 无需补
             guard let item = ProbeItem(file: m.file, type: m.type) else { unmappable += 1; continue }
-            // 62#/102# 定制段（930/931/932/950/987/970/CN 等）腾讯无码（原靠东财兜底，
-            // 2026-10-05 东财下线）→ 预过滤跳过，省一批注定失败的请求
-            let seg = m.file.split(separator: "#", maxSplits: 1).last.map(String.init) ?? ""
-            if (m.file.hasPrefix("62#") || m.file.hasPrefix("102#"))
-                && !(seg.hasPrefix("000") || seg.hasPrefix("399") || seg.hasPrefix("980")) {
-                noSource += 1
-                continue
-            }
             guard let base = baseline[m.file], base.date == last else {
                 noBaseline += 1                                // 主库没有"自己末根日"那一行 → 无从自校准（安全跳过）
                 continue
@@ -464,11 +449,11 @@ final class GapBackfill: ObservableObject {
             self.coverageText = "主库 \(mainLatest) → 今日 \(today) · 待补 \(total) 只"
         }
         DebugLogger.shared.log("[GapBackfill] 可补作业 \(total) 只"
-            + "（不可映射 \(unmappable) 只 · 基准行缺失 \(noBaseline) 只 · 腾讯无源段 \(noSource) 只）")
+            + "（不可映射 \(unmappable) 只 · 基准行缺失 \(noBaseline) 只）")
 
         guard total > 0 else {
             finishEmpty(mainLatest: mainLatest, today: today, unmappable: unmappable,
-                        noBaseline: noBaseline, noSource: noSource, completion: completion)
+                        noBaseline: noBaseline, completion: completion)
             return
         }
 
@@ -605,7 +590,7 @@ final class GapBackfill: ObservableObject {
 
         var lines: [String] = []
         lines.append("主库 \(mainLatest) → 今日 \(today)：待补 \(total) 只"
-            + "（不可映射 \(unmappable) · 基准行缺 \(noBaseline) · 腾讯无源段 \(noSource)）")
+            + "（不可映射 \(unmappable) · 基准行缺 \(noBaseline)）")
         lines.append("缺口覆盖 \(dateSpan)")
         lines.append(String(format: "自校准量纲：1x %d 只 / 100x %d 只 / 指数折算 %d 只 / 仅补价格 %d 只"
                                   + " · 单源腾讯 · 口径异常 %d 只 · 取数失败 %d 只"
@@ -755,14 +740,14 @@ final class GapBackfill: ObservableObject {
         })
     }
 
-    /// 没有任何可补作业（全部已最新 / 不可映射 / 无基准行 / 腾讯无源段）
+    /// 没有任何可补作业（全部已最新 / 不可映射 / 无基准行）
     private func finishEmpty(mainLatest: Int, today: Int, unmappable: Int,
-                             noBaseline: Int, noSource: Int,
+                             noBaseline: Int,
                              completion: (() -> Void)? = nil) {
         state = .ok
         statusText = "无缺口行可补"
         verdictText = "无缺口：主库 \(mainLatest) → 今日 \(today) 无可补标的"
-            + "（不可映射 \(unmappable) · 基准行缺 \(noBaseline) · 腾讯无源段 \(noSource)）"
+            + "（不可映射 \(unmappable) · 基准行缺 \(noBaseline)）"
         DebugLogger.shared.log("[GapBackfill] 无可补作业，结束")
         Self.fire(completion)
     }
@@ -856,7 +841,7 @@ final class GapBackfill: ObservableObject {
         }
         // 源侧锚点量为 0 → 真实停牌，无从折算
         guard anchor.vol > 0 else { return .suspended }
-        // ③ 量比吸附到 1 / 100 / 0.0001（中证指数）/ 1e-7（恒生系）
+        // ③ 量比吸附到 1 / 100 / 0.0001（扩展指数）/ 1e-7（历史恒生系）
         let rawVol = b.volume / anchor.vol
         let volRatio: Double
         if Self.volRatioBand1.contains(rawVol) {
@@ -871,7 +856,7 @@ final class GapBackfill: ObservableObject {
             return .anomaly(String(format: "量比异常 %.3g（既不像 1/100/1e-4/1e-7）", rawVol))
         }
         // ④ 额比哨兵：rawAmo = 主库 / (源[万]×10000)。个股/普通指数 ≈1（主库元）；
-        //    指数折算类（中证/恒生，volRatio<1）主库额 = 源×0.01（PC 实测精确）→ rawAmo ≈1e-6
+        //    指数折算类（62#000 等，volRatio<1）主库额 = 源×0.01（PC 实测精确）→ rawAmo ≈1e-6
         if anchor.amo > 0, b.turnover > 0 {
             let expected = volRatio >= 1 ? 1.0 : 1e-6
             let rawAmo = b.turnover / (anchor.amo * 10000)
