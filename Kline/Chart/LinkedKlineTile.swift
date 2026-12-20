@@ -140,8 +140,12 @@ struct LinkedKlineTile: View {
         .onChange(of: view) { newValue in
             guard newValue.metaID != view.metaID || newValue.period != view.period else { return }
             DebugLogger.shared.log("[LinkedTile#\(newValue.index)] CONFIG_CHANGE \(view.metaID)/\(view.period.rawValue) → \(newValue.metaID)/\(newValue.period.rawValue)（外部改配置，显式重载）")
+            // ⚠️ iOS16 onChange 闭包 capture 的 self 是旧快照：ownerMetaID 也会滞后（切主标的时
+            // owner 从旧 id → 新 id）。若仍用旧 ownerMetaID 写共享槽，新 owner 的 UI 永远读不到
+            // 结果 → 各 tile 一直停在 loading 占位（表现为切标的/滑动副图二后黑屏转圈）。
+            // 联动视图的 owner 恒等于当前主标的 id，即 newValue.metaID，显式传入覆盖旧快照。
             loadData(targetMetaID: newValue.metaID, targetPeriod: newValue.period,
-                     initiator: "CONFIG_CHANGE")
+                     initiator: "CONFIG_CHANGE", owner: newValue.metaID)
         }
         // 增量库热刷新（dataVersion 仅在内容确实变化时自增）：isLoaded 已为 true 时上面两条都不会触发，
         // 故此处补一条。先作废本格共享槽（否则 loadData 的「槽位已持有 series → SKIP」守卫会拦住重查），
@@ -198,18 +202,20 @@ struct LinkedKlineTile: View {
     ///   - targetPeriod: 本次必须去查的周期
     ///   - initiator: 日志标记（"onAppear" / "SWIPE_IMMEDIATE_LOAD" / "SWITCH_ITEM" / "SEARCH"）
     private func loadData(targetMetaID: Int, targetPeriod: KlinePeriod,
-                          initiator: String = "caller") {
+                          initiator: String = "caller", owner: Int? = nil) {
         let idx = view.index
+        // 共享槽归属 owner：默认取当前视图的 ownerMetaID；onChange 旧快照路径显式传入新 owner
+        let ownerID = owner ?? ownerMetaID
         // 0) DB 未就绪：只把该格标记为加载中，返回后由 isLoaded.onChange 驱动真查询
         guard databaseManager.isLoaded else {
-            linkedStore.markLoading(ownerMetaID: ownerMetaID, tileIndex: idx)
+            linkedStore.markLoading(ownerMetaID: ownerID, tileIndex: idx)
             return
         }
         // 0.5) 槽位命中守卫：目标 (metaID, period) 已成功持有 series → 无需重复查询。
         //    背景：多路触发（SWIPE_IMMEDIATE_LOAD / CONFIG_CHANGE onChange / .id 重建
         //    onAppear）可能先后到达，若前一路已完成提交，后路直接复用，避免同数据反复查库。
         //    series 为 nil（明确无数据）或在途/加载中不拦截，保证"重查拿新数据"语义不变。
-        let held = linkedStore.slot(ownerMetaID: ownerMetaID, tileIndex: idx)
+        let held = linkedStore.slot(ownerMetaID: ownerID, tileIndex: idx)
         if held.loadedMetaID == targetMetaID, held.loadedPeriod == targetPeriod,
            held.series != nil, !held.isLoading {
             DebugLogger.shared.log("[LinkedTile#\(idx)] loadData⏭️ [\(initiator)] SKIP(槽位已持有 \(targetPeriod.rawValue))")
@@ -218,7 +224,7 @@ struct LinkedKlineTile: View {
         // 1) 全局在途登记：同 (owner,index,metaID,period) 只允许一次在飞；已经有在飞的直接跳过。
         //    这样 SWIPE_IMMEDIATE_LOAD 在旧实例先登记 → 新实例 onAppear 随后到达时发现已在飞，
         //    根本不重复查，也就不会出现 "新实例的ticket把旧实例正确结果作废" 的反向竞态。
-        let started = linkedStore.tryBeginFlight(ownerMetaID: ownerMetaID, tileIndex: idx,
+        let started = linkedStore.tryBeginFlight(ownerMetaID: ownerID, tileIndex: idx,
                                                  metaID: targetMetaID, period: targetPeriod)
         // 2) 本地 @State ticket：**仅在真正发起查询时递增**。
         //    ⚠️ SKIP(inFlight) 路径绝不递增——同目标在途结果本就该提交到共享槽，
@@ -232,10 +238,10 @@ struct LinkedKlineTile: View {
         } else {
             ticket = loadTicket  // 仅用于日志展示当前值，不影响任何守卫
         }
-        DebugLogger.shared.log("[LinkedTile#\(idx)] loadData⤴️ [\(initiator)] ticket=\(ticket) \(started ? "START" : "SKIP(inFlight)") targetMeta=\(targetMetaID) targetPeriod=\(targetPeriod.rawValue) owner=\(ownerMetaID)")
+        DebugLogger.shared.log("[LinkedTile#\(idx)] loadData⤴️ [\(initiator)] ticket=\(ticket) \(started ? "START" : "SKIP(inFlight)") targetMeta=\(targetMetaID) targetPeriod=\(targetPeriod.rawValue) owner=\(ownerID)")
         guard started else {
             // 已经有完全相同目标在飞：仅把本地 UI 显示为 loading，其余交给在途结果写入共享槽。
-            linkedStore.markLoading(ownerMetaID: ownerMetaID, tileIndex: idx)
+            linkedStore.markLoading(ownerMetaID: ownerID, tileIndex: idx)
             return
         }
         // 3) 本地兜底 @State 也做一次清空（共享槽不会主动清空旧 series，保留旧周期视觉占位）。
@@ -259,14 +265,14 @@ struct LinkedKlineTile: View {
                 // ② 共享槽当前 inFlight 目标必须仍就是本次查询目标 → 快速连切两次周期时，
                 //    第一次的查询结果返回，但 inFlight 已经被第二次覆盖，此时第一次结果必须作废，
                 //    绝对不能把旧周期/旧标的的 series 写进共享槽覆盖用户最新选择。
-                let s = self.currentSlot
+                let s = self.linkedStore.slot(ownerMetaID: ownerID, tileIndex: idx)
                 guard s.inFlightMetaID == targetMetaID, s.inFlightPeriod == targetPeriod else {
                     DebugLogger.shared.log("[LinkedTile#\(idx)] loadData⏭️ [\(initiator)] 共享槽 inFlight 不匹配 current=\(s.inFlightMetaID.map(String.init) ?? "-")/\(s.inFlightPeriod?.rawValue ?? "-") vs target=\(targetMetaID)/\(targetPeriod.rawValue) rows=\(rows.count)")
                     return
                 }
                 // ─── 写入：以共享槽为权威，同时同步到本地 @State 作 fallback 兼容 ──────────
                 if rows.isEmpty {
-                    self.linkedStore.commitSlot(ownerMetaID: self.ownerMetaID, tileIndex: idx,
+                    self.linkedStore.commitSlot(ownerMetaID: ownerID, tileIndex: idx,
                                                 metaID: targetMetaID, period: targetPeriod,
                                                 series: nil, isLoading: false)
                     self.chartSeries = nil
@@ -274,7 +280,7 @@ struct LinkedKlineTile: View {
                     DebugLogger.shared.log("[LinkedTile#\(idx)] loadData✅ [\(initiator)] ticket=\(ticket) rows=0 → empty period=\(targetPeriod.rawValue)")
                 } else {
                     let newSeries = ChartSeries(data: rows)
-                    self.linkedStore.commitSlot(ownerMetaID: self.ownerMetaID, tileIndex: idx,
+                    self.linkedStore.commitSlot(ownerMetaID: ownerID, tileIndex: idx,
                                                 metaID: targetMetaID, period: targetPeriod,
                                                 series: newSeries, isLoading: false)
                     // 周期签名校验（写共享槽成功后，真正唯一可靠的校验点）

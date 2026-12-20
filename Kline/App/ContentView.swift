@@ -50,12 +50,17 @@ struct ContentView: View {
 
     private var detailItem: MetaItem? { detailRouter.item }
 
-    /// 悬浮按钮当前是否应显示：K 线设置开关已开启（默认关闭）
+    /// 悬浮按钮是否启用：普通 K 线页跟随 K 线设置开关（默认关闭）；训练态强制常驻开启、不可关闭
+    private var isAccessoryEnabled: Bool {
+        chartConfig.showFloatingAccessory || trainer.meta != nil
+    }
+
+    /// 悬浮按钮当前是否应显示：悬浮按钮已启用
     /// + 详情页打开 + 快捷交易面板没开 + K 线详情页无弹窗
     /// + K 线详情页首屏已加载完成（加载中不显示，避免页面还在转圈时按钮先露面）。
     /// 联动多图光标自动移动另有 hidesDuringCursorAutoMove() modifier 处理，不在此聚合
     private var isButtonVisible: Bool {
-        chartConfig.showFloatingAccessory
+        isAccessoryEnabled
             && !isAccessoryPanelPresented && !trainingCondRouter.isPresented
             && !accessoryCoordinator.isDetailViewPopupActive
             && accessoryCoordinator.isDetailViewLoaded
@@ -189,8 +194,8 @@ struct ContentView: View {
         // 联动多图光标自动移动期间同样自动隐藏（hidesDuringCursorAutoMove）
         .overlay(
             Group {
-                // 仅 K 线设置开启「悬浮按钮」时才创建：关闭时彻底不显示、不接收手势（禁用）
-                if (detailItem != nil || trainer.meta != nil), chartConfig.showFloatingAccessory {
+                // 普通 K 线页仅开启「悬浮按钮」设置时创建；训练态强制常驻开启（不可关闭）
+                if (detailItem != nil || trainer.meta != nil), isAccessoryEnabled {
                     // 新按钮（转圈驱动光标）：点击 B' 让被驱动那一格的窗口朝更新方向平移一根（内部走协调对象命令，
                     // 不需要外层注入 action）；面板呈现期间同样隐藏，否则它会压在面板的全屏遮罩之上
                     FloatingAccessoryWheel(bottomClearance: bottomBarHeight)

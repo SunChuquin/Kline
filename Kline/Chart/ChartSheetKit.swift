@@ -42,13 +42,14 @@ extension KlineChartView {
                         paramEntryRow(title: "公式编辑 · 技术指标公式") {
                             editorUI.showMainSheet = false
                             editorUI.systemEditorIsMain = true
+                            onEditorActivate?()
                             showSystemEditor = true
                         }
                     }
 
                     groupHeader("自定义技术指标（主图）")
                     HStack {
-                        Button("+ 新增/管理") { editorUI.showMainSheet = false; editorUI.editorTarget = .main; showCustomEditor = true }
+                        Button("+ 新增/管理") { editorUI.showMainSheet = false; editorUI.editorTarget = .main; onEditorActivate?(); showCustomEditor = true }
                             .font(.system(size: 13)).foregroundColor(AppColors.accent)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -113,7 +114,7 @@ extension KlineChartView {
             }
             Spacer()
             Button {
-                editorUI.showMainSheet = false; editorUI.editorTarget = .main; showCustomEditor = true
+                editorUI.showMainSheet = false; editorUI.editorTarget = .main; onEditorActivate?(); showCustomEditor = true
             } label: {
                 Image(systemName: "pencil").font(.system(size: 13)).foregroundColor(AppColors.textTertiary)
             }
@@ -152,13 +153,14 @@ extension KlineChartView {
                             editorUI.showSubSheet = false
                             editorUI.systemEditorIsMain = false
                             editorUI.systemEditorSubId = m.kind
+                            onEditorActivate?()
                             showSystemEditor = true
                         }
                     }
 
                     groupHeader("自定义技术指标（副图）")
                     HStack {
-                        Button("+ 新增/管理") { editorUI.showSubSheet = false; editorUI.editorTarget = .sub; showCustomEditor = true }
+                        Button("+ 新增/管理") { editorUI.showSubSheet = false; editorUI.editorTarget = .sub; onEditorActivate?(); showCustomEditor = true }
                             .font(.system(size: 13)).foregroundColor(AppColors.accent)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -237,7 +239,7 @@ extension KlineChartView {
             }
             Spacer()
             Button {
-                editorUI.showSubSheet = false; editorUI.editorTarget = .sub; showCustomEditor = true
+                editorUI.showSubSheet = false; editorUI.editorTarget = .sub; onEditorActivate?(); showCustomEditor = true
             } label: {
                 Image(systemName: "pencil").font(.system(size: 13)).foregroundColor(AppColors.textTertiary)
             }

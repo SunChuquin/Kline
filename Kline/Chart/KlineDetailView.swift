@@ -467,13 +467,13 @@ struct KlineDetailView: View {
         .onChange(of: isDetailViewLoaded) { loaded in
             guard loaded, !didFinishInitialLoad else { return }
             didFinishInitialLoad = true
-            // 悬浮按钮开关默认关闭：关闭时不调度按钮出现；开启后由 [showFloatingAccessory] 的 onChange 补调度
-            if config.showFloatingAccessory { scheduleAccessoryAppear() }
+            // 悬浮按钮开关默认关闭：关闭时不调度按钮出现；训练态强制常驻开启，不受开关限制
+            if config.showFloatingAccessory || isTraining { scheduleAccessoryAppear() }
         }
         // 悬浮按钮开关变化：关闭时立即复位「已加载可显示」并作废在途延迟任务；
-        // 开启时（图表首屏已加载完）补一次延迟出现流程，恢复显示悬浮按钮
+        // 开启时（图表首屏已加载完）补一次延迟出现流程，恢复显示悬浮按钮；训练态忽略关闭
         .onChange(of: config.showFloatingAccessory) { on in
-            if on {
+            if on || isTraining {
                 if didFinishInitialLoad { scheduleAccessoryAppear() }
             } else {
                 accessoryShowToken += 1
@@ -1492,9 +1492,11 @@ struct KlineDetailView: View {
                                   isOn: $config.showBareK)
                 SettingsInsetDivider(leadingInset: 20)
                 SettingsToggleRow(title: "悬浮按钮",
-                                  subtitle: "开启后在 K 线页面显示悬浮按钮；关闭时禁用且不显示（默认关闭）",
-                                  isOn: $config.showFloatingAccessory,
+                                  subtitle: isTraining ? "训练模式下常驻开启，不可关闭"
+                                                       : "开启后在 K 线页面显示悬浮按钮；关闭时禁用且不显示（默认关闭）",
+                                  isOn: isTraining ? .constant(true) : $config.showFloatingAccessory,
                                   accessibilityIdentifier: "kline.settings.floatingAccessory.toggle")
+                    .disabled(isTraining)
             }
         case .visibleCount:
             SettingsGroupCard {

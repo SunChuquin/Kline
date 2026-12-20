@@ -997,10 +997,6 @@ struct KlineChartView: View {
             pinnedIndex = nil; pinnedY = nil; pinnedPrice = nil
             notifyHasCursor()
         }
-        // 编辑器被激活（自定义/系统指标都对第一次置 true 广播一次 owner），
-        // 联动多图时 detail 据此把 editorOwnerIndex 设为本 tile 下标，从而只有本 tile 真正全屏弹出编辑器
-        .onChange(of: showCustomEditor) { v in if v { onEditorActivate?() } }
-        .onChange(of: showSystemEditor) { v in if v { onEditorActivate?() } }
         .onChange(of: customStore.indicators) { _ in
             syncCustomAfterStoreChange()
             // 自定义指标被新增/编辑/删除，必须强制重算；
