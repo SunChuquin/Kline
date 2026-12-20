@@ -3,9 +3,9 @@
 //  Kline
 //
 //  行情页 B 档布局（分类侧栏 + 表格）：
-//  regular（≥600，iPad / iPhone 横屏）：右侧常驻分类侧栏（一级分区标题 + 二级条目 +
+//  regular（≥600，iPad / iPhone 横屏）：左侧常驻分类侧栏（一级分区标题 + 二级条目 +
 //  数量角标 + 分组管理入口），宽度对齐 K 线联动多图 4 视图默认单格宽度（容器宽 / 4）；
-//  左侧工作区（当前分类名 + 数量 + 工具条 + 共享表格主体），形态与交互不变。
+//  右侧工作区（当前分类名 + 数量 + 工具条 + 共享表格主体），形态与交互不变。
 //  紧凑宽（<600，iPhone 竖屏 414）：侧栏 + 工作区固有宽 ~512 超出屏宽（侧栏条目被挤到
 //  x=-49、工作区「搜索」按钮 +37pt 出屏），侧栏收纳为工作区标题位的「分类」抽屉
 //  （SidebarDrawer，与自选 B 完全同款交互），工作区占满整页、工具条全按钮回到屏内；
@@ -57,15 +57,15 @@ struct MarketLayoutBView: View {
                     compactBody
                 } else {
                     HStack(spacing: 0) {
+                        MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
+                            .frame(width: sidebarWidth)
+                        Divider()
                         VStack(spacing: 0) {
                             workspaceBar
                             Divider()
                             content
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        Divider()
-                        MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
-                            .frame(width: sidebarWidth)
                     }
                 }
             }
@@ -222,7 +222,7 @@ final class MarketSidebarCollapseStore: ObservableObject {
     }
 }
 
-// MARK: - 右侧分类侧栏
+// MARK: - 左侧分类侧栏
 
 /// 分类侧栏：按一级分区（市场 / 选股 / 自选）列出全部二级条目，支持分组折叠
 /// （点击分类标题整行切换展开/折叠，保持 `market.topMenu.<一级名>` 标识）。
