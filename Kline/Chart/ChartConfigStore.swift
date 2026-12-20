@@ -16,10 +16,15 @@ final class ChartConfigStore: ObservableObject {
     static let shared = ChartConfigStore()
 
     /// 主图叠加指标（按周期独立，key = 周期；缺省用默认集合）。数据驱动，key 为 .tdx 指标 id。
-    @Published var mainIndicatorsByPeriod: [KlinePeriod: Set<String>] = [:]
+    /// 全局持久化：只按周期记忆，与标的无关（任何标的共用同一份周期选择）。
+    @Published var mainIndicatorsByPeriod: [KlinePeriod: Set<String>] = [:] {
+        didSet { persistMainIndicators() }
+    }
+    /// 主图默认启用集合（MA + CMK）
+    private static let defaultMainIndicators: Set<String> = ["MA", "CMK"]
     /// 当前周期启用的主图指标（缺省 MA + CMK）
     func mainIndicators(for period: KlinePeriod) -> Set<String> {
-        mainIndicatorsByPeriod[period] ?? ["MA", "CMK"]
+        mainIndicatorsByPeriod[period] ?? Self.defaultMainIndicators
     }
     /// 切换某主图指标的启用状态并保存到对应周期
     func toggleMainIndicator(_ id: String, period: KlinePeriod) {
@@ -28,6 +33,16 @@ final class ChartConfigStore: ObservableObject {
         var copy = mainIndicatorsByPeriod
         copy[period] = cur
         mainIndicatorsByPeriod = copy
+    }
+    /// 主图指标按周期落盘：周期 rawValue → 指标 id 数组
+    private func persistMainIndicators() {
+        var box: [String: [String]] = [:]
+        for (period, ids) in mainIndicatorsByPeriod {
+            box[period.rawValue] = ids.sorted()
+        }
+        if let data = try? JSONEncoder().encode(box) {
+            UserDefaults.standard.set(data, forKey: Self.mainIndicatorsByPeriodKey)
+        }
     }
     @Published var showBareK = false {
         didSet { UserDefaults.standard.set(showBareK, forKey: Self.showBareKKey) }
@@ -78,8 +93,10 @@ final class ChartConfigStore: ObservableObject {
         next[period] = count
         visibleCountByPeriod = next
     }
-    // 主图自定义指标（按周期独立）
-    @Published var activeCustomByPeriod: [KlinePeriod: UUID] = [:]
+    // 主图自定义指标（按周期独立，全局持久化、与标的无关）
+    @Published var activeCustomByPeriod: [KlinePeriod: UUID] = [:] {
+        didSet { persistActiveCustom() }
+    }
     /// 当前周期激活的自定义指标 id
     func activeCustomIndicatorID(for period: KlinePeriod) -> UUID? {
         activeCustomByPeriod[period]
@@ -88,6 +105,16 @@ final class ChartConfigStore: ObservableObject {
         var copy = activeCustomByPeriod
         if let id { copy[period] = id } else { copy.removeValue(forKey: period) }
         activeCustomByPeriod = copy
+    }
+    /// 主图激活的自定义指标按周期落盘：周期 rawValue → 自定义指标 UUID 字符串
+    private func persistActiveCustom() {
+        var box: [String: String] = [:]
+        for (period, id) in activeCustomByPeriod {
+            box[period.rawValue] = id.uuidString
+        }
+        if let data = try? JSONEncoder().encode(box) {
+            UserDefaults.standard.set(data, forKey: Self.activeCustomByPeriodKey)
+        }
     }
     // 全局多/空镜像（顶部导航栏按钮控制）：开启后主图与所有副图图形取负镜像（空头）
     @Published var mainMirrored = false
@@ -113,6 +140,12 @@ final class ChartConfigStore: ObservableObject {
     static let showFloatingAccessoryKey = "kline.config.showFloatingAccessory"
     /// UserDefaults 键：各周期可见 K 线数量（全局，与标的无关）
     static let visibleCountByPeriodKey = "kline.config.visibleCountByPeriod"
+    /// UserDefaults 键：各周期启用的主图指标（全局，与标的无关）
+    static let mainIndicatorsByPeriodKey = "kline.config.mainIndicatorsByPeriod"
+    /// UserDefaults 键：各周期激活的主图自定义指标（全局，与标的无关）
+    static let activeCustomByPeriodKey = "kline.config.activeCustomByPeriod"
+    /// UserDefaults 键：各周期三副图指标选择（全局，与标的无关）
+    static let subSelectionsByPeriodKey = "kline.config.subSelectionsByPeriod"
     /// K 线数量下拉候选（20、30、...、120）
     static let visibleCountOptions: [Int] = Array(stride(from: 20, through: 120, by: 10))
     static let defaultVisibleCountOption = 100
@@ -132,7 +165,10 @@ final class ChartConfigStore: ObservableObject {
     let subThird = SubChartModel()
 
     /// 三副图按周期记忆（key = 周期，value = 三副图选择；无记忆时用默认 CDJ/COL/MACD）
-    private var subscriptByPeriod: [KlinePeriod: [SubChartSelection]] = [:]
+    /// 全局持久化：只按周期记忆，与标的无关（任何标的共用同一份周期选择）。
+    private var subscriptByPeriod: [KlinePeriod: [SubChartSelection]] = [:] {
+        didSet { persistSubSelections() }
+    }
 
     /// 三副图默认选择
     private static let defaultSubSelections: [SubChartSelection] = [
@@ -158,6 +194,16 @@ final class ChartConfigStore: ObservableObject {
     /// 记录当前三副图的选择（含自定义指标 id）到某周期
     func recordSubKinds(for period: KlinePeriod) {
         subscriptByPeriod[period] = [sel(from: subTop), sel(from: subBottom), sel(from: subThird)]
+    }
+    /// 三副图选择按周期落盘：周期 rawValue → 三个副图选择
+    private func persistSubSelections() {
+        var box: [String: [SubChartSelection]] = [:]
+        for (period, sels) in subscriptByPeriod {
+            box[period.rawValue] = sels
+        }
+        if let data = try? JSONEncoder().encode(box) {
+            UserDefaults.standard.set(data, forKey: Self.subSelectionsByPeriodKey)
+        }
     }
     private func apply(_ s: SubChartSelection, to m: SubChartModel) {
         if m.kind != s.kind || m.activeCustomID != s.customID {
@@ -192,6 +238,37 @@ final class ChartConfigStore: ObservableObject {
                 loaded[period] = count
             }
             visibleCountByPeriod = loaded
+        }
+        // 恢复各周期主图指标选择（按周期全局记忆，与标的无关）
+        if let data = UserDefaults.standard.data(forKey: Self.mainIndicatorsByPeriodKey),
+           let box = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            var loaded: [KlinePeriod: Set<String>] = [:]
+            for (raw, ids) in box {
+                guard let period = KlinePeriod(rawValue: raw) else { continue }
+                loaded[period] = Set(ids)
+            }
+            mainIndicatorsByPeriod = loaded
+        }
+        // 恢复各周期主图激活的自定义指标（按周期全局记忆，与标的无关）
+        if let data = UserDefaults.standard.data(forKey: Self.activeCustomByPeriodKey),
+           let box = try? JSONDecoder().decode([String: String].self, from: data) {
+            var loaded: [KlinePeriod: UUID] = [:]
+            for (raw, uuidString) in box {
+                guard let period = KlinePeriod(rawValue: raw),
+                      let id = UUID(uuidString: uuidString) else { continue }
+                loaded[period] = id
+            }
+            activeCustomByPeriod = loaded
+        }
+        // 恢复各周期三副图指标选择（按周期全局记忆，与标的无关）
+        if let data = UserDefaults.standard.data(forKey: Self.subSelectionsByPeriodKey),
+           let box = try? JSONDecoder().decode([String: [SubChartSelection]].self, from: data) {
+            var loaded: [KlinePeriod: [SubChartSelection]] = [:]
+            for (raw, sels) in box {
+                guard let period = KlinePeriod(rawValue: raw), sels.count == 3 else { continue }
+                loaded[period] = sels
+            }
+            subscriptByPeriod = loaded
         }
         subTop.kind = "CDJ"
         subBottom.kind = "COL"
