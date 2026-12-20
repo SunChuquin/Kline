@@ -34,7 +34,7 @@ struct HomeFavoritesBlock: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text("暂无自选，去自选页添加")
+            Text("暂无自选，去行情页添加")
                 .font(.system(size: 13))
                 .foregroundColor(AppColors.textSecondary)
                 .frame(maxWidth: .infinity, minHeight: effectiveCompact ? 44 : 48, alignment: .leading)

@@ -388,7 +388,7 @@ struct FavFormulaEditorSheet: View {
                     TextField("名称", text: $name)
                 }
                 Section(header: Text("选择选股公式"),
-                        footer: Text("点击保存后会清空旧结果；回到自选页点「刷新选股」后台跑全市场，输出线最后一根值 > 0 即入选")) {
+                        footer: Text("点击保存后会清空旧结果；回到行情页「自选」分组点「刷新选股」后台跑全市场，输出线最后一根值 > 0 即入选")) {
                     FavPickerFormulaChooser(selectedID: $selectedPickerID) {
                         showFormulaCenter = true
                     }

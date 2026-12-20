@@ -73,8 +73,13 @@ final class ThemeGalleryUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 2)
         snap(app, "01_market_\(suffix)")
 
-        // 自选
-        app.buttons["tab.favorites"].firstMatch.tap()
+        // 自选（行情页侧栏「自选」分组 → 全部；紧凑宽先展开分类抽屉）
+        let allFavGroup = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "全部")).firstMatch
+        if !allFavGroup.waitForExistence(timeout: 3) {
+            let drawerAnchor = app.buttons["market.topMenu.市场"].firstMatch
+            if drawerAnchor.waitForExistence(timeout: 3) { drawerAnchor.tap() }
+        }
+        if allFavGroup.waitForExistence(timeout: 6) { allFavGroup.tap() }
         Thread.sleep(forTimeInterval: 2)
         snap(app, "02_favorites_\(suffix)")
 

@@ -209,8 +209,15 @@ final class DeviceCompatProbeUITests: XCTestCase {
         } else {
             app.buttons["取消"].firstMatch.tap()
         }
-        app.buttons["tab.favorites"].tap()
-        XCTAssertTrue(app.staticTexts["favorites.title"].waitForExistence(timeout: 10), "自选页未显示")
+        // 自选已并入行情页：侧栏「自选」分组 → 全部
+        // 紧凑宽度下侧栏收进抽屉：先点标题入口展开分类抽屉
+        let allFavGroup = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "全部")).firstMatch
+        if !allFavGroup.waitForExistence(timeout: 3) {
+            let drawerAnchor = app.buttons["market.topMenu.市场"].firstMatch
+            if drawerAnchor.waitForExistence(timeout: 3) { drawerAnchor.tap() }
+        }
+        XCTAssertTrue(allFavGroup.waitForExistence(timeout: 8), "行情页侧栏未出现自选分组「全部」")
+        allFavGroup.tap()
         _ = app.descendants(matching: .any)["favorites.rowCard"].firstMatch.waitForExistence(timeout: 8)
         settle(1.0)
         cycleOrientations(app, label: "favA")
@@ -219,9 +226,16 @@ final class DeviceCompatProbeUITests: XCTestCase {
         // 3.2 B/C/D：不重置（保留自选），仅注入布局档位
         for style in ["B", "C", "D"] {
             let app2 = launchApp(["-kline.favoritesLayout", style], reset: false)
-            XCTAssertTrue(app2.buttons["tab.favorites"].waitForExistence(timeout: 15), "底部菜单未出现(\(style))")
-            app2.buttons["tab.favorites"].tap()
-            XCTAssertTrue(app2.staticTexts["favorites.title"].waitForExistence(timeout: 10), "自选页未显示(\(style))")
+            XCTAssertTrue(app2.buttons["tab.market"].waitForExistence(timeout: 15), "底部菜单未出现(\(style))")
+            app2.buttons["tab.market"].tap()
+            let allFav2 = app2.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "全部")).firstMatch
+            if !allFav2.waitForExistence(timeout: 3) {
+                let drawerAnchor = app2.buttons["market.topMenu.市场"].firstMatch
+                if drawerAnchor.waitForExistence(timeout: 3) { drawerAnchor.tap() }
+            }
+            XCTAssertTrue(allFav2.waitForExistence(timeout: 8), "自选分组未出现(\(style))")
+            allFav2.tap()
+            _ = app2.descendants(matching: .any)["favorites.rowCard"].firstMatch.waitForExistence(timeout: 10)
             settle(1.0)
             cycleOrientations(app2, label: "fav\(style)")
             app2.terminate()
@@ -409,8 +423,14 @@ final class DeviceCompatProbeUITests: XCTestCase {
             } else {
                 app.buttons["取消"].firstMatch.tap()
             }
-            app.buttons["tab.favorites"].tap()
-            XCTAssertTrue(app.staticTexts["favorites.title"].waitForExistence(timeout: 10))
+            let allFavGroup = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "全部")).firstMatch
+            if !allFavGroup.waitForExistence(timeout: 3) {
+                let drawerAnchor = app.buttons["market.topMenu.市场"].firstMatch
+                if drawerAnchor.waitForExistence(timeout: 3) { drawerAnchor.tap() }
+            }
+            XCTAssertTrue(allFavGroup.waitForExistence(timeout: 8))
+            allFavGroup.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["favorites.rowCard"].firstMatch.waitForExistence(timeout: 10))
             settle(0.8)
             cycleOrientations(app, label: "gallery.favB", dumpElements: false)
             app.terminate()

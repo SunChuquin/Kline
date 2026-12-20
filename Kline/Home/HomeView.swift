@@ -82,9 +82,13 @@ struct HomeView: View {
                           onEntry: { entryActions.perform($0) }, onSelectTab: onSelectTab)
     }
 
-    // MARK: - 入口动作（三档共用；索引与 ContentView.menuItems 一致：自选 1 / 行情 2 / 模拟 3）
+    // MARK: - 入口动作（三档共用；索引与 ContentView.menuItems 一致：首页 0 / 行情 1 / 模拟 2）
+    // 自选已并入行情页：请求 index 1 时额外路由到行情页「自选」分类
 
     private func onSelectTab(_ index: Int) {
+        if index == 1 {
+            MarketPageRouter.shared.open(.fav)
+        }
         selectedTab = index
     }
 

@@ -8,7 +8,7 @@
 import SwiftUI
 
 struct ContentView: View {
-    /// 启动默认落在「自选」页（tab 下标 1：首页 0 / 自选 1 / 行情 2 / 模拟 3）
+    /// 启动默认落在「行情」页（自选已并入行情页；tab 下标：首页 0 / 行情 1 / 模拟 2）
     @State private var selectedTab = 1
     @State private var isSearching = false
     @State private var isProfilePresented = false
@@ -37,16 +37,15 @@ struct ContentView: View {
     @ObservedObject private var chartConfig = ChartConfigStore.shared
     private let doubleTapInterval: TimeInterval = 0.3
 
-    // 菜单按钮配置 - 参考通达信手机版风格
+    // 菜单按钮配置 - 参考通达信手机版风格（自选已并入行情页侧栏，不再单列底部 Tab）
     let menuItems = [
         (icon: "house", title: "首页"),
-        (icon: "folder", title: "自选"),
         (icon: "chart.bar", title: "行情"),
         (icon: "gamecontroller", title: "模拟")
     ]
 
     // 底部菜单对应的 UITest 定位标识（与 KlineUITests 冒烟用例约定一致）
-    private let tabIDs = ["tab.home", "tab.favorites", "tab.market", "tab.simulation"]
+    private let tabIDs = ["tab.home", "tab.market", "tab.simulation"]
 
     private var detailItem: MetaItem? { detailRouter.item }
 
@@ -286,7 +285,7 @@ struct ContentView: View {
                     }
                 }
             }
-        } else if index == 3 && selectedTab == 3 {
+        } else if index == 2 && selectedTab == 2 {
             // 点击的是模拟按钮，且当前已经在模拟页面
             let now = Date()
             let currentLastTime = lastSimulateTapTime
@@ -319,10 +318,8 @@ struct ContentView: View {
         case 0:
             HomeView(isSearching: $isSearching, isProfilePresented: $isProfilePresented, selectedTab: $selectedTab)
         case 1:
-            FavoritesView()
-        case 2:
             MarketView()
-        case 3:
+        case 2:
             SimulationView()
         default:
             HomeView(isSearching: $isSearching, isProfilePresented: $isProfilePresented, selectedTab: $selectedTab)

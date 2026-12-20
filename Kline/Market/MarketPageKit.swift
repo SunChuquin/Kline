@@ -18,10 +18,32 @@ import UIKit
 struct MarketTopMenuItem: Identifiable {
     let field: TopField
     let title: String
-    /// 二级分类的 rawValue（选中判定用）
+    /// 二级分类的 rawValue（选中判定用；「自选」分组为分组 UUID 字符串）
     let key: String
     let badge: String?
+    /// 可选图标覆盖（「自选」按分组类型给图标；nil 时按 field/key 推导）
+    var icon: String? = nil
     var id: String { "\(field.rawValue)_\(key)" }
+}
+
+// MARK: - 跨页跳转（首页空态等入口请求行情页切到指定分类）
+
+/// 一次性路由：请求行情页打开指定一级分类（如首页「我的自选」空态 → 自选）
+@MainActor
+final class MarketPageRouter: ObservableObject {
+    static let shared = MarketPageRouter()
+    @Published var pendingTopMenu: TopField?
+
+    private init() {}
+
+    func open(_ field: TopField) {
+        pendingTopMenu = field
+    }
+
+    func consumePending() -> TopField? {
+        defer { pendingTopMenu = nil }
+        return pendingTopMenu
+    }
 }
 
 // MARK: - 页面状态模型（四档布局共用）
@@ -42,7 +64,6 @@ final class MarketPageModel: ObservableObject {
     @Published var secondLevelVisible: Bool = false
     @Published var selectedTab: MarketTab = .mainBoard
     @Published var pickerSeg: PickerField = .trend
-    @Published var favSeg: FavField = .holdings
 
     // MARK: 列表快照与配置
     /// **渲染用的行快照**：由 `scheduleRefresh()` 写入，避免在计算属性里做预取副作用（否则会死循环触发重绘）。
@@ -94,6 +115,8 @@ final class MarketPageModel: ObservableObject {
         forward(colCfg.objectWillChange)
         forward(rowCache.objectWillChange)
         forward(databaseManager.objectWillChange)
+        // 自选分组增删改 / 分组切换 / 数量变化 → 侧栏「自选」分组列表与选中态即时刷新
+        forward(fav.objectWillChange)
 
         // 批量编辑：切换分类 / 一级二级菜单 / 布局 / 磁贴表格态后，行集已完全不同，
         // 「看不见的行」不应继续被批量动作命中 → 清空选择、但保持批量态
@@ -103,8 +126,6 @@ final class MarketPageModel: ObservableObject {
         $topMenu.dropFirst().sink { [weak self] _ in self?.setBatchSelection([]) }
             .store(in: &cancellables)
         $pickerSeg.dropFirst().sink { [weak self] _ in self?.setBatchSelection([]) }
-            .store(in: &cancellables)
-        $favSeg.dropFirst().sink { [weak self] _ in self?.setBatchSelection([]) }
             .store(in: &cancellables)
 
         // ⚠️ 自选页没有的坑：切到无标的分类时四档都渲染空态视图，批量列表与「完成」按钮会一起消失，
@@ -140,13 +161,29 @@ final class MarketPageModel: ObservableObject {
         }
     }
 
-    /// 当前二级分类名（B 档右侧工作区标题；选股/自选按各自二级状态）
+    /// 当前二级分类名（B 档右侧工作区标题；选股按二级状态，自选显示当前分组名）
     var currentCategoryTitle: String {
         switch topMenu {
         case .market: return selectedTab.rawValue
         case .picker: return pickerSeg.rawValue
-        case .fav: return favSeg.rawValue
+        case .fav: return currentFavoritesGroup.name
         }
+    }
+
+    /// 侧栏「自选」分组列表：「全部」虚拟组 + 各非隐藏真实分组（与自选页分组口径一致）
+    var favoriteGroups: [FavoritesGroup] {
+        var out: [FavoritesGroup] = [fav.allGroup]
+        out.append(contentsOf: fav.visibleGroups)
+        return out
+    }
+
+    /// 当前选中的自选分组（选中 id 失效 / 被隐藏时回退到「全部」）
+    var currentFavoritesGroup: FavoritesGroup {
+        let groups = favoriteGroups
+        if let gid = fav.selectedGroupID, let g = groups.first(where: { $0.id == gid }) {
+            return g
+        }
+        return groups.first ?? fav.allGroup
     }
 
     /// 某个一级分区下的二级条目（B 档侧栏用）
@@ -163,8 +200,17 @@ final class MarketPageModel: ObservableObject {
                 MarketTopMenuItem(field: .picker, title: p.rawValue, key: p.rawValue, badge: nil)
             }
         case .fav:
-            return FavField.allCases.map { f in
-                MarketTopMenuItem(field: .fav, title: f.rawValue, key: f.rawValue, badge: nil)
+            // 自选已并入行情页：分组列表直接复用 FavoritesStore（全部 + 非隐藏分组）
+            return favoriteGroups.map { g in
+                let count = fav.resolveMetaItems(groupID: g.id, allMeta: databaseManager.metaList).count
+                let icon: String
+                if g.id == fav.allGroup.id {
+                    icon = "tray.full.fill"
+                } else {
+                    icon = g.kind == .manual ? "folder.fill" : "function"
+                }
+                return MarketTopMenuItem(field: .fav, title: g.name, key: g.id.uuidString,
+                                         badge: "\(count)", icon: icon)
             }
         }
     }
@@ -184,7 +230,9 @@ final class MarketPageModel: ObservableObject {
         case .picker:
             if let p = PickerField(rawValue: item.key), pickerSeg != p { pickerSeg = p }
         case .fav:
-            if let f = FavField(rawValue: item.key), favSeg != f { favSeg = f }
+            if let gid = UUID(uuidString: item.key), fav.selectedGroupID != gid {
+                fav.selectedGroupID = gid
+            }
         }
         scheduleRefresh()
     }
@@ -231,6 +279,11 @@ final class MarketPageModel: ObservableObject {
     /// 一次性：分置顶/非置顶 → 置顶优先预取 → 注册壳 → 排序 → 写入 displayRows。
     /// **仅在输入变化时调用**（tab/搜索/加载完毕/收藏变化/排序规则变化），不在计算属性里调用。
     func scheduleRefresh() {
+        // 自选模式由 FavoritesPageModel / FavoritesTableBody 接管表格，本模型的行情行快照留空
+        if topMenu == .fav {
+            if !displayRows.isEmpty { displayRows = [] }
+            return
+        }
         guard databaseManager.isLoaded else {
             displayRows = []
             return
@@ -732,9 +785,9 @@ struct MarketSheets: ViewModifier {
             // 点返回按钮写回 false → 覆盖层关闭、回到行情页
             .overlay {
                 if model.homeSearchActive {
-                    // selectedTab 传入常量 2（行情页）：本覆盖层只是搜索界面，不改底部 Tab 选中态
+                    // selectedTab 传入常量 1（行情页）：本覆盖层只是搜索界面，不改底部 Tab 选中态
                     HomeView(isSearching: $model.homeSearchActive, isProfilePresented: .constant(false),
-                             selectedTab: .constant(2))
+                             selectedTab: .constant(1))
                         .transition(.opacity)
                 }
                 // 公式管理中心：全屏页面（铺满，无遮罩），关闭走页内「返回」；

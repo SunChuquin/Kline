@@ -149,7 +149,7 @@ struct HomeWidgetRegistry {
             AnyView(HomeSimSummaryBlock(model: ctx.model,
                                         accountIDString: p.optionalString("account"),
                                         compact: p.bool("compact", default: false),
-                                        onTap: { ctx.onSelectTab(3) }))
+                                        onTap: { ctx.onSelectTab(2) }))
         }
 
         r.register("home.topGainers") { ctx, p in

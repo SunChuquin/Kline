@@ -51,12 +51,12 @@ final class KlineUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        // 启动后默认进入「行情」页（ContentView selectedTab = 2），底部菜单可见即视为启动完成
+        // 启动后默认进入「行情」页（ContentView selectedTab = 1），底部菜单可见即视为启动完成
         XCTAssertTrue(app.buttons["tab.market"].waitForExistence(timeout: 15),
                       "启动后应显示底部菜单")
 
-        // 底部 4 个菜单按钮全部存在
-        for id in ["tab.home", "tab.favorites", "tab.market", "tab.simulation"] {
+        // 自选已并入行情页，底部 3 个菜单按钮全部存在
+        for id in ["tab.home", "tab.market", "tab.simulation"] {
             XCTAssertTrue(app.buttons[id].exists, "底部菜单缺少按钮 \(id)")
         }
     }
@@ -76,18 +76,13 @@ final class KlineUITests: XCTestCase {
         homeTab.tap()
         XCTAssertTrue(app.staticTexts["home.page"].waitForExistence(timeout: 10), "首页未显示")
 
-        // 自选
-        app.buttons["tab.favorites"].tap()
-        XCTAssertTrue(app.staticTexts["favorites.title"].waitForExistence(timeout: 10), "自选页未显示")
-
         // 模拟
         app.buttons["tab.simulation"].tap()
         XCTAssertTrue(app.staticTexts["simulation.subtitle"].waitForExistence(timeout: 10), "模拟页未显示")
 
-        // 行情（切回）
+        // 行情（切回）；自选已并入行情页侧栏
         app.buttons["tab.market"].tap()
-        let marketAgain = app.buttons["tab.market"]
-        XCTAssertTrue(marketAgain.waitForExistence(timeout: 10) && marketAgain.exists, "行情页未显示")
+        XCTAssertTrue(app.buttons["market.topMenu.市场"].waitForExistence(timeout: 10), "行情页未显示")
     }
 
     // MARK: - 用例 3：行情页打开 K 线详情并返回
@@ -390,10 +385,17 @@ final class KlineUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.5)
         }
 
-        // 自选页：长按第一行 → 批量编辑
-        app.buttons["tab.favorites"].tap()
+        // 自选（行情页侧栏「自选」分组 → 全部）：长按第一行 → 批量编辑
+        // 紧凑宽度下侧栏收进抽屉：先点标题入口展开分类抽屉
+        let allFavGroup = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "全部")).firstMatch
+        if !allFavGroup.waitForExistence(timeout: 3) {
+            let drawerAnchor = app.buttons["market.topMenu.市场"].firstMatch
+            if drawerAnchor.waitForExistence(timeout: 3) { drawerAnchor.tap() }
+        }
+        XCTAssertTrue(allFavGroup.waitForExistence(timeout: 8), "行情页侧栏未出现自选分组「全部」")
+        allFavGroup.tap()
         let favRow = app.descendants(matching: .any)["favorites.rowCard"].firstMatch
-        XCTAssertTrue(favRow.waitForExistence(timeout: 15), "自选页没有可长按的行（前置加自选失败）")
+        XCTAssertTrue(favRow.waitForExistence(timeout: 15), "自选列表没有可长按的行（前置加自选失败）")
         favRow.press(forDuration: 1.2)
         let batchEdit = app.descendants(matching: .any)["rowMenu.batchEdit"].firstMatch
         XCTAssertTrue(batchEdit.waitForExistence(timeout: 8), "自选页长按面板未出现「批量编辑」项")

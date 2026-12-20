@@ -25,6 +25,8 @@ extension MarketTopMenuItem: Hashable {
 
 struct MarketLayoutBView: View {
     @ObservedObject var model: MarketPageModel
+    /// 自选分组页状态（自选并入行情页后，自选分组列表 / 表格 / 工具条共用此模型）
+    @ObservedObject var favoritesModel: FavoritesPageModel
     /// 数据库加载态（与 A 档一致：未加载完显示「加载中」，加载完按有无标的显示空态或表格）
     @ObservedObject private var databaseManager = DatabaseManager.shared
 
@@ -48,7 +50,7 @@ struct MarketLayoutBView: View {
                     compactBody
                 } else {
                     HStack(spacing: 0) {
-                        MarketCategorySidebar(model: model)
+                        MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
                             .frame(width: MarketCategorySidebar.width)
                         Divider()
                         VStack(spacing: 0) {
@@ -64,6 +66,14 @@ struct MarketLayoutBView: View {
                 // 旋转跨过 600 阈值（竖屏 ↔ 横屏）：抽屉随紧凑态消失，
                 // 复位开关避免转回窄屏时抽屉残留展开
                 if !compact { categoryDrawerActive = false }
+            }
+            .onChange(of: model.topMenu) { field in
+                // 行情页与自选页各有一套编辑态：切走时退出，避免隐藏状态残留
+                if field == .fav {
+                    model.exitBatchMode()
+                } else if favoritesModel.showEditingMode {
+                    favoritesModel.toggleEditingMode()
+                }
             }
         }
     }
@@ -95,7 +105,8 @@ struct MarketLayoutBView: View {
 
     /// 工具条（regular / 紧凑共用一份数据与工具按钮，标题位按形态切换）
     private var workspaceBar: some View {
-        MarketWorkspaceBar(model: model, isCompact: isCompact, drawerActive: $categoryDrawerActive)
+        MarketWorkspaceBar(model: model, favoritesModel: favoritesModel,
+                           isCompact: isCompact, drawerActive: $categoryDrawerActive)
     }
 
     /// 分类抽屉（紧凑态）：行复用常驻侧栏同一份行视图（图标 + 名称 + 数量角标 + 选中蓝底）；
@@ -117,6 +128,9 @@ struct MarketLayoutBView: View {
                     MarketCategoryRow(item: item, selected: active)
                 }
                 .buttonStyle(.plain)
+            },
+            footer: {
+                FavoritesGroupFooterButtons(model: favoritesModel)
             }
         )
     }
@@ -139,7 +153,10 @@ struct MarketLayoutBView: View {
 
     @ViewBuilder
     private var content: some View {
-        if databaseManager.isLoaded {
+        if model.topMenu == .fav {
+            // 自选并入：表格主体完全复用自选页实现（排序 / 固顶 / 空态 / 编辑态 / 长按菜单）
+            FavoritesTableBody(model: favoritesModel)
+        } else if databaseManager.isLoaded {
             if model.tabItems.isEmpty {
                 MarketEmptyStateView(icon: "magnifyingglass", message: "暂无标的")
             } else {
@@ -160,7 +177,7 @@ struct MarketLayoutBView: View {
         switch item.field {
         case .market: return model.selectedTab.rawValue == item.key
         case .picker: return model.pickerSeg.rawValue == item.key
-        case .fav: return model.favSeg.rawValue == item.key
+        case .fav: return model.currentFavoritesGroup.id.uuidString == item.key
         }
     }
 }
@@ -205,6 +222,8 @@ final class MarketSidebarCollapseStore: ObservableObject {
 /// 当前选中条目所属分类始终展开：既禁止折叠该分组，也在一级分类变化时自动展开。
 struct MarketCategorySidebar: View {
     @ObservedObject var model: MarketPageModel
+    /// 自选分组管理入口（新建 / 管理分组浮层开关由该模型承载）
+    @ObservedObject var favoritesModel: FavoritesPageModel
     @ObservedObject private var collapseStore = MarketSidebarCollapseStore.shared
 
     /// 侧栏宽度（容器据此写入 model.tableWidthInset 修正表格横向滚动上限）
@@ -284,6 +303,10 @@ struct MarketCategorySidebar: View {
             ForEach(model.topMenuItems(for: field)) { item in
                 itemRow(item)
             }
+            // 自选分组管理入口：与自选页侧栏同一套底部按钮（新建分组 / 管理分组）
+            if field == .fav {
+                FavoritesGroupFooterButtons(model: favoritesModel)
+            }
         }
         .clipped()
         .transition(.opacity)
@@ -306,7 +329,7 @@ struct MarketCategorySidebar: View {
         switch item.field {
         case .market: return model.selectedTab.rawValue == item.key
         case .picker: return model.pickerSeg.rawValue == item.key
-        case .fav: return model.favSeg.rawValue == item.key
+        case .fav: return model.currentFavoritesGroup.id.uuidString == item.key
         }
     }
 }
@@ -341,8 +364,9 @@ private struct MarketCategoryRow: View {
                    badgeFontSize: 11.5)
     }
 
-    /// 条目图标（按二级分类区分）
+    /// 条目图标（按二级分类区分；自选分组由条目自带图标）
     static func icon(for item: MarketTopMenuItem) -> String {
+        if let icon = item.icon { return icon }
         switch item.field {
         case .market:
             return item.key == MarketTab.mainBoard.rawValue ? "chart.bar.xaxis" : "chart.line.uptrend.xyaxis"
@@ -352,40 +376,81 @@ private struct MarketCategoryRow: View {
             if item.key == PickerField.reversal.rawValue { return "arrow.uturn.backward" }
             return "flame"
         case .fav:
-            return item.key == FavField.holdings.rawValue ? "briefcase" : "square.stack.3d.up"
+            return "folder.fill"
         }
     }
 }
 
 // MARK: - 右侧工作区工具条
 
-/// 工作区工具条：当前二级分类名 + 数量（当前展示行数）+ 表头设置 / 边线调整 / 搜索（选股额外给公式）。
+/// 工作区工具条：当前二级分类名 + 数量 + 工具按钮。
+/// - 市场 / 选股：表头设置 / 边线调整 / 搜索（选股额外给公式）
+/// - 自选：复用自选页工具条（刷新 / 搜索 / 公式分组刷新 / 表头设置 / 编辑态开关）
 /// 紧凑态：标题位换成「分类」抽屉入口（图标 + 当前分类名 + 下拉箭头），点击开合抽屉
 private struct MarketWorkspaceBar: View {
     @ObservedObject var model: MarketPageModel
+    @ObservedObject var favoritesModel: FavoritesPageModel
     var isCompact: Bool = false
     /// 紧凑态分类抽屉开关（标题位入口按钮 toggle）
     @Binding var drawerActive: Bool
+
+    private var isFavoritesMode: Bool { model.topMenu == .fav }
+
+    private var title: String {
+        isFavoritesMode ? favoritesModel.currentGroup.name : model.currentCategoryTitle
+    }
+
+    private var countText: String {
+        let count = isFavoritesMode ? favoritesModel.currentItems.count : model.displayRows.count
+        return "\(count) 只"
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             if isCompact {
                 categoryDrawerAnchor
             } else {
-                Text(model.currentCategoryTitle)
+                Text(title)
                     .font(.system(size: 16, weight: .bold))
                     .lineLimit(1)
             }
-            Text("\(model.displayRows.count) 只")
+            Text(countText)
                 .font(.system(size: 11.5))
                 .foregroundColor(AppColors.textSecondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            MarketToolBar(model: model)
+            if isFavoritesMode {
+                favoritesToolbar
+            } else {
+                MarketToolBar(model: model)
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
         .background(AppColors.pageBackground)
+    }
+
+    /// 自选分组工具条（与自选页 B 档工具条同口径，搜索改走行情页搜索覆盖层）
+    private var favoritesToolbar: some View {
+        HStack(spacing: 0) {
+            FavoritesRefreshButton(model: favoritesModel)
+            ToolbarIconButton(icon: "magnifyingglass", label: "搜索") {
+                model.homeSearchActive = true
+            }
+            if favoritesModel.currentGroup.kind == .formula {
+                ToolbarIconButton(icon: "arrow.clockwise",
+                                  label: "刷新选股",
+                                  style: .accent,
+                                  isBusy: favoritesModel.refreshProgress?.groupID == favoritesModel.currentGroup.id,
+                                  accessibilityIdentifier: "favorites.formula.refresh") {
+                    favoritesModel.refreshFormulaGroup(id: favoritesModel.currentGroup.id)
+                }
+            }
+            ToolbarIconButton(icon: "slider.horizontal.3", label: "表头设置") {
+                favoritesModel.showColumnPanel = true
+            }
+            FavoritesEditToggleButton(model: favoritesModel)
+        }
     }
 
     /// 紧凑态「分类」抽屉入口（锚点）：侧栏图标 + 当前分类名 + 下拉箭头，点击开合抽屉。
@@ -393,7 +458,7 @@ private struct MarketWorkspaceBar: View {
     /// 收进抽屉，标识移驻入口（与自选 B 把 favorites.title 移驻分组入口同一处理）：
     /// 点「市场」即展开分类抽屉，语义与 A 档「点一级菜单展开二级」一致，UITest 锚点不丢
     private var categoryDrawerAnchor: some View {
-        CompactDrawerAnchor(title: model.currentCategoryTitle,
+        CompactDrawerAnchor(title: title,
                             spacing: 4,
                             accessibilityIdentifier: "market.topMenu.\(model.topMenu.rawValue)") {
             drawerActive.toggle()
@@ -402,5 +467,5 @@ private struct MarketWorkspaceBar: View {
 }
 
 #Preview {
-    MarketLayoutBView(model: MarketPageModel())
+    MarketLayoutBView(model: MarketPageModel(), favoritesModel: FavoritesPageModel())
 }

@@ -27,13 +27,6 @@ enum PickerField: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// 自选 → 二级
-enum FavField: String, CaseIterable, Identifiable {
-    case holdings = "持仓"
-    case pool = "股池"
-    var id: String { rawValue }
-}
-
 /// 行情页「市场」二级分类（对应 tdx_parser.py 生成的 meta.type 取值；
 /// 「ETF指数」= 沪深京指数 + 扩展行情指数 合并展示）
 enum MarketTab: String, CaseIterable, Identifiable {
@@ -47,6 +40,8 @@ enum MarketTab: String, CaseIterable, Identifiable {
 /// 容器层只保留副作用（刷新触发）与浮层挂载。
 struct MarketView: View {
     @StateObject private var model = MarketPageModel()
+    /// 自选分组页状态（自选已并入行情页：分组列表 / 表格 / 分组管理浮层共用此模型）
+    @StateObject private var favoritesModel = FavoritesPageModel()
 
     // 容器层保留的观测对象：仅用于 onChange / onReceive 触发刷新
     @ObservedObject private var databaseManager = DatabaseManager.shared
@@ -58,19 +53,29 @@ struct MarketView: View {
         layoutContent
             // 浮层（设置面板 / 加分组 / 搜索页 / 公式中心）挂在容器层，四档共用
             .marketSheets(model: model)
+            // 自选并入后的分组管理 / 自选表格浮层（管理分组 / 新建分组 / 长按面板 / 批量条）
+            .favoritesSheets(model: favoritesModel)
             // 异形屏横屏贴边已由 ContentView 根布局统一处理，此处仅实测宿主宽度
             // （贴边后的真实可视宽），供 maxHOffset 计算横向滚动上限
             .marketTableHostWidth(to: $model.tableVisibleWidth)
             // 键盘避让已由 ContentView 根部全局禁用，此处无需重复处理
             .onAppear {
+                // 首页「我的自选」空态可请求直达行情页的「自选」分类
+                if let pending = MarketPageRouter.shared.consumePending() {
+                    model.topMenu = pending
+                }
                 model.scheduleRefresh()
+                favoritesModel.prefetchAllGroups()
                 syncTableWidthInset()
             }
             // 旋转 / 分屏让宿主宽跨过 600 阈值：B 档侧栏在「常驻 ↔ 抽屉收纳」间切换，inset 跟随重算
             .onChange(of: model.tableVisibleWidth) { _ in syncTableWidthInset() }
             // 切 Tab / 数据库加载完毕
             .onChange(of: model.selectedTab) { _ in model.scheduleRefresh() }
-            .onChange(of: databaseManager.isLoaded) { _ in model.scheduleRefresh() }
+            .onChange(of: databaseManager.isLoaded) { loaded in
+                model.scheduleRefresh()
+                if loaded { favoritesModel.prefetchAllGroups() }
+            }
             // 收藏变化（加 / 删自选会触发置顶分组）
             .onReceive(fav.objectWillChange) { _ in model.scheduleRefresh() }
             // 排序规则变化
@@ -101,13 +106,19 @@ struct MarketView: View {
 
     /// 布局：固定方案 B（分类侧栏 + 表格）
     private var layoutContent: some View {
-        MarketLayoutBView(model: model)
+        MarketLayoutBView(model: model, favoritesModel: favoritesModel)
     }
 
-    /// 把「当前布局自带常驻横向占位」写进 model（B 档分类侧栏 200pt，其余档 0）。
+    /// 把「当前布局自带常驻横向占位」写进 model（B 档分类侧栏 200pt，其余档 0），
+    /// 并同步给自选表格模型（自选并入后共用同一宿主宽与侧栏占位，横向滚动上限口径一致）。
     /// 只在值变化时写入，避免 @Published 同值赋值触发无谓发布。
     private func syncTableWidthInset() {
-        if model.tableWidthInset != sidebarInset { model.tableWidthInset = sidebarInset }
+        let inset = sidebarInset
+        if model.tableWidthInset != inset { model.tableWidthInset = inset }
+        if favoritesModel.tableWidthInset != inset { favoritesModel.tableWidthInset = inset }
+        if favoritesModel.tableVisibleWidth != model.tableVisibleWidth {
+            favoritesModel.tableVisibleWidth = model.tableVisibleWidth
+        }
     }
 
     /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）侧栏常驻时为 200；

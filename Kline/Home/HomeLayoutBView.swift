@@ -42,7 +42,7 @@ struct HomeLayoutBView: View {
 
                 SectionCard(title: "模拟账户", compact: isCompactWidth) {
                     HomeSimSummaryBlock(model: model, compact: isCompactWidth,
-                                        onTap: { actions.onSelectTab(3) })
+                                        onTap: { actions.onSelectTab(2) })
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
             }

@@ -250,8 +250,8 @@ private struct FavoritesGroupRow: View {
     }
 }
 
-/// 底部固定入口（常驻侧栏与紧凑抽屉共用）：新建分组 / 管理分组
-private struct FavoritesGroupFooterButtons: View {
+/// 底部固定入口（自选页侧栏/抽屉与行情页侧栏「自选」分组共用）：新建分组 / 管理分组
+struct FavoritesGroupFooterButtons: View {
     @ObservedObject var model: FavoritesPageModel
 
     var body: some View {
