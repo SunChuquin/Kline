@@ -250,36 +250,32 @@ private struct FavoritesGroupRow: View {
     }
 }
 
-/// 底部固定入口（自选页侧栏/抽屉与行情页侧栏「自选」分组共用）：仅保留「管理分组」
-/// （新建分组入口收进管理分组面板内）
+/// 分组列表底部的「管理分组」行（自选页侧栏/抽屉与行情页侧栏「自选」分组共用）：
+/// 紧贴分组列表底部，样式与侧栏其他子选项一致（新建分组入口收进管理分组面板内）
 struct FavoritesGroupFooterButtons: View {
     @ObservedObject var model: FavoritesPageModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-            footerButton("管理分组", icon: "slider.horizontal.3") { model.showManageSheet = true }
-                .padding(8)
-                .background(AppColors.cardBackground)
-        }
-    }
-
-    private func footerButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 12, weight: .medium))
-                Text(title).font(.system(size: 12, weight: .medium))
-            }
-            .foregroundColor(AppColors.accent)
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .background(RoundedRectangle(cornerRadius: 8)
-                .fill(AppColors.pageBackground))
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .stroke(AppColors.separator, lineWidth: 0.5))
-            .contentShape(Rectangle())
+        Button {
+            model.showManageSheet = true
+        } label: {
+            SidebarRow(icon: "slider.horizontal.3",
+                       title: "管理分组",
+                       isSelected: false,
+                       height: 44,
+                       horizontalPadding: 10,
+                       cornerRadius: 9,
+                       spacing: 8,
+                       iconSize: 14,
+                       iconWeight: .regular,
+                       iconWidth: 24,
+                       fontSize: 13,
+                       unselectedWeight: .semibold,
+                       unselectedTitleColor: AppColors.textPrimary,
+                       unselectedIconColor: AppColors.textSecondary)
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, 8)
     }
 }
 
