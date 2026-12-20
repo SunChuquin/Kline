@@ -250,19 +250,17 @@ private struct FavoritesGroupRow: View {
     }
 }
 
-/// 底部固定入口（自选页侧栏/抽屉与行情页侧栏「自选」分组共用）：新建分组 / 管理分组
+/// 底部固定入口（自选页侧栏/抽屉与行情页侧栏「自选」分组共用）：仅保留「管理分组」
+/// （新建分组入口收进管理分组面板内）
 struct FavoritesGroupFooterButtons: View {
     @ObservedObject var model: FavoritesPageModel
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: 6) {
-                footerButton("新建分组", icon: "plus") { model.showAddSheet = true }
-                footerButton("管理分组", icon: "slider.horizontal.3") { model.showManageSheet = true }
-            }
-            .padding(8)
-            .background(AppColors.cardBackground)
+            footerButton("管理分组", icon: "slider.horizontal.3") { model.showManageSheet = true }
+                .padding(8)
+                .background(AppColors.cardBackground)
         }
     }
 
@@ -288,7 +286,7 @@ struct FavoritesGroupFooterButtons: View {
 // MARK: - 分组侧栏（B 档 regular 形态）
 
 /// 常驻分组侧栏：顶部「自选」标题 + 「分组」小标题，分组行整行可点切换，
-/// 公式分组行尾带刷新按钮（刷新中显示进度），底部固定「新建分组 / 管理分组」。
+/// 公式分组行尾带刷新按钮（刷新中显示进度），底部固定「管理分组」。
 /// 行与底部入口和紧凑抽屉共用同一份组件（FavoritesGroupRow / FavoritesGroupFooterButtons），
 /// 保证两种形态交互一致
 struct FavoritesGroupSidebar: View {

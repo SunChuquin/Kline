@@ -72,11 +72,13 @@ struct FavManageSheet: View {
     @ObservedObject var fav: FavoritesStore
     /// 点「重新选择」时打开的公式分组编辑浮层
     @State private var formulaEditorTarget: FavoritesGroup? = nil
+    /// 新建分组面板
+    @State private var showAddSheet = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button("取消") { dismiss() }.foregroundColor(AppColors.textSecondary)
+                Button("新建分组") { showAddSheet = true }.foregroundColor(AppColors.accent)
                 Spacer()
                 Text("管理分组").font(.system(size: 16, weight: .semibold))
                 Spacer()
@@ -170,6 +172,10 @@ struct FavManageSheet: View {
         // 「重新选择」：打开公式分组编辑浮层（改引用 / 换公式）
         .sheet(item: $formulaEditorTarget) { g in
             FavFormulaEditorSheet(group: g, fav: fav)
+        }
+        // 管理分组内新建分组
+        .sheet(isPresented: $showAddSheet) {
+            FavAddGroupSheet(fav: fav)
         }
     }
 }
