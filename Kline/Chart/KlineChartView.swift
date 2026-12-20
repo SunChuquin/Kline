@@ -1275,8 +1275,15 @@ struct KlineChartView: View {
 
     func activateSubCustom(_ m: SubChartModel, _ ind: CustomIndicator?) {
         m.activeCustomID = ind?.id
-        ChartConfigStore.shared.recordSubKinds(for: self.period)
+        recordCurrentSubKinds()
         recomputeSub(m, force: true)
+    }
+
+    /// 把本图表三副图选择记入周期记忆：取本视图实际持有的模型
+    /// （单图为共享模型，联动多图为各格隔离模型），保证联动模式下同样按周期持久化
+    func recordCurrentSubKinds() {
+        ChartConfigStore.shared.recordSubKinds(for: self.period,
+                                               top: subTop, bottom: subBottom, third: subThird)
     }
 
     private func syncCustomAfterStoreChange() {

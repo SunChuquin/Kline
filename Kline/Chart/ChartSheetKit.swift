@@ -138,7 +138,7 @@ extension KlineChartView {
                                 subTile(k, selected: !m.isCustom && m.kind == k) {
                                     m.activeCustomID = nil
                                     m.kind = k
-                                    ChartConfigStore.shared.recordSubKinds(for: self.period)
+                                    recordCurrentSubKinds()
                                     recomputeSub(m, force: true)
                                 }
                             }

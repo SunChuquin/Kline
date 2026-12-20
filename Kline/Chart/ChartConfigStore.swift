@@ -191,9 +191,12 @@ final class ChartConfigStore: ObservableObject {
         apply(sels[1], to: subBottom)
         apply(sels[2], to: subThird)
     }
-    /// 记录当前三副图的选择（含自定义指标 id）到某周期
-    func recordSubKinds(for period: KlinePeriod) {
-        subscriptByPeriod[period] = [sel(from: subTop), sel(from: subBottom), sel(from: subThird)]
+    /// 记录三副图的选择（含自定义指标 id）到某周期。
+    /// 必须显式传入调用方图表的三副图模型：联动多图（isolatedSubs）下各格使用独立模型，
+    /// 共享仓库的 subTop/subBottom/subThird 并不是该格实际选择，读取它们会记错周期记忆。
+    func recordSubKinds(for period: KlinePeriod,
+                        top: SubChartModel, bottom: SubChartModel, third: SubChartModel) {
+        subscriptByPeriod[period] = [sel(from: top), sel(from: bottom), sel(from: third)]
     }
     /// 三副图选择按周期落盘：周期 rawValue → 三个副图选择
     private func persistSubSelections() {
