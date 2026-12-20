@@ -109,7 +109,7 @@ struct MarketView: View {
         MarketLayoutBView(model: model, favoritesModel: favoritesModel)
     }
 
-    /// 把「当前布局自带常驻横向占位」写进 model（B 档分类侧栏 200pt，其余档 0），
+    /// 把「当前布局自带常驻横向占位」写进 model（B 档分类侧栏 216pt，其余档 0），
     /// 并同步给自选表格模型（自选并入后共用同一宿主宽与侧栏占位，横向滚动上限口径一致）。
     /// 只在值变化时写入，避免 @Published 同值赋值触发无谓发布。
     private func syncTableWidthInset() {

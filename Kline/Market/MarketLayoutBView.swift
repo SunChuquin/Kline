@@ -3,7 +3,7 @@
 //  Kline
 //
 //  行情页 B 档布局（分类侧栏 + 表格）：
-//  regular（≥600，iPad / iPhone 横屏）：左侧 200pt 常驻分类侧栏（一级分区标题 + 二级条目 +
+//  regular（≥600，iPad / iPhone 横屏）：左侧 216pt 常驻分类侧栏（一级分区标题 + 二级条目 +
 //  数量角标），右侧工作区（当前分类名 + 数量 + 工具条 + 共享表格主体），形态与交互不变。
 //  紧凑宽（<600，iPhone 竖屏 414）：侧栏 + 工作区固有宽 ~512 超出屏宽（侧栏条目被挤到
 //  x=-49、工作区「搜索」按钮 +37pt 出屏），侧栏收纳为工作区标题位的「分类」抽屉
@@ -226,8 +226,9 @@ struct MarketCategorySidebar: View {
     @ObservedObject var favoritesModel: FavoritesPageModel
     @ObservedObject private var collapseStore = MarketSidebarCollapseStore.shared
 
-    /// 侧栏宽度（容器据此写入 model.tableWidthInset 修正表格横向滚动上限）
-    static let width: CGFloat = 200
+    /// 侧栏宽度（容器据此写入 model.tableWidthInset 修正表格横向滚动上限；
+    /// 216 = 原 200 + 一个汉字宽度，给自选分组名留出余量，与旧自选侧栏同宽）
+    static let width: CGFloat = 216
 
     var body: some View {
         PageSidebar(width: Self.width,
