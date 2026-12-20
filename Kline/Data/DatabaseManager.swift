@@ -70,82 +70,19 @@ class DatabaseManager: ObservableObject {
         dataVersion += 1
         // 底层行情数据整体更新 → 丢弃图表指标曲线缓存（否则指标仍是旧数据算出来的）
         ChartCacheStore.shared.clearAll()
-        DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（增量库内容变化 · \(summary.reason) · 覆盖=\(summary.metaCountAfter)只/日线\(summary.dailyCountAfter)行 · 最新=\(summary.latestDateAfter) · fp=\(key)）")
+        DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（增量库内容变化 · \(summary.reason) · 覆盖=\(summary.metaCountAfter)只 · 最新=\(summary.latestDateAfter) · fp=\(key)）")
     }
 
-    // MARK: - 新增能力（供 MainDBMerger 合并写回主库；不改动既有查询语义）
+    // MARK: - 后台读取入口
 
     /// 在 `dbQueue` 串行队列上执行 `work`（提供主库连接句柄），完成后把结果回主线程交给 `completion`。
-    /// 整个合并期间独占 dbQueue → 天然禁止并发查询；`work` 内不得做网络 / 长文件 IO。
+    /// 整个执行期间独占 dbQueue → 天然禁止并发查询；`work` 内不得做网络 / 长文件 IO。
     func performOnDBQueue<T>(_ work: @escaping (OpaquePointer?) -> T,
                              completion: @escaping (T) -> Void) {
         dbQueue.async { [weak self] in
             let value = work(self?.db)
             DispatchQueue.main.async { completion(value) }
         }
-    }
-
-    /// 按 file 列表 + 日期窗口读主库**日线**（键 = `file`，值按 date 升序）；
-    /// 供设备侧「当期周/月线本地聚合」补齐被 `trim` 裁掉的那几天（[LiveDataStore.rebuildCurrentPeriodBars]）。
-    /// - Note: 需在 `dbQueue` 上执行（经 `performOnDBQueue` 调用）。`metaIdByFile` 由调用方在**主线程**
-    ///   用 `metaList` 预先建好（避免在 dbQueue 上访问 `@Published` 状态）。
-    nonisolated static func readMainDaily(db: OpaquePointer?, metaIdByFile: [String: Int],
-                                         fromDate: Int, toDate: Int) -> [String: [KlineItem]] {
-        guard let db = db, fromDate > 0, toDate >= fromDate, !metaIdByFile.isEmpty else { return [:] }
-        let idToFile = Dictionary(metaIdByFile.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
-        // meta_id 来自本机主库（整数），内联为字面量，避免上万个绑定参数（与 basePeriodBars 同口径）
-        let ids = idToFile.keys.sorted().map { String($0) }.joined(separator: ",")
-        guard !ids.isEmpty else { return [:] }
-        let sql = "SELECT meta_id, date, open, high, low, close, vol, amo FROM daily "
-            + "WHERE meta_id IN (\(ids)) AND date >= \(fromDate) AND date <= \(toDate) ORDER BY meta_id, date ASC;"
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
-        defer { sqlite3_finalize(statement) }
-        var out: [String: [KlineItem]] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let file = idToFile[Int(sqlite3_column_int64(statement, 0))] else { continue }
-            out[file, default: []].append(KlineItem(date: Int(sqlite3_column_int64(statement, 1)),
-                                                    open: sqlite3_column_double(statement, 2),
-                                                    high: sqlite3_column_double(statement, 3),
-                                                    low: sqlite3_column_double(statement, 4),
-                                                    close: sqlite3_column_double(statement, 5),
-                                                    volume: sqlite3_column_double(statement, 6),
-                                                    turnover: sqlite3_column_double(statement, 7)))
-        }
-        return out
-    }
-
-    /// 读主库「每只标的**自己的末根日线**」（`daily.date == meta.last_date`）——补缺口的**自校准锚点行**。
-    /// §11.46：补缺口改为**按每只自己的末根日**当锚点（不再要求等于全局最新日），
-    /// 于是长期落后于全局锚点的标的（停牌 / PC 未生成那几天）也能被补齐。
-    /// SQL 用 `meta JOIN daily ON daily.date = meta.last_date`：IN 列表走 meta 主键 → 再走 daily
-    /// `(meta_id,date)` 主键直查，**不会退化成全表扫描**。
-    /// - Note: 需在 `dbQueue` 上执行（经 `performOnDBQueue` 调用）。
-    nonisolated static func readMainLastRows(db: OpaquePointer?,
-                                             metaIdByFile: [String: Int]) -> [String: KlineItem] {
-        guard let db = db, !metaIdByFile.isEmpty else { return [:] }
-        let idToFile = Dictionary(metaIdByFile.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
-        let ids = idToFile.keys.sorted().map { String($0) }.joined(separator: ",")
-        guard !ids.isEmpty else { return [:] }
-        let sql = "SELECT d.meta_id, d.date, d.open, d.high, d.low, d.close, d.vol, d.amo "
-            + "FROM meta m JOIN daily d ON d.meta_id = m.id AND d.date = m.last_date "
-            + "WHERE m.id IN (\(ids));"
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
-        defer { sqlite3_finalize(statement) }
-        var out: [String: KlineItem] = [:]
-        out.reserveCapacity(idToFile.count)
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let file = idToFile[Int(sqlite3_column_int64(statement, 0))] else { continue }
-            out[file] = KlineItem(date: Int(sqlite3_column_int64(statement, 1)),
-                                  open: sqlite3_column_double(statement, 2),
-                                  high: sqlite3_column_double(statement, 3),
-                                  low: sqlite3_column_double(statement, 4),
-                                  close: sqlite3_column_double(statement, 5),
-                                  volume: sqlite3_column_double(statement, 6),
-                                  turnover: sqlite3_column_double(statement, 7))
-        }
-        return out
     }
 
     /// 读主库某周期表「**每只标的各自锚点日的当期基期 bar**」（§11.46）。
@@ -443,11 +380,6 @@ class DatabaseManager: ObservableObject {
         return (byId, byFile)
     }
 
-    /// 读取指定标的全量日线数据
-    func fetchDailyData(metaId: Int) -> [KlineItem] {
-        fetchPeriodTable(metaId: metaId, table: "daily")
-    }
-
     /// 读取指定标的全量周线数据
     func fetchWeeklyData(metaId: Int) -> [KlineItem] {
         fetchPeriodTable(metaId: metaId, table: "weekly")
@@ -471,7 +403,6 @@ class DatabaseManager: ObservableObject {
     /// 按周期读取指定标的的全量数据（联动多视图每个视图可独立(标的,周期)）
     func fetchBars(metaId: Int, period: KlinePeriod) -> [KlineItem] {
         switch period {
-        case .daily: return fetchPeriodTable(metaId: metaId, table: "daily")
         case .weekly: return fetchPeriodTable(metaId: metaId, table: "weekly")
         case .monthly: return fetchPeriodTable(metaId: metaId, table: "monthly")
         case .quarterly: return fetchPeriodTable(metaId: metaId, table: "quarterly")

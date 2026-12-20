@@ -247,7 +247,7 @@ struct BacktestParamView: View {
     // MARK: - 底部口径说明（固定展示）
 
     private var noticeBar: some View {
-        Text("回测基于本地日线库；不还原盘中路径，回落卖出按 bar 内先高后低假设；条件单实盘只吃行情快照，触发必然晚于回测")
+        Text("回测基于本地周线库；不还原盘中路径，回落卖出按 bar 内先高后低假设；条件单实盘只吃行情快照，触发必然晚于回测")
             .font(.system(size: 11))
             .foregroundColor(AppColors.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -262,7 +262,7 @@ struct BacktestParamView: View {
 
     // MARK: - 行为
 
-    /// 组装参数并回传给宿主（区间 / 初始资金 / 候选池 / 成交口径 / 入场信号；周期固定日线）
+    /// 组装参数并回传给宿主（区间 / 初始资金 / 候选池 / 成交口径 / 入场信号；周期固定周线）
     private func run() {
         let parsed = Double(capitalText.trimmingCharacters(in: .whitespaces)) ?? 0
         var params = BacktestParams()

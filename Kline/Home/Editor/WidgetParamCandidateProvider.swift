@@ -5,7 +5,7 @@
 // 布局编辑器「动态候选」解析器：把有序多选 / 动态单选参数声明的候选源（WidgetParamCandidates）
 // 在运行时解析成 ParamCandidate 列表。候选全部来自既有单例，不新增数据源：
 // - entries：HomeEntryKind 全量（首页快捷入口）
-// - indices：DatabaseManager.metaList 中的「沪深京指数」（约 119 只，按名称排序）
+// - indices：DatabaseManager.metaList 中的「沪深京指数」（按名称排序；持久化 id = file，跨主库重排稳定）
 // - favoritesGroups：「全部」虚拟分组 + FavoritesStore.groups
 // - simAccounts：「全部账户」+ SimStore.accounts
 //
@@ -36,7 +36,7 @@ enum WidgetParamCandidateProvider {
                 .lazy
                 .filter { $0.type == indexType }
                 .sorted { $0.name < $1.name }
-                .map { ParamCandidate(id: String($0.id), title: $0.name, subtitle: $0.displayCode) }
+                .map { ParamCandidate(id: $0.file, title: $0.name, subtitle: $0.displayCode) }
         case .favoritesGroups:
             let fav = FavoritesStore.shared
             var result = [
@@ -94,7 +94,7 @@ enum WidgetParamCandidateProvider {
                 .lazy
                 .filter { $0.type == indexType }
                 .prefix(4)
-                .map { String($0.id) })
+                .map { $0.file })
         case .favoritesGroups:
             return [FavoritesStore.allGroupID.uuidString]
         case .simAccounts:

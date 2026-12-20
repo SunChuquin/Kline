@@ -870,7 +870,7 @@ def load_bars_from_db(cfg):
     cfg: {main, live|null, meta_id, table, file|null}。返回 (bars, note)"""
     main_path = cfg["main"]
     table = cfg["table"]
-    if table not in ("daily", "weekly", "monthly", "quarterly", "yearly"):
+    if table not in ("weekly", "monthly", "quarterly", "yearly"):
         raise TDxEvalError("非法周期表名 '%s'" % table)
     note = "main"
     # 增量库：缺失/缺表/未覆盖/无行 → 纯主库（镜像「走纯主库路径」）

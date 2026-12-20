@@ -74,18 +74,35 @@ final class LinkedTileDataSlot {
 }
 
 /// 联动布局持久化结构：全局唯一一套（视图数量 = periods.count，每格只存周期）
-private struct LinkedLayoutFile: Codable {
+struct LinkedLayoutFile: Codable {
     var schemaVersion: Int
     var periods: [KlinePeriod]
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, periods
+    }
+
+    init(schemaVersion: Int, periods: [KlinePeriod]) {
+        self.schemaVersion = schemaVersion
+        self.periods = periods
+    }
+
+    /// 容错解码：旧配置里的 "日线"（已停用）等未知周期条目直接丢弃，不阻断整份配置读取
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = (try? c.decode(Int.self, forKey: .schemaVersion)) ?? 1
+        let raw = (try? c.decode([String].self, forKey: .periods)) ?? []
+        periods = raw.compactMap { KlinePeriod(rawValue: $0) }
+    }
 }
 
 /// 联动视图配置仓库：全局单套布局（视图数量 + 各格周期），每格标的跟随当前打开标的
 final class LinkedViewStore: ObservableObject {
     static let shared = LinkedViewStore()
 
-    /// 默认 2 视图：日线 + 周线
-    static let defaultPeriods: [KlinePeriod] = [.daily, .weekly]
-    private static let currentSchema = 2
+    /// 默认 2 视图：周线 + 月线
+    static let defaultPeriods: [KlinePeriod] = [.weekly, .monthly]
+    private static let currentSchema = 3
 
     /// 全局联动布局：下标 = 视图 index，长度 = 视图数量，元素 = 该格周期
     @Published private(set) var periods: [KlinePeriod] = LinkedViewStore.defaultPeriods
@@ -192,12 +209,13 @@ final class LinkedViewStore: ObservableObject {
               let file = try? JSONDecoder().decode(LinkedLayoutFile.self, from: data),
               file.periods.count >= LinkedViewCount.two.rawValue,
               file.periods.count <= LinkedViewCount.four.rawValue else {
-            // 无文件 / 旧格式（按标的 metaID 的字典结构）→ 重置为默认全局布局并落盘
+            // 无文件 / 旧格式（按标的 metaID 的字典结构）/ 有效周期不足 → 重置为默认全局布局并落盘
             periods = Self.defaultPeriods
             saveToDisk()
             return
         }
         periods = file.periods
+        if file.schemaVersion < Self.currentSchema { saveToDisk() }
     }
 
     private func saveToDisk() {
@@ -225,7 +243,7 @@ final class LinkedViewStore: ObservableObject {
     // MARK: - 修改
 
     /// 设置联动视图数量（2/3/4）：扩容按 KlinePeriod.allCases 顺序补周期
-    /// （槽位 0=日线 / 1=周线 / 2=月线 / 3=季线），缩容保留前面的视图；修改后立即落盘（全局生效）
+    /// （槽位 0=周线 / 1=月线 / 2=季线 / 3=年线），缩容保留前面的视图；修改后立即落盘（全局生效）
     func setViewCount(_ count: LinkedViewCount) {
         var next = periods
         let target = count.rawValue
@@ -233,7 +251,7 @@ final class LinkedViewStore: ObservableObject {
             let all = KlinePeriod.allCases
             while next.count < target {
                 let idx = next.count
-                next.append(all.indices.contains(idx) ? all[idx] : .daily)
+                next.append(all.indices.contains(idx) ? all[idx] : .weekly)
             }
         } else if next.count > target {
             next = Array(next.prefix(target))
@@ -252,7 +270,7 @@ final class LinkedViewStore: ObservableObject {
         saveToDisk()
     }
 
-    /// 重置为默认配置：默认 2 视图（日线/周线）；全局分隔线位置清空（按均分显示）
+    /// 重置为默认配置：默认 2 视图（周线/月线）；全局分隔线位置清空（按均分显示）
     func reset() {
         if periods != Self.defaultPeriods {
             periods = Self.defaultPeriods

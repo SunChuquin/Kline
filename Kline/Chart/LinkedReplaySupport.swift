@@ -96,8 +96,8 @@ final class LinkSourceBarCache: ObservableObject {
 // MARK: - 训练态「时点合成」：训练日所在大周期 K 线的「形成中」形态
 
 /// 训练态时点合成：与联动复盘的 `synthesizeBar` **同口径**，只是把「光标日」换成「训练日」——
-/// 训练日落在某根大周期 K 线覆盖区间内时，那根应按「本标的日线从该周期起点聚合到训练日」的形态显示：
-/// 开 = 区间首根日线开、收 = 训练日（区间末根日线）收、高/低 = 包络、量/额 = 累加。
+/// 训练日落在某根大周期 K 线覆盖区间内时，那根应按「本标的周线从该周期起点聚合到训练日」的形态显示：
+/// 开 = 区间首根周线开、收 = 训练日（区间末根周线）收、高/低 = 包络、量/额 = 累加。
 ///
 /// 为什么不做「按训练日重新切片再喂给图表」：那样每推进一个训练日都要重查库 + 重建视图实例，
 /// 表现为整屏闪烁（图表先白屏转圈、指标曲线又从头算）。本函数只产出**一根合成 K 线**，
@@ -107,41 +107,41 @@ enum TrainingAsOfSeries {
 
     /// - Parameters:
     ///   - targetDate: 目标大周期 K 线自身的日期（= 该周期首个交易日）
-    ///   - period: 目标周期（日线无需合成，调用方自行跳过）
+    ///   - period: 目标周期（周线无需合成，调用方自行跳过）
     ///   - trainingDate: 训练日 YYYYMMDD
-    ///   - daily: **该标的自己的**日线，**date 升序**（与 LinkSourceBarCache 同约定）
-    /// - Returns: 合成 K 线（date 沿用 targetDate）；区间内无日线 / 参数非法 → nil（回退显示库内真实 K 线）
+    ///   - weekly: **该标的自己的**周线，**date 升序**（与 LinkSourceBarCache 同约定）
+    /// - Returns: 合成 K 线（date 沿用 targetDate）；区间内无周线 / 参数非法 → nil（回退显示库内真实 K 线）
     static func formingBar(targetDate: Int, period: KlinePeriod,
-                           trainingDate: Int, daily: [KlineItem]) -> KlineItem? {
-        guard trainingDate > 0, !daily.isEmpty else { return nil }
+                           trainingDate: Int, weekly: [KlineItem]) -> KlineItem? {
+        guard trainingDate > 0, !weekly.isEmpty else { return nil }
         let (periodStart, _) = KlinePeriod.periodDateRange(period, date: targetDate)
-        // 升序日线中二分定位聚合区间 [periodStart, trainingDate]
-        var lo = 0, hi = daily.count - 1, start = daily.count
+        // 升序周线中二分定位聚合区间 [periodStart, trainingDate]
+        var lo = 0, hi = weekly.count - 1, start = weekly.count
         while lo <= hi {
             let mid = (lo + hi) / 2
-            if daily[mid].date >= periodStart { start = mid; hi = mid - 1 } else { lo = mid + 1 }
+            if weekly[mid].date >= periodStart { start = mid; hi = mid - 1 } else { lo = mid + 1 }
         }
-        guard start < daily.count else { return nil }
+        guard start < weekly.count else { return nil }
         var end = -1
-        lo = start; hi = daily.count - 1
+        lo = start; hi = weekly.count - 1
         while lo <= hi {
             let mid = (lo + hi) / 2
-            if daily[mid].date <= trainingDate { end = mid; lo = mid + 1 } else { hi = mid - 1 }
+            if weekly[mid].date <= trainingDate { end = mid; lo = mid + 1 } else { hi = mid - 1 }
         }
-        guard end >= start else { return nil }   // 区间内无日线（停牌/无数据）→ 回退真实 K 线
+        guard end >= start else { return nil }   // 区间内无周线（停牌/无数据）→ 回退真实 K 线
         var high = -Double.greatestFiniteMagnitude
         var low = Double.greatestFiniteMagnitude
         var volume = 0.0
         var turnover = 0.0
         for k in start...end {
-            let bar = daily[k]
+            let bar = weekly[k]
             if bar.high > high { high = bar.high }
             if bar.low < low { low = bar.low }
             volume += bar.volume
             turnover += bar.turnover
         }
-        return KlineItem(date: targetDate, open: daily[start].open, high: high, low: low,
-                         close: daily[end].close, volume: volume, turnover: turnover)
+        return KlineItem(date: targetDate, open: weekly[start].open, high: high, low: low,
+                         close: weekly[end].close, volume: volume, turnover: turnover)
     }
 }
 
@@ -332,12 +332,12 @@ extension KlineChartView {
     }
 
     /// 合成所需的来源周期 K 线（**升序**）。
-    /// 训练态且来源周期为日线、标的与训练会话一致时，优先取会话**常驻内存的同步日线**
-    /// （`TrainingSessionController.dailyBars`）——否则首帧异步缓存未就绪 → synthetic=nil →
+    /// 训练态且来源周期为周线、标的与训练会话一致时，优先取会话**常驻内存的同步周线**
+    /// （`TrainingSessionController.weeklyBars`）——否则首帧异步缓存未就绪 → synthetic=nil →
     /// 那一帧只能画库内完整大周期K线，表现为"先闪未来数据那根"（用户实证：点光标时被联动大周期闪烁）。
-    /// 其余情况（非训练态 / 来源不是日线 / 别的标的）走 `LinkSourceBarCache` 的异步缓存。
+    /// 其余情况（非训练态 / 来源不是周线 / 别的标的）走 `LinkSourceBarCache` 的异步缓存。
     func linkSourceBars(for meta: Int, period srcPeriod: KlinePeriod) -> [KlineItem] {
-        if srcPeriod == .daily, let sync = TrainingSessionController.shared.dailyBars(for: meta) {
+        if srcPeriod == .weekly, let sync = TrainingSessionController.shared.weeklyBars(for: meta) {
             return sync
         }
         return linkSourceCache.bars(metaID: meta, period: srcPeriod)
@@ -419,15 +419,15 @@ extension KlineChartView {
     /// 训练日所在的本周期 K 线全局索引（= 右缘上界；非训练态 / 训练日早于本周期第一根 → nil）
     var trainingFormingIndex: Int? { trainingMaxDate == nil ? nil : trainingEndIndex }
 
-    /// 训练态形成中K线：训练日落在某根大周期 K 线覆盖区间内时，用**本标的**日线聚合到训练日合成该根。
-    /// 非训练态 / 日线周期 / 该周期在训练日之前就已走完（库内那根即完整形态）/ 日线未加载 → nil。
+    /// 训练态形成中K线：训练日落在某根大周期 K 线覆盖区间内时，用**本标的**周线聚合到训练日合成该根。
+    /// 非训练态 / 周线周期 / 该周期在训练日之前就已走完（库内那根即完整形态）/ 周线未加载 → nil。
     ///
-    /// ⚠️ 日线取 `linkedMetaID ?? metaId`，即**该格/该图自己的标的**：多图各格标的可能不同，绝不串数据。
-    /// ⚠️ 数据源**优先取训练会话常驻内存的同步日线**（`TrainingSessionController.dailyBars`）：
+    /// ⚠️ 周线取 `linkedMetaID ?? metaId`，即**该格/该图自己的标的**：多图各格标的可能不同，绝不串数据。
+    /// ⚠️ 数据源**优先取训练会话常驻内存的同步周线**（`TrainingSessionController.weeklyBars`）：
     /// 否则首帧异步缓存未就绪时，本函数返回 nil → 该格先画库内那根完整大周期K线（含训练日之后的数据），
     /// 表现为"先闪一根未来数据、过一会才变成训练日聚合"（用户实证）。非训练标的（多图里别的标的）才回退异步缓存。
     var trainingFormingBar: KlineItem? {
-        guard let maxDate = trainingMaxDate, period != .daily,
+        guard let maxDate = trainingMaxDate, period != .weekly,
               let idx = trainingEndIndex, idx >= 0, idx < sortedData.count,
               let meta = linkedMetaID ?? metaId else { return nil }
         let target = sortedData[idx]
@@ -435,21 +435,21 @@ extension KlineChartView {
         // 训练日必须仍落在这根 K 线的覆盖区间内；该周期已走完时库内那根就是真实完整形态，无需合成
         guard maxDate >= start, maxDate <= end else { return nil }
         let src: [KlineItem]
-        if let sync = TrainingSessionController.shared.dailyBars(for: meta) {
+        if let sync = TrainingSessionController.shared.weeklyBars(for: meta) {
             src = sync
         } else {
-            src = linkSourceCache.bars(metaID: meta, period: .daily)
+            src = linkSourceCache.bars(metaID: meta, period: .weekly)
         }
         guard !src.isEmpty else { return nil }
         return TrainingAsOfSeries.formingBar(targetDate: target.date, period: period,
-                                             trainingDate: maxDate, daily: src)
+                                             trainingDate: maxDate, weekly: src)
     }
 
-    /// 确保形成中K线所需的（本标的, 日线）数据已发起加载（命中缓存 / 已在途 → 零开销）。
+    /// 确保形成中K线所需的（本标的, 周线）数据已发起加载（命中缓存 / 已在途 → 零开销）。
     /// 在图表 onAppear 与训练日推进两个入口调用；数据到达后由 linkSourceCache.revision 驱动重绘。
     func ensureTrainingSourceBars() {
-        guard trainingMaxDate != nil, period != .daily, let meta = linkedMetaID ?? metaId else { return }
-        linkSourceCache.request(metaID: meta, period: .daily)
+        guard trainingMaxDate != nil, period != .weekly, let meta = linkedMetaID ?? metaId else { return }
+        linkSourceCache.request(metaID: meta, period: .weekly)
     }
 
     /// 图例数值栏 / 行情读数行的合成点索引：只有"正在读的就是合成点那根"时才覆盖读数。
@@ -465,7 +465,7 @@ extension KlineChartView {
     /// 训练态 as-of 触发（与联动复盘 `asOfTrigger` 同构；联动态已有光标时以光标为准）
     var trainingAsOfTrigger: AsOfTrigger? {
         guard let idx = trainingFormingIndex, let s = trainingFormingBar else { return nil }
-        return AsOfTrigger(date: trainingMaxDate ?? s.date, idx: idx, sourcePeriod: .daily,
+        return AsOfTrigger(date: trainingMaxDate ?? s.date, idx: idx, sourcePeriod: .weekly,
                            open: s.open, high: s.high, low: s.low, close: s.close,
                            volume: s.volume, turnover: s.turnover,
                            fingerprint: Self.currentConfigFingerprint(period: period),
@@ -699,7 +699,7 @@ extension KlineChartView {
             guard idx != rg.right else { return }
             idx = max(idx, rg.left)           // 不允许越过左边界
         }
-        // 边界日期取该 K 线所属周期的起/止：日线=当天，周线=周一/周日，月线=月初/月末……
+        // 边界日期取该 K 线所属周期的起/止：周线=周一/周日，月线=月初/月末……
         let (periodStart, periodEnd) = KlinePeriod.periodDateRange(period, date: sortedData[idx].date)
         switch edge {
         case .left:  sel.startDate = periodStart

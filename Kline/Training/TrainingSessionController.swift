@@ -53,7 +53,7 @@ final class TrainingSessionController: ObservableObject {
     @Published private(set) var startDate: Int = 0
     /// 当前训练日 YYYYMMDD（图表右缘上界）
     @Published private(set) var trainingDate: Int = 0
-    /// 该标最新库日期（日线最后一根）
+    /// 该标最新库日期（周线最后一根）
     @Published private(set) var latestDate: Int = 0
     /// 本会话成交，按 seq 升序
     @Published private(set) var trades: [TrainTradeRecord] = []
@@ -73,7 +73,7 @@ final class TrainingSessionController: ObservableObject {
     /// 当前会话 id（TrainingStore 主键）；无训练时为空串
     private(set) var sessionID: String = ""
 
-    /// 全量日线缓存（升序）
+    /// 全量周线缓存（升序）
     private var bars: [KlineItem] = []
     /// 训练持仓数量 / 均价：随 begin / placeTrade / close 就地维护，避免每次 body 求值遍历 trades
     private var positionQtyValue = 0
@@ -95,20 +95,20 @@ final class TrainingSessionController: ObservableObject {
     /// 否则同一条件单可能被两轮并发结算重复触发（双份成交）。
     private var condSweepInFlight = false
 
-    /// 日线中 date <= trainingDate 的最后一根 close（bars 升序）
+    /// 周线中 date <= trainingDate 的最后一根 close（bars 升序）
     var currentClose: Double? {
         bars.last(where: { $0.date <= trainingDate })?.close
     }
 
-    /// 训练标的的全量日线（**升序**，同步可读）：会话启动时已在 `begin()` 一次性查好并常驻内存。
+    /// 训练标的的全量周线（**升序**，同步可读）：会话启动时已在 `begin()` 一次性查好并常驻内存。
     ///
-    /// 供图表**首帧即时**合成"形成中大周期K线"（训练日所在那根用日线聚合到训练日）——
+    /// 供图表**首帧即时**合成"形成中大周期K线"（训练日所在那根用周线聚合到训练日）——
     /// 若改走 `LinkSourceBarCache` 的异步查询，在数据到达前的那一两帧只能画库内那根完整大周期K线
     /// （含训练日之后的数据），表现为"先闪一根未来数据、过一会才变成训练日聚合"。
     ///
     /// - Parameter metaID: 目标标的；与当前训练标的不一致（多图里某格显示别的标的）→ nil，
     ///   由调用方回退到异步缓存（`LinkSourceBarCache`）取数。
-    func dailyBars(for metaID: Int) -> [KlineItem]? {
+    func weeklyBars(for metaID: Int) -> [KlineItem]? {
         guard let meta, meta.id == metaID, !bars.isEmpty else { return nil }
         return bars
     }
@@ -201,7 +201,7 @@ final class TrainingSessionController: ObservableObject {
 
     // MARK: - 生命周期
 
-    /// 开始训练：取全量日线（升序缓存）→ 吸附起始日 → 建会话 → 起始日即最新日则直接结束
+    /// 开始训练：取全量周线（升序缓存）→ 吸附起始日 → 建会话 → 起始日即最新日则直接结束
     /// - Parameters:
     ///   - accountType: 百分比账户（不校验资金）/ 仓位金额账户（固定本金，买入校验）
     ///   - capital: 仓位金额账户的初始本金；百分比账户忽略（内部取名义本金）
@@ -212,7 +212,7 @@ final class TrainingSessionController: ObservableObject {
                capital: Double = TrainAccountRule.defaultCapital,
                tradeMode: TrainTradeMode = .sameDayClose) -> Bool {
         // 查询量很小（单只标的），允许同步调用
-        let raw = DatabaseManager.shared.fetchDailyData(metaId: meta.id)   // date 降序
+        let raw = DatabaseManager.shared.fetchWeeklyData(metaId: meta.id)  // date 降序
         let sorted = raw.sorted { $0.date < $1.date }                      // 升序
         guard let last = sorted.last else { return false }                 // 无行情 → 不改变状态
 
@@ -501,7 +501,7 @@ final class TrainingSessionController: ObservableObject {
     /// 预检用：某标的在 startDate（吸附到「date ≤ startDate 的最后一根」）的收盘价。
     /// 只读查询，不改动任何会话状态；供设置窗「金额账户至少能买两手」校验与随机抽取筛选使用。
     func anchorClose(meta: MetaItem, startDate: Int) -> Double? {
-        let sorted = DatabaseManager.shared.fetchDailyData(metaId: meta.id).sorted { $0.date < $1.date }
+        let sorted = DatabaseManager.shared.fetchWeeklyData(metaId: meta.id).sorted { $0.date < $1.date }
         return sorted.last(where: { $0.date <= startDate })?.close
     }
 

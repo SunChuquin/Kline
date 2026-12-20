@@ -66,7 +66,7 @@ final class BacktestAndCalibrateBatchTests: XCTestCase {
         let limit = 250 + 60            // 与回测同口径：多取 60 根保证窗口首日也有昨收/均线起点
         let requests = metas.map { (metaID: $0.id, limit: limit) }
         let out = try await onBackground {
-            db.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+            db.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
         }
 
         XCTAssertEqual(out.count, requests.count, "按批取数应覆盖全部 \(requests.count) 只")

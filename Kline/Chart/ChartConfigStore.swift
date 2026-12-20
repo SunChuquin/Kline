@@ -38,7 +38,7 @@ final class ChartConfigStore: ObservableObject {
         didSet { UserDefaults.standard.set(showFloatingAccessory, forKey: Self.showFloatingAccessoryKey) }
     }
     // 当前行情周期（跨页面/跨标的持久，返回行情再进入时保持上次选择）
-    @Published var selectedPeriod: KlinePeriod = .daily
+    @Published var selectedPeriod: KlinePeriod = .weekly
     // K线类型与图层显示（设置面板）；显示组配置全标的统一持久记忆
     @Published var chartStyle: ChartStyle = .bare {
         didSet { UserDefaults.standard.set(chartStyle.rawValue, forKey: Self.chartStyleKey) }

@@ -229,15 +229,16 @@ final class HomePageModel: ObservableObject {
             // 指数 bars 归启动预热统一管，这里不触发预取
             return rowsReadyOnly(metas, prefetch: false)
         }
-        var lookup: [Int: MetaItem] = [:]
+        // 持久化键 = meta.file（跨主库 meta.id 重排稳定）；旧版纯数字 metaID 视为失效 → 回落默认
+        var lookup: [String: MetaItem] = [:]
         for meta in db.metaList where Self.indexTypes.contains(meta.type) {
-            lookup[meta.id] = meta
+            lookup[meta.file] = meta
         }
-        var seen = Set<Int>()
+        var seen = Set<String>()
         var metas: [MetaItem] = []
         for raw in selectedIDs {
-            guard let id = Int(raw), let meta = lookup[id] else { continue }
-            if seen.insert(id).inserted { metas.append(meta) }
+            guard let meta = lookup[raw] else { continue }
+            if seen.insert(meta.file).inserted { metas.append(meta) }
             if metas.count >= cap { break }
         }
         guard !metas.isEmpty else { return indexRows(selectedIDs: nil, limit: cap) }

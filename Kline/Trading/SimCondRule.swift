@@ -6,7 +6,7 @@
 //  8 种类型的触发判定、建单校验（可直接展示的中文拒绝文案）与列表/预览文案构造，
 //  以及快照取数助手 SimCondSnapshotCenter（走既有 SimQuoteCenter / MarketRowCache）。
 //  约定：本层纯计算、无副作用——不写 SimStore、不落盘、不取数（取数在 SnapshotCenter）。
-//  本项目的「最新价」是本地日线库最后一根 K 线的 close，没有盘中 tick 推送。
+//  本项目的「最新价」是本地周线库最后一根 K 线的 close，没有盘中 tick 推送。
 //  「仅提醒」（SimCondDirective.isAlertOnly）只在本层放行数量 / 持仓校验与网格 / 分批的数量缺省，
 //  普通条件单的判定与校验一律零变化。
 //

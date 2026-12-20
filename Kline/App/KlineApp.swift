@@ -42,11 +42,6 @@ struct KlineApp: App {
         // 回前台立即检查；指纹未变什么都不做，变化则热重载并广播数据版本
         LiveDataStore.shared.startWatching(interval: 300)
 
-        // 启动设备侧更新调度（默认开启）：前台按 11:00 / 14:30 / 15:05 / 17:30 时刻表检查，
-        // 到点即走腾讯直连链路——11:00/14:30/15:05 先补「清单并集」范围缺口再写当日 bar，
-        // 17:30 为全市场补缺口（含自动合并主库）
-        TdxSyncManager.shared.start()
-
         // 【首帧引擎实验】R1 启动后台预热：引擎加载 + tdx_eval 空转 text 调用（编译/AST 缓存
         // 一次性成本全部移出用户链路，首个真实求值直接进入稳态）；预热必须后台异步，绝不阻塞启动主线程
         KlinePythonBridge.shared.warmUp()

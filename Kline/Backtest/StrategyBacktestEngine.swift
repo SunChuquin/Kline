@@ -605,7 +605,7 @@ nonisolated enum StrategyBacktestEngine {
         let totalReturn = params.initialCapital > 0 ? finalEquity / params.initialCapital - 1 : 0
         let base = 1 + totalReturn
         let periods = Double(max(calendar.count, 1))
-        let annualized = base > 0 ? pow(base, 252 / periods) - 1 : -1
+        let annualized = base > 0 ? pow(base, 52 / periods) - 1 : -1
         let winRate = roundTrades.isEmpty ? 0 : Double(winCount) / Double(roundTrades.count)
         let profitFactor = losses < 0 ? gains / abs(losses) : 0
         let holdDays = roundTrades.compactMap { $0.holdDays }

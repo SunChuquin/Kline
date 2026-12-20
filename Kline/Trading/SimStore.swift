@@ -209,6 +209,7 @@ final class SimStore: ObservableObject {
             } else {
                 selectedAccountID = accounts.first(where: { !$0.isArchived })?.id
             }
+            reanchorMetaIDsIfNeeded()
             return true
         } catch {
             DebugLogger.shared.log("[SimStore] load failed \(error)")
@@ -243,6 +244,7 @@ final class SimStore: ObservableObject {
             if let rev = state["revision"] as? Int {
                 revision = rev
             }
+            reanchorMetaIDsIfNeeded()
         } catch {
             DebugLogger.shared.log("[SimStore] 解析 Python 状态失败 \(error)")
         }
@@ -474,12 +476,15 @@ final class SimStore: ObservableObject {
 
     // MARK: - 首次播种
 
-    /// 订阅 DatabaseManager 就绪信号：metaList 就绪后执行一次性播种。
+    /// 订阅 DatabaseManager 就绪信号：metaList 就绪后执行一次性播种，并重锚旧持久化 metaID。
     /// 条件单结算不再随数据库/行情自动触发，改为条件单页「立即检查」按钮手动处理。
     private func observeDatabase() {
-        if DatabaseManager.shared.isLoaded && needsSeed {
-            performSeed()
-            needsSeed = false
+        if DatabaseManager.shared.isLoaded {
+            if needsSeed {
+                performSeed()
+                needsSeed = false
+            }
+            reanchorMetaIDsIfNeeded()
         }
         databaseLoadedCancellable = DatabaseManager.shared.$isLoaded
             .filter { $0 }
@@ -490,7 +495,67 @@ final class SimStore: ObservableObject {
                     self.performSeed()
                     self.needsSeed = false
                 }
+                self.reanchorMetaIDsIfNeeded()
             }
+    }
+
+    /// 旧持久化 metaID 重锚：主库重建后 meta.id 会重排，按 code(+name) 语义映射到当前库 id。
+    /// 幂等：无差异不写盘；无法匹配的保留原值并记日志。
+    private func reanchorMetaIDsIfNeeded() {
+        let list = DatabaseManager.shared.metaList
+        guard DatabaseManager.shared.isLoaded, !list.isEmpty else { return }
+        let index = MetaIDReanchorIndex(list)
+
+        var newPositions = positions
+        var newOrders = orders
+        var newFills = fills
+        var newConds = conditionalOrders
+        var newAlerts = alertRecords
+        var changed = 0
+
+        for i in newPositions.indices {
+            if let id = index.resolveID(code: newPositions[i].code, name: newPositions[i].name),
+               id != newPositions[i].metaID {
+                newPositions[i].metaID = id
+                changed += 1
+            }
+        }
+        for i in newOrders.indices {
+            if let id = index.resolveID(code: newOrders[i].code, name: newOrders[i].name),
+               id != newOrders[i].metaID {
+                newOrders[i].metaID = id
+                changed += 1
+            }
+        }
+        for i in newFills.indices {
+            if let id = index.resolveID(code: newFills[i].code, name: newFills[i].name),
+               id != newFills[i].metaID {
+                newFills[i].metaID = id
+                changed += 1
+            }
+        }
+        for i in newConds.indices {
+            if let id = index.resolveID(code: newConds[i].code, name: newConds[i].name),
+               id != newConds[i].metaID {
+                newConds[i].metaID = id
+                changed += 1
+            }
+        }
+        for i in newAlerts.indices {
+            if let id = index.resolveID(code: newAlerts[i].code, name: newAlerts[i].name),
+               id != newAlerts[i].metaID {
+                newAlerts[i].metaID = id
+                changed += 1
+            }
+        }
+        guard changed > 0 else { return }
+        assignPositions(newPositions)
+        assignOrders(newOrders)
+        assignFills(newFills)
+        assignConditionalOrders(newConds)
+        assignAlertRecords(newAlerts)
+        DebugLogger.shared.log("[SimStore] metaID 重锚完成：\(changed) 条（主库 meta.id 重排迁移）")
+        saveToDisk()
     }
 
     /// 按标的代码反查 metaID（先精确匹配，再按纯数字归一化匹配，兼容 "600519.SH" / "SH600519" / "600519"）

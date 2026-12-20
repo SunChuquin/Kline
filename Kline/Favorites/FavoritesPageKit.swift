@@ -587,18 +587,16 @@ struct FavoritesEditToggleButton: View {
 /// 自选页全局刷新按钮（A/B/C/D 四档共用）：统一 IconButton，忙碌时显示进度圈。
 struct FavoritesRefreshButton: View {
     @ObservedObject var model: FavoritesPageModel
-    @ObservedObject private var watchlistSync = WatchlistSyncManager.shared
-    @ObservedObject private var syncConfig = TdxSyncConfig.shared
 
-    /// 可点条件：已启用且当前不在执行中
-    private var tappable: Bool { syncConfig.enabled && !watchlistSync.isRunning }
+    /// 可点条件：当前不在刷新中
+    private var tappable: Bool { model.refreshProgress == nil }
 
     var body: some View {
         ToolbarIconButton(icon: "arrow.clockwise",
                           label: "刷新",
-                          isBusy: watchlistSync.isRunning || model.refreshProgress != nil,
+                          isBusy: model.refreshProgress != nil,
                           accessibilityIdentifier: "favorites.refresh") {
-            WatchlistSyncManager.shared.sync(reason: "手动")
+            model.refreshCurrentGroup()
         }
         .disabled(!tappable)
         .accessibilityValue(accessibilityValue)
@@ -606,7 +604,6 @@ struct FavoritesRefreshButton: View {
 
     private var accessibilityValue: String {
         if let p = model.refreshProgress { return "\(p.done)/\(p.total)" }
-        if watchlistSync.isRunning { return "刷新中" }
         return ""
     }
 }

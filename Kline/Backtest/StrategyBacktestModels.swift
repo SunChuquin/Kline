@@ -18,7 +18,7 @@ nonisolated struct BacktestParams: Equatable {
     var initialCapital: Double = 100000 // 初始资金
     var pool: StrategyPickPool = .market // 候选池（复用阶段二的枚举）
     var executeNextOpen: Bool = true    // true = 信号次日开盘成交；false = 当日收盘成交
-    var period: KlinePeriod = .daily
+    var period: KlinePeriod = .weekly
     var includeEntry: Bool = true       // 是否把「选股命中」当作入场信号（默认是）
 }
 

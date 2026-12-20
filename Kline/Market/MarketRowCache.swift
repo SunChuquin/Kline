@@ -262,7 +262,7 @@ final class MarketRowCache: ObservableObject {
                 let end = min(start + 50, targets.count)
                 let chunk = Array(targets[start..<end])
                 let requests = chunk.map { (metaID: $0.id, limit: limit) }
-                let barsByMeta = dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                let barsByMeta = dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
                 for m in chunk {
                     let bars = Array((barsByMeta[m.id] ?? []).reversed())
                     if !bars.isEmpty { closesByMeta[m.id] = bars.map(\.close) }
@@ -303,7 +303,7 @@ final class MarketRowCache: ObservableObject {
                 let end = min(start + batchSize, need.count)
                 let chunk = Array(need[start..<end])
                 let requests = chunk.map { (metaID: $0.id, limit: lookback) }
-                let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
                 for m in chunk {
                     let bars = Array((map[m.id] ?? []).reversed())
                     if !bars.isEmpty { results[m.id] = bars }
@@ -343,7 +343,7 @@ final class MarketRowCache: ObservableObject {
                     let end = min(start + batchSize, unique.count)
                     let chunk = Array(unique[start..<end])
                     let requests = chunk.map { (metaID: $0, limit: lookback) }
-                    let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                    let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
                     for id in chunk {
                         let bars = Array((map[id] ?? []).reversed())
                         if !bars.isEmpty { out[id] = bars }
@@ -502,7 +502,7 @@ final class MarketRowCache: ObservableObject {
         let dbm = db
         computeQueue.async { [weak self] in
             let read: ([(metaID: Int, limit: Int)]) -> [Int: [KlineItem]] = { requests in
-                dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
             }
             self?.runEngineBatches(targets: targets, label: label, lookback: lookback,
                                    batchSize: batchSize, verbose: false, read: read)
@@ -537,7 +537,7 @@ final class MarketRowCache: ObservableObject {
         computeQueue.async { [weak self] in
             // 引擎读闭包在本闭包内构造（MainActor 上下文）→ 由 nonisolated 的 runEngineBatches 调用
             let read: ([(metaID: Int, limit: Int)]) -> [Int: [KlineItem]] = { requests in
-                dbm.fetchPeriodLimitedViaEngineBatch(table: "daily", requests: requests)
+                dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
             }
             DebugLogger.shared.log("[Cache] computeQueue: HIGH BATCH START n=\(highTargets.count)")
             // 高优先级：按批取 → 批内逐只立即回写刷新 UI

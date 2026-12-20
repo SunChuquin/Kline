@@ -77,7 +77,7 @@ final class DualLinkSync: ObservableObject {
     var lastCursorFromRightUser = false
     /// 产生当前 cursorDate 的「来源窗口期」：由来源视图在 publish 时写入。
     /// 更小周期视图据此用两根竖轴框出来源周期K线覆盖的时间范围（无需十字光标）。
-    var sourcePeriod: KlinePeriod = .daily
+    var sourcePeriod: KlinePeriod = .weekly
     @Published var sourceRange: (Int, Int)? = nil
     /// 当前联动光标会话的来源视图下标（= 发起视图的 KlineChartView.selfIndex）。
     /// 只有来源视图「再点一下」能取消整组联动光标；非来源小周期视图据此放置纯本地
@@ -153,7 +153,6 @@ struct KlineDetailView: View {
     @State private var editorOwnerIndex: Int? = nil
     @ObservedObject private var config = ChartConfigStore.shared
     @ObservedObject private var linkedStore = LinkedViewStore.shared
-    @State private var dailySeries: ChartSeries? = nil
     @State private var weeklySeries: ChartSeries? = nil
     @State private var monthlySeries: ChartSeries? = nil
     @State private var quarterlySeries: ChartSeries? = nil
@@ -279,7 +278,6 @@ struct KlineDetailView: View {
 
     private var currentSeries: ChartSeries? {
         switch config.selectedPeriod {
-        case .daily: return dailySeries
         case .weekly: return weeklySeries
         case .monthly: return monthlySeries
         case .quarterly: return quarterlySeries
@@ -1130,10 +1128,10 @@ struct KlineDetailView: View {
     // MARK: - 单视图重置（信息栏 arrow.counterclockwise 按钮）
 
     /// 联动视图第 slot 格的默认周期：与 setViewCount 生成规则一致（按 allCases 顺序取，
-    /// slot 0=日线 1=周线 2=月线 3=季线，越界兜底日线）
+    /// slot 0=周线 1=月线 2=季线 3=年线，越界兜底周线）
     private func defaultLinkedPeriod(slot: Int) -> KlinePeriod {
         let periods = KlinePeriod.allCases
-        return periods.indices.contains(slot) ? periods[slot] : .daily
+        return periods.indices.contains(slot) ? periods[slot] : .weekly
     }
 
     /// 视图配置是否偏离默认（周期偏离默认，或该视图信息行内容被拖动过）。
@@ -1672,16 +1670,14 @@ struct KlineDetailView: View {
         }
 
         // 后台串行加载并预计算指标（全量历史），避免阻塞主线程。
-        // 月/季/年线表可能不存在，不存在时对应查询返回空、series 为 nil，仅加载日/周线
+        // 周/月/季/年线表可能不存在，不存在时对应查询返回空、series 为 nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let daily = databaseManager.fetchDailyData(metaId: item.id)
             let weekly = databaseManager.fetchWeeklyData(metaId: item.id)
             let monthly = databaseManager.fetchMonthlyData(metaId: item.id)
             let quarterly = databaseManager.fetchquarterlyData(metaId: item.id)
             let yearly = databaseManager.fetchYearlyData(metaId: item.id)
 
             DispatchQueue.main.async {
-                self.dailySeries = daily.isEmpty ? nil : ChartSeries(data: daily)
                 self.weeklySeries = weekly.isEmpty ? nil : ChartSeries(data: weekly)
                 self.monthlySeries = monthly.isEmpty ? nil : ChartSeries(data: monthly)
                 self.quarterlySeries = quarterly.isEmpty ? nil : ChartSeries(data: quarterly)
@@ -1702,7 +1698,6 @@ struct KlineDetailView: View {
         for period in KlinePeriod.allCases where period != finished && period != visible {
             let data: [KlineItem]?
             switch period {
-            case .daily: data = dailySeries?.sorted
             case .weekly: data = weeklySeries?.sorted
             case .monthly: data = monthlySeries?.sorted
             case .quarterly: data = quarterlySeries?.sorted
@@ -1749,7 +1744,6 @@ struct KlineDetailView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let data: [KlineItem]
             switch period {
-            case .daily:   data = self.databaseManager.fetchDailyData(metaId: metaID)
             case .weekly:  data = self.databaseManager.fetchWeeklyData(metaId: metaID)
             case .monthly: data = self.databaseManager.fetchMonthlyData(metaId: metaID)
             case .quarterly: data = self.databaseManager.fetchquarterlyData(metaId: metaID)

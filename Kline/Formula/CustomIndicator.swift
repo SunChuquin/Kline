@@ -35,6 +35,39 @@ struct CustomIndicator: Identifiable, Codable, Hashable {
     }
 }
 
+/// 持久化兼容：旧数据里 applicablePeriods 可能含已停用的 "日线"。
+/// 逐条按 rawValue 过滤未知周期，避免整个自定义指标数组解码失败被清空。
+extension CustomIndicator {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, formula, scope, colorHex, applicablePeriods
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        formula = try c.decode(String.self, forKey: .formula)
+        scope = (try? c.decode(IndicatorScope.self, forKey: .scope)) ?? .sub
+        colorHex = (try? c.decode(String.self, forKey: .colorHex)) ?? "1E88E5"
+        if let raw = try? c.decode([String].self, forKey: .applicablePeriods) {
+            let mapped = raw.compactMap { KlinePeriod(rawValue: $0) }
+            applicablePeriods = mapped.isEmpty ? nil : mapped
+        } else {
+            applicablePeriods = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(formula, forKey: .formula)
+        try c.encode(scope, forKey: .scope)
+        try c.encode(colorHex, forKey: .colorHex)
+        try c.encodeIfPresent(applicablePeriods, forKey: .applicablePeriods)
+    }
+}
+
 /// 自定义指标仓库：负责增删改查与 UserDefaults 持久化
 final class CustomIndicatorStore: ObservableObject {
     static let shared = CustomIndicatorStore()

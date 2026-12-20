@@ -257,7 +257,7 @@ struct KlineChartView: View {
          showCustomEditor: Binding<Bool> = .constant(false),
          showSystemEditor: Binding<Bool> = .constant(false),
          metaId: Int? = nil,
-         period: KlinePeriod = .daily,
+         period: KlinePeriod = .weekly,
          isolatedSubs: Bool = false,
          isLinkedTile: Bool = false,
          linkAutoCenter: Bool = false,
@@ -1338,15 +1338,16 @@ struct KlineChartView: View {
         }
         guard !gaps.isEmpty else { return }
         let avgGap = Double(gaps.reduce(0, +)) / Double(gaps.count)
-        let inferred: KlinePeriod
+        // 已停用日线周期：尾间距不足 4 天不参与周期推断（避免误报）
+        let inferred: KlinePeriod?
         switch avgGap {
-        case 0..<4:     inferred = .daily
+        case 0..<4:     inferred = nil
         case 4..<14:    inferred = .weekly
         case 14..<60:   inferred = .monthly
         case 60..<150:  inferred = .quarterly
         default:        inferred = .yearly
         }
-        if inferred != declared {
+        if let inferred = inferred, inferred != declared {
             let mid = metaId.map(String.init) ?? "nil"
             DebugLogger.shared.log("⚠️ [周期签名不匹配] 标的:\(mid) 声明周期:\(declared.rawValue) 推断周期:\(inferred.rawValue) 尾间距(天)=\(gaps) 均值≈\(String(format:"%.1f",avgGap)) K数=\(all.count)")
         }

@@ -131,10 +131,10 @@ extension KlineChartView {
     /// 训练标记本身是日频（训练日 YYYYMMDD），单图/联动的周、月、季、年线 bar.date 与交易日不相等，
     /// 直接按日频 key 查会全部落空 → 这里把落在某根 K 线日期区间内的训练日全部合并到该 K 线上：
     /// 同区间内既有买又有卖 → T；只要含条件单触发 → 空心圆（isConditional）。
-    /// 日线是恒等映射，直接返回原表，零额外开销。
+    /// 周线是恒等映射，直接返回原表，零额外开销。
     private var periodSignalMarks: [Int: TrainSignalMark] {
         guard !trainingSignalMarks.isEmpty else { return [:] }
-        guard period != .daily else { return trainingSignalMarks }
+        guard period != .weekly else { return trainingSignalMarks }
         var result: [Int: TrainSignalMark] = [:]
         for bar in slice {
             let (start, end) = KlinePeriod.periodDateRange(period, date: bar.date)
@@ -158,12 +158,12 @@ extension KlineChartView {
         return result
     }
 
-    /// 训练起始日按「当前周期」聚合后的 K 线日期：非日线周期把起始日归到包含它的那根 K 线，
-    /// 使起始竖轴在周/月/季/年线上也能画在正确位置（日线恒等返回，零开销）。
+    /// 训练起始日按「当前周期」聚合后的 K 线日期：非周线周期把起始日归到包含它的那根 K 线，
+    /// 使起始竖轴在周/月/季/年线上也能画在正确位置（周线恒等返回，零开销）。
     /// 起始日已滚出可见窗口左侧时返回 nil（竖轴随之消失，符合预期）。
     private var periodTrainingStartDate: Int? {
         guard let start = trainingStartDate else { return nil }
-        guard period != .daily else { return start }
+        guard period != .weekly else { return start }
         return slice.first { bar in
             let (s, e) = KlinePeriod.periodDateRange(period, date: bar.date)
             return start >= s && start <= e

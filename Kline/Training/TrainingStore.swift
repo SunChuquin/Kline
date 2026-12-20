@@ -70,6 +70,101 @@ final class TrainingStore: ObservableObject {
             let list = self._loadSessionsLocked()
             DispatchQueue.main.async { self.sessions = list }
         }
+        // 主库 metaList 就绪后重锚旧持久化 metaID（主库重建会导致 meta.id 重排）
+        if DatabaseManager.shared.isLoaded {
+            reanchorMetaIDs()
+        } else {
+            dbLoadedCancellable = DatabaseManager.shared.$isLoaded
+                .filter { $0 }
+                .first()
+                .sink { [weak self] _ in self?.reanchorMetaIDs() }
+        }
+    }
+
+    // MARK: - 旧持久化 metaID 重锚
+
+    private var dbLoadedCancellable: AnyCancellable?
+
+    /// 幂等：按 code(+name) 把 train_session.meta_id 与 train_cond payload 里的 metaID 重锚到当前库 id。
+    func reanchorMetaIDs() {
+        let list = DatabaseManager.shared.metaList
+        guard !list.isEmpty else { return }
+        let index = MetaIDReanchorIndex(list)
+        queue.async { [weak self] in
+            guard let self = self, self._ensureWritableOpenLocked(), let handle = self.db else { return }
+            var sessionUpdates: [(String, Int)] = []
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(handle, "SELECT id, meta_id, code, name FROM train_session;",
+                                  -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let id = self._text(stmt, 0)
+                    let old = Int(sqlite3_column_int64(stmt, 1))
+                    let code = self._text(stmt, 2)
+                    let name = self._text(stmt, 3)
+                    if let newID = index.resolveID(code: code, name: name), newID != old {
+                        sessionUpdates.append((id, newID))
+                    }
+                }
+                sqlite3_finalize(stmt)
+            }
+            var condUpdates: [(String, String)] = []
+            stmt = nil
+            if sqlite3_prepare_v2(handle, "SELECT id, payload FROM train_cond;",
+                                  -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let id = self._text(stmt, 0)
+                    guard let order = Self.decodeOrder(self._text(stmt, 1)),
+                          let newID = index.resolveID(code: order.code, name: order.name),
+                          newID != order.metaID else { continue }
+                    var updated = order
+                    updated.metaID = newID
+                    if let payload = Self.encodeOrder(updated) { condUpdates.append((id, payload)) }
+                }
+                sqlite3_finalize(stmt)
+            }
+            guard !sessionUpdates.isEmpty || !condUpdates.isEmpty else { return }
+            guard sqlite3_exec(handle, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK else { return }
+            var failed = false
+            if !sessionUpdates.isEmpty {
+                var up: OpaquePointer?
+                if sqlite3_prepare_v2(handle, "UPDATE train_session SET meta_id = ? WHERE id = ?;",
+                                      -1, &up, nil) == SQLITE_OK {
+                    for (id, newID) in sessionUpdates {
+                        sqlite3_reset(up)
+                        sqlite3_clear_bindings(up)
+                        sqlite3_bind_int64(up, 1, Int64(newID))
+                        sqlite3_bind_text(up, 2, id, -1, SQLITE_TRANSIENT)
+                        if sqlite3_step(up) != SQLITE_DONE { failed = true; break }
+                    }
+                    sqlite3_finalize(up)
+                } else { failed = true }
+            }
+            if !failed && !condUpdates.isEmpty {
+                var up: OpaquePointer?
+                if sqlite3_prepare_v2(handle, "UPDATE train_cond SET payload = ? WHERE id = ?;",
+                                      -1, &up, nil) == SQLITE_OK {
+                    for (id, payload) in condUpdates {
+                        sqlite3_reset(up)
+                        sqlite3_clear_bindings(up)
+                        sqlite3_bind_text(up, 1, payload, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(up, 2, id, -1, SQLITE_TRANSIENT)
+                        if sqlite3_step(up) != SQLITE_DONE { failed = true; break }
+                    }
+                    sqlite3_finalize(up)
+                } else { failed = true }
+            }
+            if failed {
+                sqlite3_exec(handle, "ROLLBACK;", nil, nil, nil)
+                DebugLogger.shared.log("[Training] metaID 重锚失败（已回滚）")
+                return
+            }
+            sqlite3_exec(handle, "COMMIT;", nil, nil, nil)
+            DebugLogger.shared.log("[Training] metaID 重锚完成：会话 \(sessionUpdates.count) 条 / 条件单 \(condUpdates.count) 条")
+            if !sessionUpdates.isEmpty {
+                let updated = self._loadSessionsLocked()
+                DispatchQueue.main.async { self.sessions = updated }
+            }
+        }
     }
 
     // MARK: - 对外 API

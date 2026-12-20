@@ -100,15 +100,48 @@ nonisolated struct KlineItem: Identifiable, Hashable {
     }
 }
 
-struct KlineDataGroup: Identifiable {
-    let id = UUID()
-    let metaItem: MetaItem
-    let dailyData: [KlineItem]
-    let weeklyData: [KlineItem]
+/// 旧持久化 metaID 重锚索引：主库重建会导致 meta.id 重排，按 code(+name) 解析到当前库 id。
+/// 兼容 "600519.SH" / "SH600519" / 6 位纯数字；同码多候选时用 name 消歧，仍无法消歧时优先沪深主板股票。
+struct MetaIDReanchorIndex {
+    private let byFile: [String: Int]
+    private let byDigits: [String: [MetaItem]]
+
+    init(_ list: [MetaItem]) {
+        var files: [String: Int] = [:]
+        var digits: [String: [MetaItem]] = [:]
+        files.reserveCapacity(list.count)
+        for m in list {
+            files[m.file.uppercased()] = m.id
+            let d = m.code.filter { $0.isNumber }
+            if !d.isEmpty { digits[d, default: []].append(m) }
+        }
+        byFile = files
+        byDigits = digits
+    }
+
+    func resolveID(code: String, name: String?) -> Int? {
+        let upper = code.trimmingCharacters(in: .whitespaces).uppercased()
+        guard !upper.isEmpty else { return nil }
+        // "600519.SH" → SH#600519
+        if upper.contains(".") {
+            let parts = upper.split(separator: ".").map(String.init)
+            if parts.count == 2, let id = byFile["\(parts[1])#\(parts[0])"] { return id }
+        }
+        // "SH600519" / "SZ000001"
+        if upper.hasPrefix("SH") || upper.hasPrefix("SZ") {
+            if let id = byFile["\(upper.prefix(2))#\(upper.dropFirst(2))"] { return id }
+        }
+        // 纯数字（或其它带后缀）：按 code 数字匹配
+        let d = upper.filter { $0.isNumber }
+        guard !d.isEmpty, let candidates = byDigits[d] else { return nil }
+        if candidates.count == 1 { return candidates[0].id }
+        if let name = name, !name.isEmpty,
+           let hit = candidates.first(where: { $0.name == name }) { return hit.id }
+        return candidates.first(where: { $0.type == "沪深主板" })?.id
+    }
 }
 
 enum KlinePeriod: String, CaseIterable, Identifiable, Codable {
-    case daily = "日线"
     case weekly = "周线"
     case monthly = "月线"
     case quarterly = "季线"
@@ -116,11 +149,10 @@ enum KlinePeriod: String, CaseIterable, Identifiable, Codable {
 
     var id: String { rawValue }
 
-    /// 周期粒度等级：数字越大周期越大（日<周<月<季<年）。
+    /// 周期粒度等级：数字越大周期越大（周<月<季<年）。
     /// 用于联动光标「更大周期源 → 更小周期目标」时，在更小周期视图上用双竖轴框出来源范围。
     var granularityRank: Int {
         switch self {
-        case .daily: return 0
         case .weekly: return 1
         case .monthly: return 2
         case .quarterly: return 3
@@ -130,15 +162,13 @@ enum KlinePeriod: String, CaseIterable, Identifiable, Codable {
 
     /// 该周期某一根K线（date，YYYYMMDD 整数）覆盖的时间范围。
     /// 返回 (start, end) 也是 YYYYMMDD 整数，含首尾当天：
-    /// 日线=当天；周线=周一~周日；月/季/年=对应整月/整季/整年。
+    /// 周线=周一~周日；月/季/年=对应整月/整季/整年。
     /// 用于联动光标在更小周期视图上用两根竖轴框出来源K线范围内的所有K线。
     static func periodDateRange(_ period: KlinePeriod, date: Int) -> (Int, Int) {
         let (y, m, d) = toYMD(date)
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
         switch period {
-        case .daily:
-            return (date, date)
         case .weekly:
             // 周线：显式固定「周一为一周起点」，不依赖用户地区的 firstWeekday 配置。
             cal.firstWeekday = 2
@@ -185,7 +215,6 @@ enum KlinePeriod: String, CaseIterable, Identifiable, Codable {
     /// 用于「按周期分目录」存储/加载各自独立的指标模板与参数。
     var folderName: String {
         switch self {
-        case .daily: return "daily"
         case .weekly: return "weekly"
         case .monthly: return "monthly"
         case .quarterly: return "quarterly"

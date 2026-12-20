@@ -306,7 +306,7 @@ struct StrategyPickListView: View {
     // MARK: - 底部说明
 
     private var bottomNotice: some View {
-        Text("命中基于本地日线库最后一根，非实时盘中")
+        Text("命中基于本地周线库最后一根，非实时盘中")
             .font(.system(size: 11))
             .foregroundColor(AppColors.textSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
