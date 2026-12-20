@@ -8,6 +8,9 @@ venv/
 build/
 *.xcarchive
 DerivedData/
+# Xcode 用户态（窗口状态 / 断点 / 个人 scheme 配置等，随本机变化，不入库）
+*.xcuserstate
+xcuserdata/
 
 # 敏感资产
 *.p12
