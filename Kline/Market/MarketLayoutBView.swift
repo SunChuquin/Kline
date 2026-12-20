@@ -231,20 +231,24 @@ struct MarketCategorySidebar: View {
     static let width: CGFloat = 216
 
     var body: some View {
-        PageSidebar(width: Self.width,
-                    background: AppColors.cardBackground,
-                    showsIndicators: true) {
-            VStack(spacing: 0) {
-                ForEach(TopField.allCases) { field in
-                    let expanded = isExpanded(field)
-                    sectionHeader(field, expanded: expanded)
-                    if expanded {
-                        sectionItems(field)
+        VStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(spacing: 0) {
+                    ForEach(TopField.allCases) { field in
+                        let expanded = isExpanded(field)
+                        sectionHeader(field, expanded: expanded)
+                        if expanded {
+                            sectionItems(field)
+                        }
                     }
                 }
+                .padding(.vertical, 6)
             }
-            .padding(.vertical, 6)
+            // 自选分组管理入口（新建分组 / 管理分组，两按钮样式）：固定在侧栏底部，不随内容滚动
+            FavoritesGroupFooterButtons(model: favoritesModel)
         }
+        .frame(width: Self.width)
+        .background(AppColors.cardBackground)
         .onAppear { expandActiveSection() }
         .onChange(of: model.topMenu) { _ in expandActiveSection() }
     }
@@ -303,10 +307,6 @@ struct MarketCategorySidebar: View {
         VStack(spacing: 0) {
             ForEach(model.topMenuItems(for: field)) { item in
                 itemRow(item)
-            }
-            // 自选分组管理入口：与自选页侧栏同一套底部按钮（新建分组 / 管理分组）
-            if field == .fav {
-                FavoritesGroupFooterButtons(model: favoritesModel)
             }
         }
         .clipped()
