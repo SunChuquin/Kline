@@ -74,7 +74,7 @@ final class MarketPageModel: ObservableObject {
     @Published var hScrollOffset: CGFloat = 0
     /// 表格宿主实测宽度（安全区内，异形屏横屏已扣除刘海侧 inset）
     @Published var tableVisibleWidth: CGFloat = 0
-    /// 布局自身常驻占据的横向宽度（B 档左侧分类侧栏 216pt；其余档 0），
+    /// 布局自身常驻占据的横向宽度（B 档右侧分类侧栏 = 容器宽/4；其余档 0），
     /// 由容器按当前布局写入：容器实测的是整页宽度，含侧栏时必须扣掉才是表格可视宽
     @Published var tableWidthInset: CGFloat = 0
 

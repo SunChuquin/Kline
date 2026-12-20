@@ -109,7 +109,7 @@ struct MarketView: View {
         MarketLayoutBView(model: model, favoritesModel: favoritesModel)
     }
 
-    /// 把「当前布局自带常驻横向占位」写进 model（B 档分类侧栏 216pt，其余档 0），
+    /// 把「当前布局自带常驻横向占位」写进 model（B 档分类侧栏 = 容器宽/4，其余档 0），
     /// 并同步给自选表格模型（自选并入后共用同一宿主宽与侧栏占位，横向滚动上限口径一致）。
     /// 只在值变化时写入，避免 @Published 同值赋值触发无谓发布。
     private func syncTableWidthInset() {
@@ -121,11 +121,11 @@ struct MarketView: View {
         }
     }
 
-    /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）侧栏常驻时为 200；
-    /// 紧凑宽（<600，侧栏已折叠为抽屉、工作区占满整页）为 0。
+    /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）侧栏常驻时 = 容器宽 / 4
+    /// （与 K 线联动多图 4 视图默认单格同宽）；紧凑宽（<600，侧栏已折叠为抽屉）为 0。
     private var sidebarInset: CGFloat {
         let w = model.tableVisibleWidth
-        return CompactWidth.isCompact(w) ? 0 : MarketCategorySidebar.width
+        return CompactWidth.isCompact(w) ? 0 : MarketCategorySidebar.regularWidth(for: w)
     }
 }
 

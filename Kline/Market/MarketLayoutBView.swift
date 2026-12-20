@@ -3,8 +3,9 @@
 //  Kline
 //
 //  行情页 B 档布局（分类侧栏 + 表格）：
-//  regular（≥600，iPad / iPhone 横屏）：左侧 216pt 常驻分类侧栏（一级分区标题 + 二级条目 +
-//  数量角标），右侧工作区（当前分类名 + 数量 + 工具条 + 共享表格主体），形态与交互不变。
+//  regular（≥600，iPad / iPhone 横屏）：右侧常驻分类侧栏（一级分区标题 + 二级条目 +
+//  数量角标 + 分组管理入口），宽度对齐 K 线联动多图 4 视图默认单格宽度（容器宽 / 4）；
+//  左侧工作区（当前分类名 + 数量 + 工具条 + 共享表格主体），形态与交互不变。
 //  紧凑宽（<600，iPhone 竖屏 414）：侧栏 + 工作区固有宽 ~512 超出屏宽（侧栏条目被挤到
 //  x=-49、工作区「搜索」按钮 +37pt 出屏），侧栏收纳为工作区标题位的「分类」抽屉
 //  （SidebarDrawer，与自选 B 完全同款交互），工作区占满整页、工具条全按钮回到屏内；
@@ -14,6 +15,7 @@
 
 import SwiftUI
 import Combine
+import UIKit
 
 /// 抽屉选项的 Hashable 补齐（SidebarDrawer 的 Selection 约束）：MarketTopMenuItem 定义在
 /// MarketPageKit.swift（本任务不动该文件），以「field + key」判定身份——badge 只是数量角标
@@ -39,6 +41,11 @@ struct MarketLayoutBView: View {
         CompactWidth.isCompact(availableWidth)
     }
 
+    /// 常驻侧栏宽度：对齐 K 线联动多图 4 视图默认单格宽度（容器宽 / 4）
+    private var sidebarWidth: CGFloat {
+        MarketCategorySidebar.regularWidth(for: availableWidth)
+    }
+
     /// 紧凑态分类抽屉开关（工作区标题位「分类」入口按钮 toggle）
     @State private var categoryDrawerActive = false
 
@@ -50,15 +57,15 @@ struct MarketLayoutBView: View {
                     compactBody
                 } else {
                     HStack(spacing: 0) {
-                        MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
-                            .frame(width: MarketCategorySidebar.width)
-                        Divider()
                         VStack(spacing: 0) {
                             workspaceBar
                             Divider()
                             content
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Divider()
+                        MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
+                            .frame(width: sidebarWidth)
                     }
                 }
             }
@@ -215,7 +222,7 @@ final class MarketSidebarCollapseStore: ObservableObject {
     }
 }
 
-// MARK: - 左侧分类侧栏
+// MARK: - 右侧分类侧栏
 
 /// 分类侧栏：按一级分区（市场 / 选股 / 自选）列出全部二级条目，支持分组折叠
 /// （点击分类标题整行切换展开/折叠，保持 `market.topMenu.<一级名>` 标识）。
@@ -226,9 +233,12 @@ struct MarketCategorySidebar: View {
     @ObservedObject var favoritesModel: FavoritesPageModel
     @ObservedObject private var collapseStore = MarketSidebarCollapseStore.shared
 
-    /// 侧栏宽度（容器据此写入 model.tableWidthInset 修正表格横向滚动上限；
-    /// 216 = 原 200 + 一个汉字宽度，给自选分组名留出余量，与旧自选侧栏同宽）
-    static let width: CGFloat = 216
+    /// 侧栏宽度：对齐 K 线图表联动多图 4 视图默认单格宽度（容器宽 / 4，默认均分）。
+    /// 容器据此写入 model.tableWidthInset 修正表格横向滚动上限；首帧未实测（<=0）时退回屏幕宽估算。
+    static func regularWidth(for pageWidth: CGFloat) -> CGFloat {
+        let w = pageWidth > 0 ? pageWidth : UIScreen.main.bounds.width
+        return w / 4
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -247,7 +257,6 @@ struct MarketCategorySidebar: View {
             // 自选分组管理入口（新建分组 / 管理分组，两按钮样式）：固定在侧栏底部，不随内容滚动
             FavoritesGroupFooterButtons(model: favoritesModel)
         }
-        .frame(width: Self.width)
         .background(AppColors.cardBackground)
         .onAppear { expandActiveSection() }
         .onChange(of: model.topMenu) { _ in expandActiveSection() }
