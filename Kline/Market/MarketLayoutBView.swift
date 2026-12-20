@@ -13,6 +13,7 @@
 //
 
 import SwiftUI
+import Combine
 
 /// 抽屉选项的 Hashable 补齐（SidebarDrawer 的 Selection 约束）：MarketTopMenuItem 定义在
 /// MarketPageKit.swift（本任务不动该文件），以「field + key」判定身份——badge 只是数量角标
@@ -164,12 +165,47 @@ struct MarketLayoutBView: View {
     }
 }
 
+// MARK: - 侧栏分类折叠状态
+
+/// 分类侧栏的分组展开/折叠状态（独立于当前选中分类）：
+/// 只持久化「已折叠」的分组（缺省全展开，后续新增一级分类自动展开），
+/// 复用 UserDefaults，与 KlineThemeStore / ChartConfigStore 同惯例。
+final class MarketSidebarCollapseStore: ObservableObject {
+    static let shared = MarketSidebarCollapseStore()
+
+    private static let key = "kline.marketSidebar.collapsedSections"
+
+    @Published private(set) var collapsed: Set<TopField>
+
+    private init() {
+        let raw = UserDefaults.standard.stringArray(forKey: Self.key) ?? []
+        collapsed = Set(raw.compactMap { TopField(rawValue: $0) })
+    }
+
+    func isCollapsed(_ field: TopField) -> Bool {
+        collapsed.contains(field)
+    }
+
+    func setCollapsed(_ value: Bool, for field: TopField) {
+        if value {
+            guard !collapsed.contains(field) else { return }
+            collapsed.insert(field)
+        } else {
+            guard collapsed.contains(field) else { return }
+            collapsed.remove(field)
+        }
+        UserDefaults.standard.set(collapsed.map(\.rawValue), forKey: Self.key)
+    }
+}
+
 // MARK: - 左侧分类侧栏
 
-/// 分类侧栏：按一级分区（市场 / 选股 / 自选）列出全部二级条目，
-/// 条目不折叠、点击即切（一级分区标题行复用无障碍标识 `market.topMenu.<一级名>`）。
+/// 分类侧栏：按一级分区（市场 / 选股 / 自选）列出全部二级条目，支持分组折叠
+/// （点击分类标题整行切换展开/折叠，保持 `market.topMenu.<一级名>` 标识）。
+/// 当前选中条目所属分类始终展开：既禁止折叠该分组，也在一级分类变化时自动展开。
 struct MarketCategorySidebar: View {
     @ObservedObject var model: MarketPageModel
+    @ObservedObject private var collapseStore = MarketSidebarCollapseStore.shared
 
     /// 侧栏宽度（容器据此写入 model.tableWidthInset 修正表格横向滚动上限）
     static let width: CGFloat = 200
@@ -180,34 +216,77 @@ struct MarketCategorySidebar: View {
                     showsIndicators: true) {
             VStack(spacing: 0) {
                 ForEach(TopField.allCases) { field in
-                    sectionHeader(field)
-                    ForEach(model.topMenuItems(for: field)) { item in
-                        itemRow(item)
+                    let expanded = isExpanded(field)
+                    sectionHeader(field, expanded: expanded)
+                    if expanded {
+                        sectionItems(field)
                     }
                 }
             }
             .padding(.vertical, 6)
         }
+        .onAppear { expandActiveSection() }
+        .onChange(of: model.topMenu) { _ in expandActiveSection() }
     }
 
-    /// 一级分区标题行：小字灰色，非「条目」语义；保留 `market.topMenu.<一级名>` 标识，
-    /// 点击等同切换一级分类（既有 UITest 仍可定位到「市场」）。
-    private func sectionHeader(_ field: TopField) -> some View {
+    /// 展开判定：当前选中条目所属分组恒展开，其余分组按持久化折叠状态
+    private func isExpanded(_ field: TopField) -> Bool {
+        field == model.topMenu || !collapseStore.isCollapsed(field)
+    }
+
+    /// 展开当前选中条目所属分类（从持久化状态恢复时保持一致）
+    private func expandActiveSection() {
+        let active = model.topMenu
+        guard collapseStore.isCollapsed(active) else { return }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            collapseStore.setCollapsed(false, for: active)
+        }
+    }
+
+    /// 点击分类标题：切换折叠/展开；当前选中条目所属分组禁止折叠
+    private func toggleSection(_ field: TopField) {
+        guard field != model.topMenu else { return }
+        let nextCollapsed = !collapseStore.isCollapsed(field)
+        withAnimation(.easeInOut(duration: 0.22)) {
+            collapseStore.setCollapsed(nextCollapsed, for: field)
+        }
+    }
+
+    /// 一级分区标题行：小字灰色 + 右侧小号 chevron（展开向下 / 折叠向右），整行可点
+    private func sectionHeader(_ field: TopField, expanded: Bool) -> some View {
         Button {
-            model.tapTopMenu(field)
+            toggleSection(field)
         } label: {
-            HStack(spacing: 0) {
+            HStack(spacing: 6) {
                 Text(field.rawValue)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(AppColors.textSecondary)
                 Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(AppColors.textSecondary)
+                    .rotationEffect(.degrees(expanded ? 0 : -90))
+                    .animation(.easeInOut(duration: 0.22), value: expanded)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 16)
             .frame(height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.top, field == TopField.allCases.first ? 0 : 6)
         .accessibilityIdentifier("market.topMenu.\(field.rawValue)")
+    }
+
+    /// 分组内容：展开时显示该分类下全部二级条目，折叠时整体隐藏（高度动画过渡）
+    private func sectionItems(_ field: TopField) -> some View {
+        VStack(spacing: 0) {
+            ForEach(model.topMenuItems(for: field)) { item in
+                itemRow(item)
+            }
+        }
+        .clipped()
+        .transition(.opacity)
     }
 
     /// 二级条目行：按钮（图标 + 名称 + 数量角标，选中蓝底），点击切分类
