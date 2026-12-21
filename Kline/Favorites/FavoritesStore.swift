@@ -749,7 +749,7 @@ final class FavoritesStore: ObservableObject {
             return
         }
 
-        // 公式求值需要 80 根历史日线：仅在用户点击「刷新选股」后按需批量准备，不占用启动预取
+        // 公式求值需要 80 根历史周线：仅在用户点击「刷新选股」后按需批量准备，不占用启动预取
         cache.prepareFormulaHistory(metas: candidates) { [weak self] in
             guard let self = self else { completion(0); return }
             var matched: [Int] = []

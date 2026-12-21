@@ -4,7 +4,7 @@
 //
 //  系统指标定义存储：内置公式模板随 App 打包（bundle/Indicators/*.tdx）。
 //  按周期分目录存储：Documents/indicator/<周期目录名>/*.tdx，每个周期目录内都有一份内置模板的
-//  独立克隆副本（目录名取数据库周期表英文名：daily/weekly/monthly/quarterly/yearly）。
+//  独立克隆副本（目录名取数据库周期表英文名：weekly/monthly/quarterly/yearly）。
 //  这样不同周期即使选择同一指标，也能各自维护不同的指标参数（数据驱动：参数即 .tdx 模板内容）。
 //  每个周期的首启会用 bundle 内置模板初始化该周期目录；用户可通过文件 App 单独改某周期的 .tdx。
 //
@@ -37,7 +37,7 @@ final class SystemIndicatorStore: ObservableObject {
     /// 主图指标展示顺序（内置，用于选择页排序；是否为主图由 .tdx 的 SCOPE= 决定）
     static let mainOrder: [String] = ["MA", "EMA", "BOLL", "CMK", "SAR"]
 
-    /// 已加载的定义：key = 周期目录名（daily...），value = 该周期的 {指标 id: 定义}
+    /// 已加载的定义：key = 周期目录名（weekly...），value = 该周期的 {指标 id: 定义}
     @Published var defs: [String: [String: SystemIndicatorDef]] = [:]
 
     /// Documents 下某个周期的可写指标目录（Documents/indicator/<周期目录名>）

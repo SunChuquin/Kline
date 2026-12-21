@@ -15,24 +15,24 @@ import UIKit
 enum MarketField: String, CaseIterable, Codable, Identifiable, Hashable {
     case code           // 代码
     case name           // 名称
-    case latestPrice    // 现价
-    case prevClose      // 昨收
-    case change         // 涨跌额
-    case changePct      // 涨跌幅 (%)
-    case open           // 今开
-    case high           // 最高
-    case low            // 最低
-    case volume         // 成交量
-    case turnover       // 成交额
-    case amplitude      // 振幅 (%)
+    case latestPrice    // 周收
+    case prevClose      // 上周收
+    case change         // 周涨跌额
+    case changePct      // 周涨跌幅 (%)
+    case open           // 周开
+    case high           // 周高
+    case low            // 周低
+    case volume         // 周成交量
+    case turnover       // 周成交额
+    case amplitude      // 周振幅 (%)
     case turnoverRate   // 换手率 (%)  → 没有流通股本数据时显示 "-"
-    case pct3d          // 近3日涨幅
-    case pct5d          // 近5日涨幅
-    case pct10d         // 近10日涨幅
-    case pct20d         // 近20日涨幅
-    case pct60d         // 近60日涨幅
+    case pct3d          // 近3周涨幅
+    case pct5d          // 近5周涨幅
+    case pct10d         // 近10周涨幅
+    case pct20d         // 近20周涨幅
+    case pct60d         // 近60周涨幅
     case pctYTD         // 年初至今涨幅
-    case volRatio       // 量比（当日成交量 / 过去5日均量）
+    case volRatio       // 周量比（本周成交量 / 过去5周均量）
     case ma5            // MA5
     case ma10           // MA10
     case ma20           // MA20
@@ -120,7 +120,7 @@ enum MarketField: String, CaseIterable, Codable, Identifiable, Hashable {
     ]
 
     /// 表头设置面板不支持配置的字段（不作为列显示、不在设置面板出现）
-    /// 性能验证：多日涨幅类（pct3d/5d/10d/20d/60d/pctYTD）暂不在自选/行情页展示
+    /// 性能验证：多周涨幅类（pct3d/5d/10d/20d/60d/pctYTD）暂不在自选/行情页展示
     static let nonConfigurable: Set<MarketField> = [
         .high, .low, .prevClose, .open,
         .turnoverRate, .volRatio,

@@ -73,95 +73,6 @@ class DatabaseManager: ObservableObject {
         DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（增量库内容变化 · \(summary.reason) · 覆盖=\(summary.metaCountAfter)只 · 最新=\(summary.latestDateAfter) · fp=\(key)）")
     }
 
-    // MARK: - 后台读取入口
-
-    /// 在 `dbQueue` 串行队列上执行 `work`（提供主库连接句柄），完成后把结果回主线程交给 `completion`。
-    /// 整个执行期间独占 dbQueue → 天然禁止并发查询；`work` 内不得做网络 / 长文件 IO。
-    func performOnDBQueue<T>(_ work: @escaping (OpaquePointer?) -> T,
-                             completion: @escaping (T) -> Void) {
-        dbQueue.async { [weak self] in
-            let value = work(self?.db)
-            DispatchQueue.main.async { completion(value) }
-        }
-    }
-
-    /// 读主库某周期表「**每只标的各自锚点日的当期基期 bar**」（§11.46）。
-    /// 与 [readMainCurrentPeriodBar] 的差别：这里**按 file 各自的锚点日**取——每只取
-    /// `date <= 该只锚点日` 的最新一行（原先只传一个 `fromDate`，混合锚点下会取到错周期的 bar）。
-    /// `fromFloor` 为读取下界（各锚点所在季度/年度起始的最小值，避免整表扫描）。
-    /// - Note: 需在 `dbQueue` 上执行（经 `performOnDBQueue` 调用）。
-    nonisolated static func readMainPeriodBarAtOrBefore(db: OpaquePointer?, table: String,
-                                                        metaIdByFile: [String: Int],
-                                                        anchorByFile: [String: Int],
-                                                        fromFloor: Int) -> [String: KlineItem] {
-        guard let db = db, fromFloor > 0, !metaIdByFile.isEmpty else { return [:] }
-        let idToFile = Dictionary(metaIdByFile.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
-        let ids = idToFile.keys.sorted().map { String($0) }.joined(separator: ",")
-        guard !ids.isEmpty else { return [:] }
-        let sql = "SELECT meta_id, date, open, high, low, close, vol, amo FROM \(table) "
-            + "WHERE meta_id IN (\(ids)) AND date >= \(fromFloor) ORDER BY meta_id, date DESC;"
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
-        defer { sqlite3_finalize(statement) }
-        var out: [String: KlineItem] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
-            let metaId = Int(sqlite3_column_int64(statement, 0))
-            guard let file = idToFile[metaId], out[file] == nil else { continue }
-            let date = Int(sqlite3_column_int64(statement, 1))
-            guard date <= (anchorByFile[file] ?? date) else { continue }   // DESC：跳过比锚点新的行
-            out[file] = KlineItem(date: date,
-                                  open: sqlite3_column_double(statement, 2),
-                                  high: sqlite3_column_double(statement, 3),
-                                  low: sqlite3_column_double(statement, 4),
-                                  close: sqlite3_column_double(statement, 5),
-                                  volume: sqlite3_column_double(statement, 6),
-                                  turnover: sqlite3_column_double(statement, 7))
-        }
-        return out
-    }
-
-    /// 读主库某周期表「当期」那根 bar（键 = `file`）：`date >= fromDate` 内每个 `meta_id` 只留最新一行。
-    /// 供补缺口在**不读历史日线**的前提下拿季/年线的**基期 bar**：主库那根是导入时点的快照，
-    /// 只聚合到 `meta.last_date`（实测止于 20260828），由调用方叠加缺口日线得到完整当期 bar
-    /// （合并口径见 [WatchlistSyncManager.mergePeriodBar]）。
-    /// 表名是内部字面量（"quarterly" / "yearly"），直接内联；`meta_id` 同样内联为字面量。
-    /// - Note: 需在 `dbQueue` 上执行（经 `performOnDBQueue` 调用）。
-    nonisolated static func readMainCurrentPeriodBar(db: OpaquePointer?, table: String,
-                                                     metaIdByFile: [String: Int],
-                                                     fromDate: Int) -> [String: KlineItem] {
-        guard let db = db, fromDate > 0, !metaIdByFile.isEmpty else { return [:] }
-        let idToFile = Dictionary(metaIdByFile.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
-        let ids = idToFile.keys.sorted().map { String($0) }.joined(separator: ",")
-        guard !ids.isEmpty else { return [:] }
-        let sql = "SELECT meta_id, date, open, high, low, close, vol, amo FROM \(table) "
-            + "WHERE meta_id IN (\(ids)) AND date >= \(fromDate) ORDER BY meta_id, date DESC;"
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
-        defer { sqlite3_finalize(statement) }
-        var out: [String: KlineItem] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
-            let metaId = Int(sqlite3_column_int64(statement, 0))
-            guard let file = idToFile[metaId], out[file] == nil else { continue }
-            out[file] = KlineItem(date: Int(sqlite3_column_int64(statement, 1)),
-                                  open: sqlite3_column_double(statement, 2),
-                                  high: sqlite3_column_double(statement, 3),
-                                  low: sqlite3_column_double(statement, 4),
-                                  close: sqlite3_column_double(statement, 5),
-                                  volume: sqlite3_column_double(statement, 6),
-                                  turnover: sqlite3_column_double(statement, 7))
-        }
-        return out
-    }
-
-    /// 主库内容被内部合并改写后调用（**在主线程**）：强制自增数据版本并清图表缓存，
-    /// 让行情行缓存 / 条件单 / K 线图重查。仅用于「增量库指纹未变化但主库已变」的场合（避免漏刷新）。
-    func notifyMainDBChanged() {
-        guard isLoaded else { return }
-        dataVersion += 1
-        ChartCacheStore.shared.clearAll()
-        DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（主库被内部合并改写）")
-    }
-
     /// 沙盒内可写数据库文件名（放在 Documents，可通过 Finder / 文件 App 单独替换更新，无需重装 App）
     static let dbFileName = "tdx.db"
 
@@ -410,7 +321,7 @@ class DatabaseManager: ObservableObject {
         }
     }
 
-    /// 通用：读取指定标的某张周期表的数据；字段与日/周线一致，表不存在时 prepare 失败返回空。
+    /// 通用：读取指定标的某张周期表的数据；字段与周线一致，表不存在时 prepare 失败返回空。
     ///
     /// **增量优先 + 主库补齐**（三处出口共用同一规则）：
     /// 结果 = 增量库该 code 的全部行 ∪ 主库该 code 中「增量库里没有该 date」的行；
@@ -453,24 +364,6 @@ class DatabaseManager: ObservableObject {
         fileMapLock.lock()
         defer { fileMapLock.unlock() }
         return fileByMetaId[metaId]
-    }
-
-    /// 【引擎直读库对拍·阶段1】对拍上下文：主库/增量库路径 + 该标的的 file 映射。
-    /// metaList 未就绪（file 映射缺）→ file 为 nil，Python 侧自行按 meta_id 反查；
-    /// 全部为只读信息，可在任意线程调用
-    func dbAuditContext(metaId: Int, table: String) -> [String: Any] {
-        var ctx: [String: Any] = [
-            "main": Self.writableDBPath,
-            "table": table,
-            "meta_id": metaId,
-        ]
-        if let live = LiveDataStore.shared.liveDBPathIfAvailable {
-            ctx["live"] = live
-        }
-        if let file = fileForMetaId(metaId) {
-            ctx["file"] = file
-        }
-        return ctx
     }
 
     /// 统一执行 K 线查询并组装结果（需已在 dbQueue 上）

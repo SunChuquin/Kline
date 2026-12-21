@@ -228,7 +228,7 @@ final class LiveDataStore: ObservableObject {
     /// 关闭增量库连接并删除文件（PC 推送「沙盒无增量库 = 清空设备增量库」语义）。
     /// 关闭 → 删 tdx_live.db(-wal/-shm) 与 manifest → 走既有重载路径降级「仅主库」并发布
     /// 内容变化（订阅方自增 dataVersion / 清指标缓存，立即生效，无需重启）；
-    /// 之后的写入按既有「本地增量库不存在时按 schema 新建」路径重建。
+    /// 增量库仅由外部推送重建，本类不再写入。
     /// completion 在主线程回调，参数为实际删除的文件名列表。
     func closeAndRemove(completion: (([String]) -> Void)? = nil) {
         queue.async { [weak self] in

@@ -168,7 +168,7 @@ struct StrategyGenConfirmView: View {
             .toggleStyle(SwitchToggleStyle())
             .frame(minHeight: 44)
 
-            Text("命中清单本身就是今日已命中，入场单会按 TRADE 段的报价方式在盘中触发")
+            Text("命中清单基于本地周线库最后一根，入场单会按 TRADE 段的报价方式以最新周线快照触发")
                 .font(.system(size: 11))
                 .foregroundColor(AppColors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

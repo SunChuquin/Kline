@@ -26,7 +26,7 @@ Provenance / 许可
   - 桥接把输入 JSON 解析后注入模块全局变量 `kline_input`（dict）；
   - 本脚本定义模块级 dict `kline_result`，`kline_result["ok"]` 为 bool。
 
-op = "chan"（日线序列 → 合并 K 线 + 分型 + 笔）
+op = "chan"（K 线序列 → 合并 K 线 + 分型 + 笔）
   输入: {"op":"chan","bars":[[d,o,h,l,c],...],"config":{...}}
   - bars 按 d 升序（乱序先排序）；o/h/l/c 数值，要求 low<=min(o,c) 且
     high>=max(o,c)（与 chan.py CKLine_Unit.check 一致，非法报错）。

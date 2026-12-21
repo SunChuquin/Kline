@@ -14,10 +14,10 @@ import Foundation
 /// 回测参数
 /// nonisolated：纯值类型，需在后台线程参与回测计算（与 SimCondParams 同做法）
 nonisolated struct BacktestParams: Equatable {
-    var days: Int = 250                 // 区间交易日数（UI 给 60/120/250/500）
+    var days: Int = 250                 // 区间周线根数（UI 给 60/120/250/500）
     var initialCapital: Double = 100000 // 初始资金
     var pool: StrategyPickPool = .market // 候选池（复用阶段二的枚举）
-    var executeNextOpen: Bool = true    // true = 信号次日开盘成交；false = 当日收盘成交
+    var executeNextOpen: Bool = true    // true = 信号下一根开盘成交；false = 当根收盘成交
     var period: KlinePeriod = .weekly
     var includeEntry: Bool = true       // 是否把「选股命中」当作入场信号（默认是）
 }

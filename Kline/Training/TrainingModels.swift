@@ -52,7 +52,7 @@ enum TrainTradeTrigger: String {
 
 // MARK: - 交易规则（按标的类别）
 
-/// 交收规则：T+1 = 当日买入的份额下一训练日才可卖；T+0 = 当日买入当日即可卖。
+/// 交收规则：T+1 = 当根买入的份额下一根才可卖；T+0 = 当根买入当根即可卖。
 /// 口径按 `MetaItem.type` 分类（工程内 meta.type 仅三种取值，见 src/data/universe.txt）：
 ///   - 沪深主板     → T+1
 ///   - 沪深京指数   → T+1（沪深交易所的 ETF / 指数）
@@ -63,7 +63,7 @@ enum TrainSettlementRule: String {
 
     var title: String { rawValue }
 
-    /// 当日买入是否当日可卖
+    /// 当根买入是否当根可卖
     var allowsSameDaySell: Bool { self == .tPlus0 }
 
     /// 由标的类别判定交收规则；未知类别按沪深规则（T+1）兜底
@@ -79,34 +79,34 @@ enum TrainSettlementRule: String {
 
 /// 训练交易模式：决定「下单」在什么时点、以什么价格成交
 enum TrainTradeMode: String, CaseIterable, Identifiable {
-    /// 当日收盘价成交：下单即刻以当前训练日收盘价成交，成交日 = 当前训练日
+    /// 当根（周线）收盘价成交：下单即刻以当前周线收盘价成交，成交日 = 当根
     case sameDayClose
-    /// 隔日委托：下单只挂单，推进到下一训练日才以该日收盘价成交，成交日 = 下一训练日
+    /// 下一根委托：下单只挂单，推进到下一根才以该根收盘价成交，成交日 = 下一根
     case nextDayClose
 
     var id: String { rawValue }
 
-    var title: String { self == .sameDayClose ? "当日收盘价成交" : "隔日委托" }
+    var title: String { self == .sameDayClose ? "当根收盘价成交" : "下一根委托" }
 
     /// 紧凑处（票面元信息行 / 面板）使用的短名
-    var shortTitle: String { self == .sameDayClose ? "当日成交" : "隔日委托" }
+    var shortTitle: String { self == .sameDayClose ? "当根成交" : "下一根委托" }
 
     var subtitle: String {
         self == .sameDayClose
-            ? "点下单立刻以当前训练日收盘价成交（成交日 = 当前训练日）"
-            : "隔日限价委托：点下单只挂单，仅下一训练日有效；该日行情触及委托价才按委托价成交，未触及即作废"
+            ? "点下单立刻以当前周线收盘价成交（成交日 = 当根）"
+            : "下一根限价委托：点下单只挂单，仅下一根有效；该根行情触及委托价才按委托价成交，未触及即作废"
     }
 }
 
-/// 隔日委托队列里的一笔限价委托：仅下一训练日有效，该日行情触及 price 时按 price 成交
+/// 下一根委托队列里的一笔限价委托：仅下一根有效，该根行情触及 price 时按 price 成交
 struct TrainPendingOrder: Identifiable, Equatable {
     var id: String = UUID().uuidString
     var direction: SimOrderDirection
     var qty: Int
-    /// 委托价：买入要求当日最低价 ≤ 委托价、卖出要求当日最高价 ≥ 委托价
+    /// 委托价：买入要求当根最低价 ≤ 委托价、卖出要求当根最高价 ≥ 委托价
     var price: Double
     var note: String
-    /// 挂单时所在训练日（判定日为推进后的新训练日）
+    /// 挂单时所在根（判定日为推进后的新一根）
     var placedDate: Int
 }
 

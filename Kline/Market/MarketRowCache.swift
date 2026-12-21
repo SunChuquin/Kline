@@ -2,7 +2,7 @@
 //  MarketRowCache.swift
 //  Kline
 //
-//  字段行缓存与后台预取器：惰性拉取每只标的最近 N 根日线并转成 MarketRow（@MainActor 单例）。从 MarketFieldKit.swift 拆分。
+//  字段行缓存与后台预取器：惰性拉取每只标的最近 N 根周线并转成 MarketRow（@MainActor 单例）。从 MarketFieldKit.swift 拆分。
 //
 
 import Foundation
@@ -11,14 +11,14 @@ import Combine
 
 // MARK: - 缓存 + 后台预取器
 
-/// 字段行缓存：负责从 DatabaseManager 异步拉每只标的最近 N 根日线并转成 MarketRow
+/// 字段行缓存：负责从 DatabaseManager 异步拉每只标的最近 N 根周线并转成 MarketRow
 @MainActor
 final class MarketRowCache: ObservableObject {
     static let shared = MarketRowCache()
     private let db: DatabaseManager = DatabaseManager.shared
 
-    /// 每只标的默认预取最近 2 根日线（基础字段只需要最后一根 + 前一根 close）。
-    /// 长周期字段（MA/多日涨幅/YTD）已移出行情页，公式求值、条件单均线、首页迷你走势
+    /// 每只标的默认预取最近 2 根周线（基础字段只需要最后一根 + 前一根 close）。
+    /// 长周期字段（MA/多周涨幅/YTD）已移出行情页，公式求值、条件单均线、首页迷你走势
     /// 改为用户触发或按需对少数标的单独取长历史，避免启动时全市场拉 80 根。
     private let lookback = 2
     /// 首页迷你走势等按需场景的历史长度
@@ -41,7 +41,7 @@ final class MarketRowCache: ObservableObject {
     /// 首页迷你走势已加载的 metaID（按需，只服务首页少数卡片）
     private var sparklineLoaded: Set<Int> = []
     private var sparklineInFlight: Set<Int> = []
-    /// 公式求值用 80 根日线缓存（仅用户点击刷新选股/跑选股时填充）
+    /// 公式求值用 80 根周线缓存（仅用户点击刷新选股/跑选股时填充）
     private var formulaHistory: [Int: [KlineItem]] = [:]
     private var formulaHistoryInFlight: Set<Int> = []
     /// 阶段 C：防抖间隔（收集多个标的后一次性批量计算）
@@ -284,7 +284,7 @@ final class MarketRowCache: ObservableObject {
         }
     }
 
-    // MARK: - 公式求值用历史日线（按需：用户点击刷新选股/跑选股时批量加载）
+    // MARK: - 公式求值用历史周线（按需：用户点击刷新选股/跑选股时批量加载）
 
     /// 批量准备公式求值历史（最近 80 根，升序）。必须在用户手动触发刷新后才调用。
     /// 完成后在主线程回调；未取到数据的标的不会进入公式求值（命中判定为未命中）。
@@ -322,7 +322,7 @@ final class MarketRowCache: ObservableObject {
     // MARK: - 条件单检查用快照字段（按需取 80 根计算 MA 等）
 
     /// 条件单「立即检查」前按需准备扩展快照字段（含 MA5/10/20/60）。
-    /// 只对本次涉及的标的取最近 80 根日线并调用引擎计算，不依赖全市场行预取保留长历史。
+    /// 只对本次涉及的标的取最近 80 根周线并调用引擎计算，不依赖全市场行预取保留长历史。
     func prepareConditionSnapshots(for metaIDs: [Int]) async {
         let unique = Array(Set(metaIDs))
         guard !unique.isEmpty else { return }
@@ -421,7 +421,7 @@ final class MarketRowCache: ObservableObject {
         pythonSnapshotPending.removeAll()
 
         // 构建符合 quote_snapshot_batch 输入格式的 symbols 数组
-        // 性能验证：自选/行情页已移除多日涨幅、均线、量比等长周期字段，
+        // 性能验证：自选/行情页已移除多周涨幅、均线、量比等长周期字段，
         // 仅保留基础字段（均只需最后一根 + 前一根 close），因此每只只传最近 2 根 bar：
         // 快照 payload 由「40 只 × 80 根 × 7 字段」降为「40 只 × 2 根 × 7 字段」（约 40 倍缩减）。
         let allFields: [String] = [
@@ -619,7 +619,7 @@ final class MarketRowCache: ObservableObject {
     // MARK: - 指标公式条件分组的计算（给自动分组用）
 
     /// 计算「某条件公式」在某只标的上的最新结果（仅用户触发刷新选股 / 跑选股时调用）。
-    /// 公式求值使用按需准备的 80 根历史日线（`prepareFormulaHistory` 填充），
+    /// 公式求值使用按需准备的 80 根历史周线（`prepareFormulaHistory` 填充），
     /// 不再依赖行缓存 recentBars（默认只有 2 根）。
     /// 规则：
     ///   - 公式必须有至少 1 条 OUTPUT 语句（或无冒号赋值 := 的最后一行）
@@ -628,7 +628,7 @@ final class MarketRowCache: ObservableObject {
     nonisolated func matchFormula(metaID: Int, formulaRaw: String, completion: @escaping (Bool) -> Void) {
         Task { @MainActor in
             guard let bars = formulaHistory[metaID], !bars.isEmpty else {
-                // 未准备历史日线（未点击刷新/无数据）→ 未命中，绝不阻塞预取
+                // 未准备历史周线（未点击刷新/无数据）→ 未命中，绝不阻塞预取
                 completion(false)
                 return
             }

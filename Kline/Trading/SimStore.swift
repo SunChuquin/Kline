@@ -1799,7 +1799,7 @@ final class SimStore: ObservableObject {
         var cash: Double
         var marketValue: Double
         var positionPct: Double       // 0...1，市值 / 总资产
-        var dayProfit: Double         // Σ 持仓 qty * (lastPrice - prevClose)
+        var dayProfit: Double         // 本周盈亏：Σ 持仓 qty * (最新周线 close - 上一周 close)
         var dayProfitPct: Double
         var totalProfit: Double       // totalAssets - initialCapital
         var totalProfitPct: Double

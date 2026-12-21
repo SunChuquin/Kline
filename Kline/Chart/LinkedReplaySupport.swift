@@ -938,7 +938,7 @@ extension KlineChartView {
     ///   （containingIndex）——大周期 K 线日期是区间起始日，6/3 属于 Q2 就必须落在 Q2，
     ///   不能用几何最近（6/3 距 7/1 仅 28 天、距 4/1 有 63 天，最近匹配会错误跳到 Q3，
     ///   导致合成区间为空而回退显示真实完整季 K 线）；
-    /// - 同周期（含跨标的）：保持"时间最近交易日"语义（nearestIndex），兼容一方停牌无当日 K 线。
+    /// - 同周期（含跨标的）：保持"时间最近交易日"语义（nearestIndex），兼容一方停牌无当根 K 线。
     func linkedTargetIndex(for date: Int) -> Int? {
         self.period.granularityRank > linkSync.sourcePeriod.granularityRank
             ? containingIndex(to: date)

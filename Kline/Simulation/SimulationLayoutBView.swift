@@ -226,7 +226,7 @@ struct SimulationLayoutBView: View {
         可用资金 \(SimFormat.amount0(summary.cash)) 元
         持仓市值 \(SimFormat.amount0(summary.marketValue)) 元
         持仓占比 \(SimFormat.pct(summary.positionPct * 100))
-        当日盈亏 \(SimFormat.signed0(summary.dayProfit)) 元
+        本周盈亏 \(SimFormat.signed0(summary.dayProfit)) 元
         累计盈亏 \(SimFormat.signed0(summary.totalProfit)) 元
         """
     }
@@ -338,7 +338,7 @@ struct SimulationLayoutBView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
-                profitLine(label1: "当日", value1: SimFormat.signed0(summary.dayProfit),
+                profitLine(label1: "本周", value1: SimFormat.signed0(summary.dayProfit),
                            sign1: summary.dayProfit,
                            label2: "累计", value2: SimFormat.signed0(summary.totalProfit),
                            sign2: summary.totalProfit,
@@ -392,7 +392,7 @@ struct SimulationLayoutBView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
-                profitLine(label1: "当日", value1: SimFormat.signed0(summary.dayProfit),
+                profitLine(label1: "本周", value1: SimFormat.signed0(summary.dayProfit),
                            sign1: summary.dayProfit,
                            label2: "累计", value2: SimFormat.pct(summary.totalProfitPct * 100),
                            sign2: summary.totalProfit,
@@ -411,7 +411,7 @@ struct SimulationLayoutBView: View {
         .accessibilityIdentifier("sim.account.\(account.name)")
     }
 
-    /// 账户卡副行：「当日 +2,841 ｜ 累计 +2.84%」；textColor 为 nil 时用盈亏色
+    /// 账户卡副行：「本周 +2,841 ｜ 累计 +2.84%」；textColor 为 nil 时用盈亏色
     private func profitLine(label1: String, value1: String, sign1: Double,
                             label2: String, value2: String, sign2: Double,
                             textColor: Color?) -> some View {

@@ -50,7 +50,7 @@ def _last(bars):
 
 
 def _prev_close(bars):
-    """昨收 = 倒数第二根 close；不足 2 根返回 None（通达信首日惯例：退化为 open，此处保持严格）"""
+    """上一根收盘 = 倒数第二根 close；不足 2 根返回 None（通达信首日惯例：退化为 open，此处保持严格）"""
     if len(bars) >= 2:
         return bars[-2][4]  # close 索引 4
     return None
@@ -101,7 +101,7 @@ def _compute(field, bars):
             return None
         today = last[5]
         before = bars[:-1]
-        base = before[-5:]  # 最近 5 日
+        base = before[-5:]  # 最近 5 根（周线口径：过去 5 周）
         if not base:
             return None
         avg = sum(b[5] for b in base) / len(base)
@@ -109,9 +109,10 @@ def _compute(field, bars):
             return None
         return today / avg
 
-    # 区间涨幅 pct3d/5d/10d/20d/60d（字段名带尾缀 d）
+    # 区间涨幅 pct3d/5d/10d/20d/60d（字段名带尾缀 d，rawValue 为兼容已保存配置而保留）
+    # 实际输入为周线 bars：3d/5d/10d/20d/60d 口径 = 最近 3/5/10/20/60 周。
     # ⚠️ 2026-10-19 §11.41 修复：此前写作 `field[3:].isdigit()`，而真实字段名是 "pct3d"
-    # （`field[3:]` == "3d" 不是纯数字）→ 本分支**永远匹配不上** → 生产里 3日/5日/10日/20日/60日
+    # （`field[3:]` == "3d" 不是纯数字）→ 本分支**永远匹配不上** → 生产里 3/5/10/20/60 根
     # 涨幅恒为 null，行情页这 5 列一直显示 "-"。由 `QuoteSnapshotParityTests` 与 Swift oracle
     # 双跑对拍发现；按用户要求**修在引擎侧**（Swift 侧不另找退路）。
     if field.startswith("pct") and field.endswith("d") and field[3:-1].isdigit():

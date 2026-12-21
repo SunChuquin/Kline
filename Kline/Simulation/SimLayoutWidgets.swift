@@ -322,7 +322,7 @@ struct SimCondEntryWidget: View {
 
 // MARK: - 资产指标行（C：七项等宽；紧凑宽垂直堆叠）
 
-/// 七项等宽指标行（总资产 / 可用 / 市值 / 仓位 / 当日盈亏 / 累计盈亏 / 在途委托）：
+/// 七项等宽指标行（总资产 / 可用 / 市值 / 仓位 / 本周盈亏 / 累计盈亏 / 在途委托）：
 /// 宽屏单行等宽（视觉令牌与 C 布局一致）；
 /// 紧凑宽（<600）垂直堆叠——每项独占一行全宽（label 左灰 / value 右着色加粗）。
 struct SimAssetMetricsWidget: View {
@@ -363,7 +363,7 @@ struct SimAssetMetricsWidget: View {
                     metricSeparator
                     metricItem("仓位", SimFormat.pct(summary.positionPct * 100))
                     metricSeparator
-                    metricItem("当日盈亏", SimFormat.signed0(summary.dayProfit),
+                    metricItem("本周盈亏", SimFormat.signed0(summary.dayProfit),
                                color: profitColor(summary.dayProfit))
                     metricSeparator
                     metricItem("累计盈亏", SimFormat.signed0(summary.totalProfit),
@@ -388,7 +388,7 @@ struct SimAssetMetricsWidget: View {
             Pill(label: "可用", value: SimFormat.amount0(summary.cash), color: AppColors.textPrimary),
             Pill(label: "市值", value: SimFormat.amount0(summary.marketValue), color: AppColors.textPrimary),
             Pill(label: "仓位", value: SimFormat.pct(summary.positionPct * 100), color: AppColors.textPrimary),
-            Pill(label: "当日盈亏", value: SimFormat.signed0(summary.dayProfit),
+            Pill(label: "本周盈亏", value: SimFormat.signed0(summary.dayProfit),
                  color: profitColor(summary.dayProfit)),
             Pill(label: "累计盈亏", value: SimFormat.signed0(summary.totalProfit),
                  color: profitColor(summary.totalProfit)),
@@ -801,7 +801,7 @@ struct SimAccountSummaryRow: View {
     }
 }
 
-/// 单个账户行（色块 + 名称 + 总资产 + 当日盈亏%）：常驻侧栏与紧凑抽屉共用同一份视图
+/// 单个账户行（色块 + 名称 + 总资产 + 本周盈亏%）：常驻侧栏与紧凑抽屉共用同一份视图
 struct SimAccountRow: View {
     @ObservedObject var store: SimStore
     let account: SimAccount
@@ -1030,7 +1030,7 @@ struct SimAccountCardsWidget: View {
     }
 }
 
-/// 账户卡副行：「当日 +2,841 ｜ 累计 +2.84%」；textColor 为 nil 时用盈亏色
+/// 账户卡副行：「本周 +2,841 ｜ 累计 +2.84%」；textColor 为 nil 时用盈亏色
 private func simCardProfitLine(label1: String, value1: String, sign1: Double,
                                label2: String, value2: String, sign2: Double,
                                textColor: Color?) -> some View {
@@ -1090,7 +1090,7 @@ struct SimAccountSummaryCard: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
-                simCardProfitLine(label1: "当日", value1: SimFormat.signed0(summary.dayProfit),
+                simCardProfitLine(label1: "本周", value1: SimFormat.signed0(summary.dayProfit),
                                   sign1: summary.dayProfit,
                                   label2: "累计", value2: SimFormat.signed0(summary.totalProfit),
                                   sign2: summary.totalProfit,
@@ -1145,7 +1145,7 @@ struct SimAccountCard: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
-                simCardProfitLine(label1: "当日", value1: SimFormat.signed0(summary.dayProfit),
+                simCardProfitLine(label1: "本周", value1: SimFormat.signed0(summary.dayProfit),
                                   sign1: summary.dayProfit,
                                   label2: "累计", value2: SimFormat.pct(summary.totalProfitPct * 100),
                                   sign2: summary.totalProfit,

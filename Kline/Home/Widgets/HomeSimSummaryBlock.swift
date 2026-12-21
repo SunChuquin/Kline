@@ -39,7 +39,7 @@ struct HomeSimSummaryBlock: View {
             primaryValueText: SimFormat.amount0(summary.totalAssets),
             metrics: [
                 SummaryMetricModel(
-                    label: "当日盈亏",
+                    label: "本周盈亏",
                     valueText: SimFormat.signed0(summary.dayProfit),
                     extraText: SimFormat.pct(summary.dayProfitPct * 100),
                     valueColor: TrendPalette.emphasisColor(for: summary.dayProfit)

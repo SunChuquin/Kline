@@ -267,7 +267,7 @@ struct TrainingSetupSheet: View {
         }
     }
 
-    /// 交易模式：当日收盘价成交（下单即刻成交）/ 隔日委托（挂单到下一训练日成交）
+    /// 交易模式：当根收盘价成交（下单即刻成交）/ 下一根委托（挂单到下一根周线成交）
     private var tradeModeSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("交易模式")

@@ -72,6 +72,8 @@ def read_rule_constants(text):
 def read_script():
     with open(SCRIPT, "rb") as f:
         raw = f.read()
+    # 统一按 LF 计算哈希：Windows（core.autocrlf=true）工作区与 CI（Linux/macOS）检出一致
+    raw = raw.replace(b"\r\n", b"\n")
     text = raw.decode("utf-8")
     sha = hashlib.sha256(raw).hexdigest()
     m1 = _RE_SCRIPT_VERSION.search(text)

@@ -21,18 +21,18 @@ struct BacktestParamView: View {
     /// 回测执行器：仅用于「运行中」把「开始回测」置灰
     @ObservedObject private var backtest = StrategyBacktestRunner.shared
 
-    /// 回测区间（交易日）
+    /// 回测区间（周线根数）
     @State private var days: Int = 250
     /// 初始资金输入文本（字符串态，提交时再解析）
     @State private var capitalText: String
     /// 候选池
     @State private var pool: StrategyPickPool = .market
-    /// 是否按信号次日开盘成交
+    /// 是否按信号下一根开盘成交
     @State private var executeNextOpen: Bool = true
     /// 是否把选股命中当作买入信号
     @State private var includeEntry: Bool = true
 
-    /// 区间可选项（交易日）
+    /// 区间可选项（周线根数）
     private let dayOptions: [Int] = [60, 120, 250, 500]
     /// 初始资金快捷档
     private let capitalChips: [(title: String, value: Double)] = [
@@ -127,7 +127,7 @@ struct BacktestParamView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(AppColors.textPrimary)
             VStack(spacing: 0) {
-                row("回测区间") { daysSegmented }
+                row("回测区间（周）") { daysSegmented }
                 divider
                 row("初始资金") {
                     HStack(spacing: 4) {
@@ -145,9 +145,9 @@ struct BacktestParamView: View {
                 divider
                 row("候选池") { poolSegmented }
                 divider
-                toggleBlock(title: "信号次日开盘成交",
+                toggleBlock(title: "信号下一根开盘成交",
                             isOn: $executeNextOpen,
-                            note: "关闭则按信号当日收盘价成交；开启更贴近实盘，避免用当日收盘决定当日成交的前视偏差")
+                            note: "关闭则按信号当根收盘价成交；开启更贴近实盘，避免用当根收盘决定当根成交的前视偏差")
                 divider
                 toggleBlock(title: "把选股命中当作买入信号",
                             isOn: $includeEntry,
@@ -177,7 +177,7 @@ struct BacktestParamView: View {
         Rectangle().fill(AppColors.separator).frame(height: 0.5)
     }
 
-    /// 区间分段（60 / 120 / 250 / 500 交易日）
+    /// 区间分段（60 / 120 / 250 / 500 周线根数）
     private var daysSegmented: some View {
         TradeSegmentedRow(options: dayOptions.map { d in
             TradeSegOption(id: String(d), title: "\(d)", tint: nil, selected: d == days)
@@ -262,7 +262,7 @@ struct BacktestParamView: View {
 
     // MARK: - 行为
 
-    /// 组装参数并回传给宿主（区间 / 初始资金 / 候选池 / 成交口径 / 入场信号；周期固定周线）
+    /// 组装参数并回传给宿主（周线根数 / 初始资金 / 候选池 / 成交口径 / 入场信号；周期固定周线）
     private func run() {
         let parsed = Double(capitalText.trimmingCharacters(in: .whitespaces)) ?? 0
         var params = BacktestParams()

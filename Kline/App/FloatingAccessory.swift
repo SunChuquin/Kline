@@ -251,20 +251,20 @@ private struct QuickTrainingPanelView: View {
         }
     }
 
-    /// 隔日委托队列：展示「已挂单、待下一训练日收盘价成交」的手动委托（当日成交模式恒为空，不渲染）
+    /// 下一根委托队列：展示「已挂单、待下一根（周线）收盘价成交」的手动委托（当根成交模式恒为空，不渲染）
     @ViewBuilder
     private var pendingSection: some View {
         if !training.pendingOrders.isEmpty || training.pendingRejectText != nil {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Text("隔日委托")
+                    Text("下一根委托")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(AppColors.textPrimary)
                     Text("\(training.pendingOrders.count) 笔待成交")
                         .font(.system(size: 11))
                         .foregroundColor(AppColors.textSecondary)
                     Spacer(minLength: 8)
-                    Text("下一训练日判定 · 触及委托价成交")
+                    Text("下一根判定 · 触及委托价成交")
                         .font(.system(size: 11))
                         .foregroundColor(AppColors.textSecondary)
                 }

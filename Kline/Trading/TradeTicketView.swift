@@ -488,7 +488,7 @@ struct TradeTicketView: View {
         .padding(.vertical, 4)
     }
 
-    /// 元信息文案：训练态额外标注本标的交收规则 + 训练账户类型（T+1 且当日有买入时提示锁定数量）
+    /// 元信息文案：训练态额外标注本标的交收规则 + 训练账户类型（T+1 且当根有买入时提示锁定数量）
     private var metaText: String {
         let lotText = "\(rules.lotSize) 股整数倍"
         let buyText = SimTradeRulesProjection.sharesText(buyAvail)
@@ -507,7 +507,7 @@ struct TradeTicketView: View {
         }
         let locked = training.lockedQty
         return locked > 0
-            ? "\(prefix) · 可卖 \(sellText) 股（今日买入锁定 \(SimFormat.shares(locked)) 股）"
+            ? "\(prefix) · 可卖 \(sellText) 股（当根买入锁定 \(SimFormat.shares(locked)) 股）"
             : "\(prefix) · 可卖 \(sellText) 股"
     }
 
@@ -593,7 +593,7 @@ struct TradeTicketView: View {
         training.isActive ? training.buyingPower : (account?.cash ?? 0)
     }
     private var buyAvail: Int? { rules.affordableQty(cash: availableCash, price: effectivePrice) }
-    /// 可卖上限：训练态用训练持仓（并按标的交收规则扣减当日买入锁定），不用模拟账户持仓
+    /// 可卖上限：训练态用训练持仓（并按标的交收规则扣减当根买入锁定），不用模拟账户持仓
     private var sellAvail: Int? {
         training.isActive ? training.sellableQty : rules.sellableQty(position: position)
     }
@@ -715,7 +715,7 @@ struct TradeTicketView: View {
                     errorText = reason
                 } else {
                     successText = training.tradeMode == .nextDayClose
-                        ? "已挂单 · 下一训练日触及委托价成交"
+                        ? "已挂单 · 下一根触及委托价成交"
                         : "已成交"
                 }
             }

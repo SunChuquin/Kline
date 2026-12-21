@@ -21,7 +21,7 @@ struct SimCondSnapshot {
     var prevClose: Double? = nil   // 昨收
     var high: Double? = nil        // 最高
     var low: Double? = nil         // 最低
-    var changePct: Double? = nil   // 当日涨跌幅（%）
+    var changePct: Double? = nil   // 周涨跌幅（%）
     var ma: Double? = nil          // 按 order.params.maPeriod 取的对应均线值
 }
 
@@ -376,8 +376,8 @@ nonisolated enum SimCondRule {
 
         case .changePct:
             guard let threshold = p.changeThreshold else { return "涨跌幅待完善" }
-            if threshold > 0 { return "日涨幅 ≥ \(percentText(threshold))%" }
-            return "日跌幅 ≥ \(percentText(abs(threshold)))%"
+            if threshold > 0 { return "周涨幅 ≥ \(percentText(threshold))%" }
+            return "周跌幅 ≥ \(percentText(abs(threshold)))%"
 
         case .maCross:
             let period = p.maPeriod ?? 20
