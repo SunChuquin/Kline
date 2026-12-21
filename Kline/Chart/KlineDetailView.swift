@@ -400,13 +400,13 @@ struct KlineDetailView: View {
                         .transition(.opacity)
                         .zIndex(10)
                 }
-                // 单图 副图2 🔍 覆盖式搜索栏：顶部锚定后下移工具栏高度 + 行情数据行高度
-                // （行情数据行已挪到主图指标两行之间），使搜索栏正好落在主图指标数值栏（mainLegendRow）。
+                // 单图 副图2 🔍 覆盖式搜索栏：顶部锚定后下移工具栏高度，
+                // 使搜索栏正好落在主图指标数值栏（KlineChartView 第一行 mainLegendRow）。
                 // 不能用 overlay 默认居中：垂直居中恰好落在主图/副图一交界（副图一指标栏区域）
                 if showSearch {
                     chartSearchBar
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .offset(y: infoBarTopOffset + KlineChartView.quoteRowHeight)
+                        .offset(y: infoBarTopOffset)
                         .transition(.opacity)
                         .zIndex(20)
                 }
