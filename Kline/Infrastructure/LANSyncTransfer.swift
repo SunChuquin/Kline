@@ -30,7 +30,8 @@
 //                     live → LiveDataStore.shared.notifyExternalWrite()；
 //                     main → needsRestart = true 并发 lansyncMainDBReplaced 通知
 //                     （主库整库替换沿用「启动时打开」语义）。
-//    6. 汇总          resultSummary =「已拉取 N 个文件 / X MB；已备份本机原文件：…；…」，
+//    6. 收尾          清理 Documents/Backups 旧备份（只保留最近 3 份）；
+//                     resultSummary =「已拉取 N 个文件 / X MB；已备份本机原文件：…；…」，
 //                     phase = .done。
 //
 //  限制：
@@ -95,6 +96,8 @@ final class LANSyncTransfer: NSObject, ObservableObject {
     // MARK: 内部状态
 
     private let fm = FileManager.default
+    /// 同步成功后保留的最近备份份数（更旧的 Documents/Backups/<时间戳> 自动清理）
+    private static let maxBackupCount = 3
     /// 沙盒 Documents 绝对路径
     private var docsPath: String {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0].path
@@ -201,7 +204,8 @@ final class LANSyncTransfer: NSObject, ObservableObject {
             // ---- 步骤 5：完成后本机生效 ----
             await applyEffects(plan: plan)
 
-            // ---- 步骤 6：汇总 ----
+            // ---- 步骤 6：清理旧备份（只保留最近 N 份）+ 汇总 ----
+            cleanupOldBackups()
             finishDone(plan: plan, files: plannedFiles.count, outcome: outcome)
         } catch {
             DebugLogger.shared.log("LANSync 失败: \(error)")
@@ -298,6 +302,42 @@ final class LANSyncTransfer: NSObject, ObservableObject {
         let rel = "Backups/" + ts
         publishOnMain { self.backupDir = rel }
         return rel
+    }
+
+    // MARK: - 同步成功后清理旧备份
+
+    /// 清理 Documents/Backups 下的旧时间戳目录，只保留最近 maxBackupCount 份。
+    /// 仅处理 yyyyMMdd-HHmmss 命名的目录（不碰其他内容）；本次备份必定保留。
+    /// 放后台线程执行；清理失败只记日志，不影响同步成功结果。
+    private func cleanupOldBackups() {
+        let backupsRoot = docsPath + "/Backups"
+        let currentName = backupDir.map { ($0 as NSString).lastPathComponent }
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let names = try? fm.contentsOfDirectory(atPath: backupsRoot) else { return }
+            let tsDirs = names.filter { name in
+                guard name.count == 15,
+                      name[name.index(name.startIndex, offsetBy: 8)] == "-" else { return false }
+                var isDir: ObjCBool = false
+                let full = backupsRoot + "/" + name
+                return fm.fileExists(atPath: full, isDirectory: &isDir) && isDir.boolValue
+            }.sorted(by: >)   // 时间戳字符串倒序 = 由新到旧
+            guard tsDirs.count > Self.maxBackupCount else { return }
+            var keep = Array(tsDirs.prefix(Self.maxBackupCount))
+            if let cur = currentName, tsDirs.contains(cur), !keep.contains(cur) {
+                keep[keep.count - 1] = cur   // 本次备份必留，挤掉第 N 份
+            }
+            let keepSet = Set(keep)
+            for name in tsDirs where !keepSet.contains(name) {
+                let path = backupsRoot + "/" + name
+                do {
+                    try fm.removeItem(atPath: path)
+                    DebugLogger.shared.log("LANSync 清理旧备份: Backups/\(name)")
+                } catch {
+                    DebugLogger.shared.log("LANSync 清理旧备份失败 Backups/\(name): \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     // MARK: - 步骤 4：逐文件拉取
