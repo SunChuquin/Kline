@@ -1634,7 +1634,7 @@ def _verify_trust():
     """套件 8 信任链（PC 侧）：脚本 sha256 / 版本声明 / 规则常量 与 fixture + Swift 三方一致。"""
     import hashlib
     import re as _re
-    raw = open(SCRIPT, "rb").read()
+    raw = open(SCRIPT, "rb").read().replace(b"\r\n", b"\n")
     text = raw.decode("utf-8")
     sha = hashlib.sha256(raw).hexdigest()
     sv = _re.search(r"^SIM_RULES_SCRIPT_VERSION\s*=\s*(\d+)", text, _re.M)
