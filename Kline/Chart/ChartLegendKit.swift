@@ -454,7 +454,8 @@ extension KlineChartView {
         .animation(.easeInOut(duration: 0.15), value: computation.bgCoverageEnd)
     }
 
-    /// 时间轴上方新增的行情数据行：十字光标出现时显示光标所在K线 开/收/高/低/涨/额（涨为百分比），
+    /// 行情数据行（位于主图指标两行之间：联动信息栏/单图工具栏 与 主图指标数值栏 之间）：
+    /// 十字光标出现时显示光标所在K线 开/收/高/低/涨/额（涨为百分比），
     /// 无光标时显示当前屏幕最右边那根K线的行情数据（固定光标的行情数据改由时间轴覆盖显示）
     func axisQuoteRow(width: CGFloat, height: CGFloat) -> some View {
         ZStack {

@@ -152,6 +152,9 @@ struct KlineChartView: View {
     var initialVisibleCount: CGFloat? = nil
     /// 单图的**默认可见 K 线数**（各周期「K线数量」配置缺省时的兜底值，所有默认可见数均以此为基准）
     static let defaultVisibleCount: CGFloat = 100
+    /// 行情数据行固定高度（与时间轴同高）：位于主图指标两行之间
+    /// （上方为联动信息栏/单图工具栏，下方为主图指标数值栏）。搜索栏等按行定位的覆盖层据此对齐。
+    static let quoteRowHeight: CGFloat = 18
     /// 本视图的**默认可见 K 线数**：有配置用配置值，无配置回落 `defaultVisibleCount`。
     /// 「回到最新 / 恢复默认窗口」等复位路径都复用它，避免复位后与当前周期配置不一致。
     var viewDefaultVisibleCount: CGFloat { initialVisibleCount ?? Self.defaultVisibleCount }
@@ -626,8 +629,9 @@ struct KlineChartView: View {
             let legendHeight: CGFloat = 18
             // 时间轴固定紧凑高度，把剩余空间全部还给主图，消除底部大块空白
             let timeHeight: CGFloat = 18
-            // 底部区域：新增的行情数据行 + 时间轴各占一行（同高）
-            let chartHeight = max(1, geometry.size.height - 4 * legendHeight - 2 * timeHeight)
+            // 行情数据行固定高度（与时间轴同高）：位于主图指标两行之间（上方为联动信息栏/单图工具栏，下方为主图指标数值栏）
+            let quoteHeight = Self.quoteRowHeight
+            let chartHeight = max(1, geometry.size.height - 4 * legendHeight - timeHeight - quoteHeight)
             // 主图放大模式下副图（含名称/指标栏）完全不显示，主图占满全部剩余空间
             let sub1Height = mainFullscreen ? 0 : chartHeight * 0.15
             let sub2Height = sub1Height
@@ -635,10 +639,11 @@ struct KlineChartView: View {
             let mainHeight = mainFullscreen
                 // 放大模式：副图不显示，主图占满 legend 行 + 行情行 + 时间轴之外的剩余空间，
                 // 保证 VStack 总高度仍等于屏幕高度，顶部 legend 栏和底部时间轴位置不因居中而偏移
-                ? max(1, geometry.size.height - legendHeight - 2 * timeHeight)
+                ? max(1, geometry.size.height - legendHeight - timeHeight - quoteHeight)
                 : max(1, chartHeight - sub1Height - sub2Height - sub3Height)
 
-            let mainTop = legendHeight
+            // 主图面板顶 = 顶部行情数据行 + 主图指标数值栏（行情数据行挪到主图指标两行之间后整体下移一行）
+            let mainTop = quoteHeight + legendHeight
             let mainBottom = mainTop + mainHeight
             let mainCenterY = mainTop + mainHeight / 2
             let s1Top = mainBottom + legendHeight
@@ -650,6 +655,9 @@ struct KlineChartView: View {
 
             ZStack {
                 VStack(spacing: 0) {
+                    // 行情数据行：位于主图指标两行之间（联动信息栏/单图工具栏 与 主图指标数值栏 之间），
+                    // 十字光标出现时显示光标所在K线 开/收/高/低/涨/额，无光标时显示最右边K线数据
+                    axisQuoteRow(width: width, height: quoteHeight)
                     mainLegendRow(height: legendHeight).zIndex(30)
                     mainChart(width: width, candleSpacing: candleSpacing, height: mainHeight,
                               secondCursorIndex: isLinkedSecondCursorView ? secondCursorIndex : nil)
@@ -664,10 +672,8 @@ struct KlineChartView: View {
                         subChart(model: subThird, width: width, candleSpacing: candleSpacing, height: sub3Height,
                                  slot: .third, secondCursorIndex: isLinkedSecondCursorView ? secondCursorIndex : nil)
                     }
-                    // 底部两行顺序：时间轴在上（倒数第二行）、行情数据行贴底（倒数第一行）
+                    // 底部仅剩时间轴一行（贴底）
                     timeAxis(width: width, candleSpacing: candleSpacing, height: timeHeight)
-                    // 时间轴下方新增一行：十字光标出现时显示 开/收/高/低/涨/额 行情数据
-                    axisQuoteRow(width: width, height: timeHeight)
                 }
                 // 双指手势层：按面板分片覆盖（主图/各副图各一块），不覆盖 legend 行的按钮，
                 // 面板上的单指触摸沿响应链派发给祖先 ZStack 上的 chartDragGesture

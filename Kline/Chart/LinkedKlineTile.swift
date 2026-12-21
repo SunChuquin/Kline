@@ -384,11 +384,12 @@ struct LinkedKlineTile: View {
                        rangeLinkEnabled: rangeLinkEnabled,
                        isRangeBaseTile: isRangeBaseTile)
             .overlay {
-                // 副图二 🔍 覆盖式搜索栏：顶部锚定，正好落在本视图主图指标数值栏
-                // （KlineChartView 第一行 mainLegendRow）；overlay 默认居中会落在副图一指标栏区域
+                // 副图二 🔍 覆盖式搜索栏：顶部锚定后下移行情数据行高度（行情数据行已挪到主图指标两行之间），
+                // 正好落在本视图主图指标数值栏（mainLegendRow）；overlay 默认居中会落在副图一指标栏区域
                 if showSearch {
                     chartSearchBar
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .offset(y: KlineChartView.quoteRowHeight)
                 }
             }
             .id(chartIdentity)
