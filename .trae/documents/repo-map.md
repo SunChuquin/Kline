@@ -51,9 +51,8 @@
    - 训练/回测：训练走 as-of 合成 K 线复盘（`LinkedReplaySupport`）；回测走 `StrategyBacktestEngine`。
 4. **数据层**：
    - 主库 `Documents/tdx.db`（首启从 bundle 复制，App 只读；`DatabaseManager` 串行队列）。
-   - 增量库 `Documents/tdx_live.db`（五张周期表，`LiveDataStore` 读写；查询层「live 覆盖 main」）。
-   - 设备侧**单源腾讯**补数：`GapBackfill`（历史缺口）+ `TencentQuoteFetcher`（当日最新一根）+ `WatchlistSyncManager`（清单编排）+ `TdxSyncManager`（四时刻调度）。
-   - 写回主库：`MainDBMerger`（增量库 → 主库，单事务）。
+   - 增量库 `Documents/tdx_live.db`（四张周期表 weekly/monthly/quarterly/yearly，`LiveDataStore` 只读；查询层「live 覆盖 main」）。
+   - 主库更新：PC 端 `tdx_parser.py` 生成四周期主库后整库推送（设备侧补缺口 / 自动更新 / 合并主库链路已随日线周期停用移除）。
    - 外部整库/整文件通道：USB/AFC、局域网推送（`KlineHTTPServer` + `LANSync*`）。
 5. **运行时扩展层（Python 引擎）**：`PythonEngineHost`（定位并 dlopen 引擎，双来源：内嵌 `Kline.app/KlineEngine/` 或 TrollStore 安装的 `Engine.app`）→ `KlinePythonBridge`（JSON/bin 文件通道）→ `Kline/PyScripts/*.py`（随 App 打包）。
    `PyScripts` 是业务脚本版本轴，`Engine.app` 是引擎版本轴，两者独立发版、`apiVersion` 配对校验。
@@ -372,21 +371,19 @@ flowchart LR
 构建期由 `check_indicators.py` 校验；`SystemIndicatorStore` 按 `SCOPE=` 区分主/副图、按 `GROUP=` 排序。
 注意：`project.pbxproj` 的 `membershipExceptions` 显式列了 `Indicators/*.tdx`（L40-43），而加载代码同时兼容 `bundle/Indicators/` 子目录与 bundle 根两种位置；若改打包方式需同步核对这条例外。
 
-### 4.17 `Kline/PyScripts/`（11 个 `.py`，随 App 打包）
+### 4.17 `Kline/PyScripts/`（9 个 `.py`，随 App 打包）
 
 | 文件 | 作用 |
 |---|---|
 | `tdx_eval.py` | TDX 公式解析/拆分/求值权威实现（文本 op 跨调用 AST 缓存）。 |
 | `template_parse.py` | `.tdx` 模板解析权威实现（与 `check_indicators.py` 同口径）。 |
-| `period_aggregate.py` | 周/月/季/年聚合权威实现（与 Swift 侧对拍）。 |
-| `quote_parse.py` | 腾讯取数口径解析（行字段/量纲）。 |
 | `quote_snapshot.py` | 行情快照计算（拆分共享枢纽）。 |
 | `mytt.py` | MyTT 麦语言指标函数库（pandas → numpy 垫片）。 |
 | `chan.py` | 缠论（合并 → 分型 → 笔）语义移植。 |
 | `candle_patterns.py` | K 线形态识别（TA-Lib CDL 语义的 numpy 向量化移植）。 |
-| `sim_rules.py` | 条件单判定 / 交易规则成对下沉（约 162 KB，最大脚本）。 |
+| `sim_rules.py` | 条件单判定 / 交易规则成对下沉（约 165 KB，最大脚本）。 |
 | `sim_state.py` | 交易状态持久层。 |
-| `db_write.py` | 数据写路径下沉。 |
+| `db_write.py` | 数据读路径下沉（`db_query_batch` 主库周线按批读）。 |
 
 ### 4.18 `Kline/Assets.xcassets/` 与 `Kline/Resources/`
 
@@ -395,21 +392,21 @@ flowchart LR
 
 ---
 
-## 5. `KlineTests/`（31 个 Swift + 13 fixtures）
+## 5. `KlineTests/`（29 个 Swift + 11 fixtures）
 
 测试集中在「PC Python ↔ App Swift 口径对拍」与「引擎桥接契约」，不是常规业务 UI 单测：
 
 | 主题 | 文件 |
 |---|---|
 | 桥接基础 | `PyScriptsBridgeSmokeTests`、`PyBridgeTransportBaselineTests`、`PyBridgeNumpySmokeTests` |
-| 周期/取数/模板口径 | `PeriodAggregationContractTests`、`QuoteParsingContractTests`、`PyBridgeQuoteParsingTests`、`QuoteSnapshotParityTests`（辅助 `QuoteSnapshotOracle`）、`IndicatorTemplateContractTests` |
-| 指标脚本 | `PyBridgeMyTTFunctionTests`、`PyBridgeCandlePatternTests`、`PyBridgeChanTests`、`PyBridgePeriodAggregationTests`、`PyBridgeTemplateParseTests`、`PyTDXEvalTests` |
-| 交易/策略 | `PyBridgeSimRulesTests`、`SimRulesAsyncTests`、`SimRulesCodecTests`、`SimRulesProjectionTests`、`SimRulesTrustTests`、`SimTradeRulesProjectionTests`、`StrategyProjectionTests`、`StrategyTdxBoundaryTests`、`BacktestAndCalibrateBatchTests` |
-| 引擎与写库 | `PythonEngineHostSourceTests`、`DbWriteParityTests`、`PyBridgeFirstFramePerfTests` |
+| 周期/取数/模板口径 | `QuoteSnapshotParityTests`（辅助 `QuoteSnapshotOracle`）、`IndicatorTemplateContractTests` |
+| 指标脚本 | `PyBridgeMyTTFunctionTests`、`PyBridgeCandlePatternTests`、`PyBridgeChanTests`、`PyBridgeTemplateParseTests`、`PyTDXEvalTests` |
+| 交易/策略 | `PyBridgeSimRulesTests`、`SimRulesAsyncTests`、`SimRulesCodecTests`、`SimRulesProjectionTests`、`SimRulesTrustTests`、`SimTradeRulesProjectionTests`、`StrategyProjectionTests`、`StrategyTdxBoundaryTests`、`BacktestReadPathTests` |
+| 引擎与读写库 | `PythonEngineHostSourceTests`、`DbWriteParityTests`、`PyBridgeFirstFramePerfTests` |
 | 其他 | `KlineTests`（空壳入口）、`MarketRowTextCacheTests`、`WrappingHStackTests`、`SimRulesJSONCompare`（辅助）、`QuoteSnapshotOracle`（辅助） |
 
-`Fixtures/`（13）：`period_aggregation.json`、`quote_parsing.json`、`indicator_templates.json`、`tdx_eval_golden.json`、`tdx_parse_golden.json`、`mytt_functions.json`、`chan_bi.json`、`candle_patterns.json`、`sim_rules.json`、`sim_rules_trust.json`、`strategy_dsl.json`、`backtest_golden.json`、`placeholder.json`。
-前 3 个由 `src/contract_golden.py` 确定性生成，CI 会重跑两次并 `git diff --exit-code` 校验。
+`Fixtures/`（11）：`indicator_templates.json`、`tdx_eval_golden.json`、`tdx_parse_golden.json`、`mytt_functions.json`、`chan_bi.json`、`candle_patterns.json`、`sim_rules.json`、`sim_rules_trust.json`、`strategy_dsl.json`、`backtest_golden.json`、`placeholder.json`。
+`indicator_templates.json` 由 `src/contract_golden.py` 确定性生成，CI 会重跑两次并 `git diff --exit-code` 校验。
 
 `KlineUITests/`（6）：`KlineUITests.swift`（主冒烟/布局切换）、`CondOrderSmokeUITests`、`GapBackfillUITests`（腾讯 6 段参数回归）、`LANSyncUITests`、`DeviceCompatProbeUITests`（窄屏/安全区）、`UITestLaunch`（启动辅助）。
 

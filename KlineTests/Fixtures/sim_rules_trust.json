@@ -1,6 +1,6 @@
 {
   "script": "sim_rules",
-  "sha256": "67334e0a3cd2e641dd7208da7a93d1db5b9094296b25df34c3063f4034f93eeb",
+  "sha256": "90561558ceaf918a9c7faff02bb6040d2dd2dbcea1b5d6485d13d6d12c4667ab",
   "scriptVersion": 1,
   "requiredApiVersion": 1,
   "ruleConstants": {

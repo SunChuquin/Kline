@@ -659,10 +659,10 @@ def cases():
           {"ok": True, "message": "预警：现价 1,500.00 到达触发时间"}),
         C("alert.changepct_up", "cond_alert_message",
           am("changePct", {"changeThreshold": 5.0}, 1500.0),
-          {"ok": True, "message": "预警：现价 1,500.00 日涨幅达到 5.0%"}),
+          {"ok": True, "message": "预警：现价 1,500.00 周涨幅达到 5.0%"}),
         C("alert.changepct_down", "cond_alert_message",
           am("changePct", {"changeThreshold": -5.0}, 1500.0),
-          {"ok": True, "message": "预警：现价 1,500.00 日跌幅达到 5.0%"}),
+          {"ok": True, "message": "预警：现价 1,500.00 周跌幅达到 5.0%"}),
         C("alert.macross", "cond_alert_message",
           am("maCross", {"maPeriod": 20, "maAbove": True}, 1500.0),
           {"ok": True, "message": "预警：现价 1,500.00 上穿 MA20"}),
@@ -703,10 +703,10 @@ def cases():
           {"ok": True, "text": "09-19 14:52 触发"}),
         C("text.cond_changepct_up", "cond_text",
           txt("condition", order("changePct", {"changeThreshold": 5.0})),
-          {"ok": True, "text": "日涨幅 ≥ 5.0%"}),
+          {"ok": True, "text": "周涨幅 ≥ 5.0%"}),
         C("text.cond_changepct_down", "cond_text",
           txt("condition", order("changePct", {"changeThreshold": -5.0})),
-          {"ok": True, "text": "日跌幅 ≥ 5.0%"}),
+          {"ok": True, "text": "周跌幅 ≥ 5.0%"}),
         C("text.cond_macross_default", "cond_text",
           txt("condition", order("maCross", {})),
           {"ok": True, "text": "上穿 MA20"}),
@@ -1083,13 +1083,13 @@ def cases():
            "tzOffsetSeconds": 28800},
           {"ok": True,
            "summary": "对命中【内嵌选股条件：A>1 AND B>2 AND C>3 AND …】的标的："
-                      "① 现价 ≥ abc 时触发；② 2026-10-20 09:30 触发；③ 当日涨跌幅 ≤ 5% 触发；"
+                      "① 现价 ≥ abc 时触发；② 2026-10-20 09:30 触发；③ 周涨跌幅 ≤ 5% 触发；"
                       "④ 下破 MA20 触发；⑤ 网格区间 800.00 ~ 1200.00，每 5% 一档，每档 300 股，倍数 2；"
                       "⑥ 分 3 批建仓：首批 10.50，每批价差 0.30。",
            "pick": "内嵌选股条件：A>1 AND B>2 AND C>3 AND …",
            "trade": "未配置交易指令",
            "executionNotice": NOTICE,
-           "triggers": ["现价 ≥ abc 时触发", "2026-10-20 09:30 触发", "当日涨跌幅 ≤ 5% 触发",
+           "triggers": ["现价 ≥ abc 时触发", "2026-10-20 09:30 触发", "周涨跌幅 ≤ 5% 触发",
                         "下破 MA20 触发",
                         "网格区间 800.00 ~ 1200.00，每 5% 一档，每档 300 股，倍数 2",
                         "分 3 批建仓：首批 10.50，每批价差 0.30"]}),
@@ -1432,7 +1432,7 @@ def cases():
                  hits={"7": [DA[0]]}),
           {"ok": True, "params": BT_PARAMS_ECHO,
            "stats": bt_stats(100000.0, A_FINAL, A_FINAL / 100000.0 - 1,
-                             math.pow(1 + (A_FINAL / 100000.0 - 1), 252 / 30.0) - 1,
+                             math.pow(1 + (A_FINAL / 100000.0 - 1), 52 / 30.0) - 1,
                              0.0, 0.0, 1 - A_FINAL / 100000.0, 2, 1, 1.0),
            "equity": bt_equity(DA, A_FINAL, {0: 100000.0, 1: 99995.0}),
            "maxDrawdownRange": [0, 2],
@@ -1459,7 +1459,7 @@ def cases():
     # --- C：未来函数 + 跳空警告（不产生任何成交） ---
     DC = seq_dates(20260105, 30)
     BC = flat_bars(DC)
-    BC[20] = {"date": DC[20], "open": 12.0, "high": 12.0, "low": 12.0, "close": 12.0}
+    BC[20] = {"date": DC[20], "open": 13.0, "high": 13.0, "low": 13.0, "close": 13.0}
     cs += [
         C("bt.warnings_future_and_gap", "backtest_run",
           bt_inp(bt_doc(pick_body="BACKSET(C,1) > 0 AND REF(C,-1) > 0 AND ZIG(3,5)"),
@@ -1471,7 +1471,7 @@ def cases():
            "warnings": ["选股公式包含未来函数（BACKSET），回测结果偏乐观",
                         "选股公式包含未来函数（ZIG），回测结果偏乐观",
                         "选股公式包含未来函数（REF 负偏移），回测结果偏乐观",
-                        "1 只标的出现单日跳空 > 11%，疑似除权，结果可能失真"] + BT_FIXED,
+                        "1 只标的出现单周跳空 > 25%，疑似除权，结果可能失真"] + BT_FIXED,
            "skipped": []}),
     ]
 
@@ -1493,7 +1493,7 @@ def cases():
                  {"7": BD}, hits={"7": [DD[0]]}),
           {"ok": True, "params": BT_PARAMS_ECHO,
            "stats": bt_stats(100000.0, D_FINAL, D_FINAL / 100000.0 - 1,
-                             math.pow(1 + (D_FINAL / 100000.0 - 1), 252 / 30.0) - 1,
+                             math.pow(1 + (D_FINAL / 100000.0 - 1), 52 / 30.0) - 1,
                              0.0, 0.0, 1 - 99995.0 / 100000.0, 3, 1, 1.0),
            "equity": bt_equity(DD, D_FINAL, {0: 100000.0, 1: 99995.0}),
            "maxDrawdownRange": [0, 1],
@@ -1518,7 +1518,7 @@ def cases():
                  {"7": BE}, hits={"7": [DE[0]]}),
           {"ok": True, "params": BT_PARAMS_ECHO,
            "stats": bt_stats(100000.0, E_FINAL, E_FINAL / 100000.0 - 1,
-                             math.pow(1 + (E_FINAL / 100000.0 - 1), 252 / 30.0) - 1,
+                             math.pow(1 + (E_FINAL / 100000.0 - 1), 52 / 30.0) - 1,
                              0.0, 0.0, 1 - 99995.0 / 100000.0, 2, 0, 0.0),
            "equity": bt_equity(DE, E_FINAL, {0: 100000.0, 1: 99995.0}),
            "maxDrawdownRange": [0, 1],
@@ -1540,7 +1540,7 @@ def cases():
            "params": {"days": 250, "initialCapital": 100000.0,
                       "executeNextOpen": True, "includeEntry": False},
            "stats": bt_stats(100000.0, 100000.0, 0,
-                             math.pow(1.0, 252 / 30.0) - 1, 0, 0, 0, 0, 0, 0),
+                             math.pow(1.0, 52 / 30.0) - 1, 0, 0, 0, 0, 0, 0),
            "equity": bt_equity(DF, 100000.0), "maxDrawdownRange": None, "trades": [],
            "scannedCount": 1, "hitCount": 1,
            "warnings": BT_FIXED, "skipped": []}),
@@ -1558,7 +1558,7 @@ def cases():
                       "executeNextOpen": False, "includeEntry": True},
            # 当日成交后净值恒为 99995，首点即峰值 → 最大回撤 0、区间 nil
            "stats": bt_stats(100000.0, 99995.0, 99995.0 / 100000.0 - 1,
-                             math.pow(1 + (99995.0 / 100000.0 - 1), 252 / 30.0) - 1,
+                             math.pow(1 + (99995.0 / 100000.0 - 1), 52 / 30.0) - 1,
                              0.0, 0.0, 0.0, 1, 0, 0.0),
            "equity": bt_equity(DG, 99995.0),
            "maxDrawdownRange": None,

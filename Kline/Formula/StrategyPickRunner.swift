@@ -115,7 +115,7 @@ final class StrategyPickRunner: ObservableObject {
         _ = cache.rows(for: candidates)
         let next = Phase.preparing(done: 0, total: candidates.count)
         if phase != next { phase = next }
-        // 公式求值需要 80 根历史日线：用户点击开始跑选股后按需准备
+        // 公式求值需要 80 根历史周线：用户点击开始跑选股后按需准备
         cache.prepareFormulaHistory(metas: candidates) { [weak self] in
             guard let self else { return }
             guard token == self.runToken else { return }

@@ -273,7 +273,7 @@ struct TrainingCondListView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            Text("按训练日收盘价结算 · 推进 K 线时自动检查")
+            Text("按周线收盘价结算 · 推进 K 线时自动检查")
                 .font(.system(size: 11))
                 .foregroundColor(AppColors.textSecondary)
                 .lineLimit(2)

@@ -183,7 +183,7 @@ final class PyBridgeFirstFramePerfTests: XCTestCase {
         // sanity（非性能阈值）：稳态单次不应接近超时线（>1s = 异常排查信号）
         XCTAssertLessThan(sMax, 1000, "稳态单次端到端 >1s，疑似超时前兆，需排查")
         // 判据锚定：median 必须落在可解释区间（防测量错误，如把首调算进稳态）
-        XCTAssertLessThan(median, 200, "稳态 median >200ms 与既有 quote_parse 3-15ms 稳态量级矛盾，疑似测量错误")
+        XCTAssertLessThan(median, 200, "稳态 median >200ms 与既有业务脚本 3-15ms 稳态量级矛盾，疑似测量错误")
     }
 
     // MARK: - 大序列压力测试（交接文档待执行项 #5：根数-耗时曲线）

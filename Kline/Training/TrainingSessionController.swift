@@ -3,7 +3,7 @@
 //  Kline
 //
 //  「K 线单人训练」运行时控制器（单例；同一时刻只允许一个训练会话）。
-//  只持有当前训练标的的全量日线缓存（升序），训练期间仅在缓存上推进 `trainingDate`，
+//  只持有当前训练标的的全量周线缓存（升序），训练期间仅在缓存上推进 `trainingDate`，
 //  不再查库；成交经 TrainingStore 即时落库。训练态**不触碰** SimStore（模拟账户）。
 //
 //  条件单 / 预警：全部存训练库（train_cond / train_alert），评估口径与实盘一致——
@@ -63,11 +63,11 @@ final class TrainingSessionController: ObservableObject {
     @Published private(set) var alerts: [TrainAlertRecord] = []
     /// 是否已结束（推进到最新日期自动置 true）
     @Published private(set) var isFinished: Bool = false
-    /// 交易模式（当日收盘价成交 / 隔日委托）
+    /// 交易模式（当根收盘价成交 / 下一根委托）
     @Published private(set) var tradeMode: TrainTradeMode = .sameDayClose
-    /// 隔日委托队列（按挂单先后）；非空即表示有未成交的手动下单
+    /// 下一根委托队列（按挂单先后）；非空即表示有未成交的手动下单
     @Published private(set) var pendingOrders: [TrainPendingOrder] = []
-    /// 隔日委托结算失败提示（推进后一次性展示，下次挂单 / 推进时覆盖）
+    /// 下一根委托结算失败提示（推进后一次性展示，下次挂单 / 推进时覆盖）
     @Published private(set) var pendingRejectText: String?
 
     /// 当前会话 id（TrainingStore 主键）；无训练时为空串
@@ -78,7 +78,7 @@ final class TrainingSessionController: ObservableObject {
     /// 训练持仓数量 / 均价：随 begin / placeTrade / close 就地维护，避免每次 body 求值遍历 trades
     private var positionQtyValue = 0
     private var avgCostValue: Double = 0
-    /// 当日买入锁定量（T+1 标的当日不可卖部分）；推进训练日 / 重开 / 关闭时清零
+    /// 当根买入锁定量（T+1 标的当根不可卖部分）；推进训练根 / 重开 / 关闭时清零
     private var lockedQtyValue = 0
     /// 已实现盈亏累计（买入记 -费用、卖出记 (价-均价)*量-费用），供顶栏「盈」统计
     private var realizedPnlValue: Double = 0
@@ -124,12 +124,12 @@ final class TrainingSessionController: ObservableObject {
         accountType == .percent ? TrainAccountRule.notionalCapital : cash
     }
 
-    /// 可卖数量：T+1 标的要扣掉「当日买入尚不可卖」的锁定量；T+0 标的全部可卖
+    /// 可卖数量：T+1 标的要扣掉「当根买入尚不可卖」的锁定量；T+0 标的全部可卖
     var sellableQty: Int {
         settlementRule.allowsSameDaySell ? positionQtyValue : max(0, positionQtyValue - lockedQtyValue)
     }
 
-    /// 当日买入锁定量（T+1 标的；T+0 恒为 0，仅用于展示）
+    /// 当根买入锁定量（T+1 标的；T+0 恒为 0，仅用于展示）
     var lockedQty: Int { settlementRule.allowsSameDaySell ? 0 : lockedQtyValue }
 
     /// 训练持仓均价（无持仓 0）
@@ -146,7 +146,7 @@ final class TrainingSessionController: ObservableObject {
         conditions.map(\.order).filter { $0.status == .monitoring }
     }
 
-    /// 训练持仓的「可卖」快照（T+1 标的已扣除当日买入锁定部分）；无持仓返回 nil
+    /// 训练持仓的「可卖」快照（T+1 标的已扣除当根买入锁定部分）；无持仓返回 nil
     var trainingPositionSnapshot: SimPosition? {
         guard positionQtyValue > 0, let meta = meta else { return nil }
         return SimPosition(id: Self.trainingAccountID, accountID: Self.trainingAccountID,
@@ -205,7 +205,7 @@ final class TrainingSessionController: ObservableObject {
     /// - Parameters:
     ///   - accountType: 百分比账户（不校验资金）/ 仓位金额账户（固定本金，买入校验）
     ///   - capital: 仓位金额账户的初始本金；百分比账户忽略（内部取名义本金）
-    ///   - tradeMode: 交易模式：当日收盘价成交（下单即刻成交）/ 隔日委托（挂到下一训练日成交）
+    ///   - tradeMode: 交易模式：当根收盘价成交（下单即刻成交）/ 下一根委托（挂到下一根周线成交）
     @discardableResult
     func begin(meta: MetaItem, startDate: Int,
                accountType: TrainAccountType = .percent,
@@ -252,15 +252,15 @@ final class TrainingSessionController: ObservableObject {
         return true
     }
 
-    /// 推进一根 K 线；推进后先结算隔日委托（仅对新训练日有效），再结算条件单 / 预警，最后判是否到最新日。
-    /// 隔日委托的成交日 = 推进后的新训练日（永远等于「当前训练日」，不会出现未来日期的成交）
+    /// 推进一根 K 线；推进后先结算下一根委托（仅对新一根有效），再结算条件单 / 预警，最后判是否到最新一根。
+    /// 下一根委托的成交日 = 推进后的新一根日期（永远等于「当前根」，不会出现未来日期的成交）
     func advanceOneBar() async {
         guard isActive, !isFinished else { return }
         guard let i = bars.firstIndex(where: { $0.date == trainingDate }) else { return }
         let next = i + 1
         guard next < bars.count else { return }
         trainingDate = bars[next].date
-        // 进入新训练日：T+1 标的昨日买入的份额当日解锁
+        // 进入新训练日：T+1 标的上一根买入的份额当根解锁
         lockedQtyValue = 0
 
         await settlePendingOrders()
@@ -273,7 +273,7 @@ final class TrainingSessionController: ObservableObject {
         }
     }
 
-    /// 结算隔日委托队列（仅对刚推进到的新训练日有效）：
+    /// 结算下一根委托队列（仅对刚推进到的新一根有效）：
     /// 逐笔判断该日行情是否触及委托价（买入：最低价 ≤ 委托价；卖出：最高价 ≥ 委托价），
     /// 触及则按委托价成交（成交日 = 新训练日），未触及 / 校验失败即作废并提示；队列一律清空。
     private func settlePendingOrders() async {
@@ -281,23 +281,23 @@ final class TrainingSessionController: ObservableObject {
         let queued = pendingOrders
         pendingOrders = []
         guard let bar = bars.first(where: { $0.date == trainingDate }), bar.close > 0, bar.low > 0 else {
-            pendingRejectText = "训练日 \(TrainSessionRecord.dateText(trainingDate)) 无可用行情，隔日委托已作废"
+            pendingRejectText = "训练日 \(TrainSessionRecord.dateText(trainingDate)) 无可用行情，下一根委托已作废"
             return
         }
         let dateText = TrainSessionRecord.dateText(trainingDate)
         var notices: [String] = []
         for order in queued {
-            // 买入：当日最低价跌到委托价及以下即视为成交；卖出：当日最高价涨到委托价及以上即视为成交
+            // 买入：当根最低价跌到委托价及以下即视为成交；卖出：当根最高价涨到委托价及以上即视为成交
             let touched = order.direction == .buy ? bar.low <= order.price : bar.high >= order.price
             guard touched else {
                 notices.append("\(order.direction.title) \(SimFormat.price(order.price)) 未触及"
-                               + "（\(dateText) 区间 \(SimFormat.price(bar.low))~\(SimFormat.price(bar.high))），隔日委托已作废")
+                               + "（\(dateText) 区间 \(SimFormat.price(bar.low))~\(SimFormat.price(bar.high))），下一根委托已作废")
                 continue
             }
             if let rejection = await settleTrade(direction: order.direction, qty: order.qty, note: order.note,
                                                  trigger: .manual, condKind: nil,
                                                  price: order.price, date: trainingDate) {
-                notices.append("隔日委托未成交（\(dateText)）：\(rejection)")
+                notices.append("下一根委托未成交（\(dateText)）：\(rejection)")
             }
         }
         pendingRejectText = notices.isEmpty ? nil : notices.joined(separator: "\n")
@@ -333,13 +333,13 @@ final class TrainingSessionController: ObservableObject {
 
     /// 下单入口；返回 nil = 成功（成交或挂单），否则返回中文拒绝原因。
     /// 交易模式：
-    ///   - 当日收盘价成交 → 立刻以当前训练日收盘价成交（成交日 = 当前训练日，不看委托价）
-    ///   - 隔日委托     → 手动下单按 limitPrice 挂限价单，仅下一训练日有效：
+    ///   - 当根收盘价成交 → 立刻以当前周线收盘价成交（成交日 = 当前根，不看委托价）
+    ///   - 下一根委托     → 手动下单按 limitPrice 挂限价单，仅下一根有效：
     ///                    该日行情触及委托价（买入：最低价 ≤ 委托价；卖出：最高价 ≥ 委托价）
     ///                    才按委托价成交（成交日 = 该训练日），未触及即作废
     /// 条件单始终按「触发日收盘价」成交（判定口径即训练日收盘价），不受本开关影响。
     /// - Parameters:
-    ///   - limitPrice: 委托价（隔日委托用；nil 取当前训练日收盘价）
+    ///   - limitPrice: 委托价（下一根委托用；nil 取当前周线收盘价）
     ///   - trigger: 触发来源（手动 / 条件单），落训练库供追溯
     ///   - condKind: 触发它的条件单类型中文名（手动为 nil）
     func placeTrade(direction: SimOrderDirection, qty: Int, note: String,
@@ -353,12 +353,12 @@ final class TrainingSessionController: ObservableObject {
             return "委托数量需为 \(lot) 股的整数倍且大于 0"
         }
 
-        // 隔日委托：只挂限价单，绝不在当前训练日、更不会在未来训练日成交
+        // 下一根委托：只挂限价单，绝不在当前根、更不会在未来根成交
         if tradeMode == .nextDayClose, trigger == .manual {
-            guard !isFinished else { return "训练已到最新交易日，无法再挂隔日委托" }
+            guard !isFinished else { return "训练已到最新 K 线，无法再挂下一根委托" }
             let price = limitPrice ?? close
             guard price > 0 else { return "请输入有效的委托价" }
-            // 挂单只对下一训练日有效，届时 T+1 锁定量已清零：可卖上限按「持仓 − 已挂卖单」算
+            // 挂单只对下一根有效，届时 T+1 锁定量已清零：可卖上限按「持仓 − 已挂卖单」算
             let queuedSell = pendingOrders.filter { $0.direction == .sell }.reduce(0) { $0 + $1.qty }
             if direction == .sell, qty > max(0, positionQtyValue - queuedSell) {
                 return "训练持仓不足：当前持仓 \(SimFormat.shares(positionQtyValue)) 股"
@@ -388,7 +388,7 @@ final class TrainingSessionController: ObservableObject {
             pendingOrders.append(TrainPendingOrder(direction: direction, qty: qty, price: price,
                                                    note: note, placedDate: trainingDate))
             pendingRejectText = nil
-            DebugLogger.shared.log("[Training] 隔日委托挂单 \(direction.title) \(qty) 股"
+            DebugLogger.shared.log("[Training] 下一根委托挂单 \(direction.title) \(qty) 股"
                                    + " 委托价=\(price) 挂单训练日=\(trainingDate) 队列=\(pendingOrders.count)")
             return nil
         }
@@ -397,10 +397,10 @@ final class TrainingSessionController: ObservableObject {
                                  trigger: trigger, condKind: condKind, price: close, date: trainingDate)
     }
 
-    /// 可卖上限拒绝文案（T+1 标的区分「当日买入锁定」与「持仓不足」）
+    /// 可卖上限拒绝文案（T+1 标的区分「当根买入锁定」与「持仓不足」）
     private func sellRejectionText(qty: Int) -> String {
         if settlementRule == .tPlus1, lockedQtyValue > 0 {
-            return "\(settlementRule.title) 标的当日买入不可卖：当前可卖 \(sellableQty) 股（今日买入 \(lockedQtyValue) 股锁定中）"
+            return "\(settlementRule.title) 标的当根买入不可卖：当前可卖 \(sellableQty) 股（当根买入 \(lockedQtyValue) 股锁定中）"
         }
         return "训练持仓不足：当前可卖 \(sellableQty) 股"
     }
@@ -777,7 +777,7 @@ final class TrainingSessionController: ObservableObject {
         return .fire(qty: order.directive.qty, at: at)
     }
 
-    /// 训练日所在下标起的 period 日简单均线（不足周期返回 nil）
+    /// 训练日所在下标起的 period 根周线简单均线（不足周期返回 nil）
     private func maValue(at index: Int, period: Int?) -> Double? {
         guard let period = period, period > 0,
               index >= period - 1, index < bars.count else { return nil }

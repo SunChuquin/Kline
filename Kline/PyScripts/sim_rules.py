@@ -12,7 +12,7 @@
 golden 对拍：KlineTests/Fixtures/sim_rules.json（阶段 A1 由 Swift 现状 dump 生成；
 PC 侧差分脚本 scripts/verify_sim_rules.py）。
 
-执行契约（由 Swift 桥接层包装，与 quote_parse.py / period_aggregate.py 一致）
+执行契约（由 Swift 桥接层包装，与 template_parse.py / quote_snapshot.py 等业务脚本一致）
   - 桥接注入模块全局 dict `kline_input`；本脚本产出模块级 dict `kline_result`，
     `kline_result["ok"]` 为 bool；脚本异常由包装统一捕获，输入形状非法时
     直接返回 {"ok": False, "error": ...}。
@@ -646,8 +646,8 @@ def _condition_summary(order, tz=0):
         if threshold is None:
             return "涨跌幅待完善"
         if threshold > 0:
-            return "日涨幅 ≥ %s%%" % _percent_text(threshold)
-        return "日跌幅 ≥ %s%%" % _percent_text(abs(threshold))
+            return "周涨幅 ≥ %s%%" % _percent_text(threshold)
+        return "周跌幅 ≥ %s%%" % _percent_text(abs(threshold))
 
     if kind == "maCross":
         period = p.get("maPeriod") if p.get("maPeriod") is not None else 20
@@ -795,7 +795,7 @@ def _alert_message(order, trigger_price):
     if kind == "changePct":
         threshold = p.get("changeThreshold") or 0
         word = "涨幅" if threshold > 0 else "跌幅"
-        return "预警：现价 %s 日%s达到 %.1f%%" % (price_text, word, abs(threshold))
+        return "预警：现价 %s 周%s达到 %.1f%%" % (price_text, word, abs(threshold))
 
     if kind == "maCross":
         period = p.get("maPeriod") if p.get("maPeriod") is not None else 20
@@ -1956,7 +1956,7 @@ def _op_training_execute_trade(inp):
             "rejection": {"code": "emptyQty", "message": "卖出数量必须大于 0"}
         }}
 
-    # 可卖上限：T+1 扣当日买入锁定、T+0 全可卖
+    # 可卖上限：T+1 扣当根买入锁定、T+0 全可卖
     sellable = position_qty - locked_qty
     if direction == "sell" and qty > sellable:
         return {"result": {
@@ -2021,7 +2021,7 @@ def _op_training_execute_trade(inp):
         q = q0 + qty
         new_avg_cost = (q0 * avg_cost + amount) / q if q > 0 else 0
         new_position_qty = q
-        new_locked_qty = locked_qty + qty  # 当日买入份额在 T+1 标的当日不可卖
+        new_locked_qty = locked_qty + qty  # 当根买入份额在 T+1 标的当根不可卖
     else:
         new_position_qty = position_qty - qty
         if new_position_qty <= 0:
@@ -2840,7 +2840,7 @@ def _trigger_text(call):
         v = 0 if v is None else v
         symbol = "≤" if _pget(params, "OP") == "<=" else "≥"
         word = "跌幅" if v < 0 else "涨跌幅"
-        return "当日%s %s %s%% 触发" % (word, symbol, _num(abs(v)))
+        return "周%s %s %s%% 触发" % (word, symbol, _num(abs(v)))
 
     if kind == "MA_CROSS":
         direction = _upper(_pget(params, "DIR")) or "UP"
@@ -3386,7 +3386,7 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
     # --- 1b. 未来函数静态扫描（纯文本，只提示不阻断） ---------------------
     warnings.extend(_bt_future_function_warnings(doc.get("pickBody")))
 
-    # --- 1c. 单日跳空 > 11% 的标的数（疑似除权，去重合并成 1 条） ---------
+    # --- 1c. 单周跳空 > 25% 的标的数（周线口径；疑似除权，去重合并成 1 条） -----
     gap_meta_count = 0
     for mid in included:
         win = windows[mid]
@@ -3395,11 +3395,11 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
         for i in range(1, len(win)):
             if win[i - 1]["close"] > 0:
                 change = abs((win[i]["close"] - win[i - 1]["close"]) / win[i - 1]["close"])
-                if change > 0.11:
+                if change > 0.25:
                     gap_meta_count += 1
                     break
     if gap_meta_count > 0:
-        warnings.append("%d 只标的出现单日跳空 > 11%%，疑似除权，结果可能失真" % gap_meta_count)
+        warnings.append("%d 只标的出现单周跳空 > 25%%，疑似除权，结果可能失真" % gap_meta_count)
 
     # --- 2. 账本状态 -----------------------------------------------------
     cash = params["initialCapital"]
@@ -3465,7 +3465,7 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
         if pos is not None and pos["qty"] > 0:
             new_qty = pos["qty"] + qty
             pos["costPrice"] = (pos["qty"] * pos["costPrice"] + amount + f) / new_qty
-            pos["qty"] = new_qty            # availableQty 不变（当日买入不可卖）
+            pos["qty"] = new_qty            # availableQty 不变（当根买入不可卖）
         else:
             positions[meta_id] = {
                 "metaID": meta_id, "qty": qty, "availableQty": 0,
@@ -3756,7 +3756,7 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
             if positions[mid]["openedDate"] != date:
                 positions[mid]["availableQty"] = positions[mid]["qty"]
 
-        # b. 开盘执行待成交动作（信号日当日不成交，顺延到该标的下一根 bar）
+        # b. 开盘执行待成交动作（信号当根不成交，顺延到该标的下一根 bar）
         if pending:
             rest = []
             for action in pending:
@@ -3777,7 +3777,7 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
                                  action["ruleKind"], bar, price, action["desiredQty"])
             pending = rest
 
-        # c. 持仓的规则判定（整仓离场后本标的当日不再动作）
+        # c. 持仓的规则判定（整仓离场后本标的当根不再动作）
         for mid in sorted(positions.keys()):
             bar = bar_on(mid, date)
             if bar is None:
@@ -3816,7 +3816,7 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
                 else:
                     perform_buy(mid, date, date, None, bar, bar["close"], qty)
 
-        # e. 收盘估值（当日无 bar 的持仓沿用上一根 close）
+        # e. 收盘估值（当根无 bar 的持仓沿用上一根 close）
         equity = cash
         for mid in sorted(positions.keys()):
             pos = positions[mid]
@@ -3840,7 +3840,7 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
     total_return = final_equity / initial - 1 if initial > 0 else 0
     base = 1 + total_return
     periods = float(max(len(calendar), 1))
-    annualized = math.pow(base, 252 / periods) - 1 if base > 0 else -1
+    annualized = math.pow(base, 52 / periods) - 1 if base > 0 else -1
     win_rate = (win_count / len(round_trades)) if round_trades else 0
     profit_factor = gains / abs(losses) if losses < 0 else 0
     hold_days = [t["holdDays"] for t in round_trades if t["holdDays"] is not None]
@@ -3867,7 +3867,7 @@ def _run_backtest(doc, bars_by_id, hits_by_id, metas_by_id, params, tz_offset_se
     if limit_down_blocks > 0:
         warnings.append("%d 笔卖出因成交价触跌停未成交" % limit_down_blocks)
     if t1_blocks > 0:
-        warnings.append("%d 笔卖出因 T+1（当日买入不可卖）未成交" % t1_blocks)
+        warnings.append("%d 笔卖出因 T+1（当根买入不可卖）未成交" % t1_blocks)
 
     stats = {
         "initialCapital": initial,

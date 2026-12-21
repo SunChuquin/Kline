@@ -271,7 +271,7 @@ extension KlineChartView {
         refreshCurves(force: true)
     }
 
-    /// 主图指标名称按钮：固定显示当前时间周期，如"日线: MA"、"周线: 裸K"
+    /// 主图指标名称按钮：固定显示当前时间周期，如"周线: MA"、"月线: 裸K"
     var mainLegendTitle: String {
         if isBareK { return "\(period.rawValue): 裸K" }
         let store = SystemIndicatorStore.shared
@@ -285,8 +285,8 @@ extension KlineChartView {
     }
 
     /// 把主图指标按钮的标题/点击行为同步给外层信息栏（提供 portal 时）。
-    /// - 单图：portal.hideInChart == false（按钮渲染在图内主图指标栏）→ 完整标题 "日线: MA/CMK"
-    /// - 联动：portal.hideInChart == true（按钮渲染在信息栏格子里）→ 只显示周期 "日线"
+    /// - 单图：portal.hideInChart == false（按钮渲染在图内主图指标栏）→ 完整标题 "周线: MA/CMK"
+    /// - 联动：portal.hideInChart == true（按钮渲染在信息栏格子里）→ 只显示周期 "周线"
     func syncMainLegendPortal() {
         guard let portal = mainLegendPortal else { return }
         let newTitle = portal.hideInChart ? period.rawValue : mainLegendTitle

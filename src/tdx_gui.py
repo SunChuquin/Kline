@@ -1,4 +1,5 @@
 # tdx_gui.py
+import os
 import sys
 import sqlite3
 
@@ -370,8 +371,8 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(QLabel("快捷查询:"))
         self.quick_query_combo = QComboBox()
         self.quick_query_combo.addItem("-- 选择查询 --")
-        self.quick_query_combo.addItem("📊 日线数据不是最新的")
-        self.quick_query_combo.addItem("📊 日线数据是最新的")
+        self.quick_query_combo.addItem("📊 行情数据不是最新的")
+        self.quick_query_combo.addItem("📊 行情数据是最新的")
         self.quick_query_combo.currentIndexChanged.connect(self.on_quick_query)
         toolbar.addWidget(self.quick_query_combo)
 
@@ -662,7 +663,7 @@ class MainWindow(QMainWindow):
 
         header_layout = QHBoxLayout()
         header_layout.setSpacing(10)
-        title = QLabel("📊 日线数据")
+        title = QLabel("📊 日线数据（tdx_daily.db）")
         title.setStyleSheet("font-weight: bold; font-size: 13px;")
         header_layout.addWidget(title)
         self.daily_info_label = QLabel("请选择标的")
@@ -758,16 +759,27 @@ class MainWindow(QMainWindow):
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM meta")
             meta_count = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM daily")
-            daily_count = cursor.fetchone()[0]
             cursor.execute("SELECT COUNT(*) FROM weekly")
             weekly_count = cursor.fetchone()[0]
             conn.close()
+            # 主库已不含 daily 表；日线数据在独立的 tdx_daily.db（parser 中间库）
+            daily_text = "未提供"
+            try:
+                dconn = sqlite3.connect(self.daily_db_path())
+                daily_count = dconn.execute("SELECT COUNT(*) FROM daily").fetchone()[0]
+                dconn.close()
+                daily_text = f"{daily_count:,}"
+            except Exception:
+                pass
             self.stats_label.setText(
-                f"📁 标的: {meta_count}  |  📊 日线: {daily_count:,}  |  📈 周线: {weekly_count:,}"
+                f"📁 标的: {meta_count}  |  📊 日线: {daily_text}  |  📈 周线: {weekly_count:,}"
             )
         except Exception as e:
             self.stats_label.setText(f"统计加载失败: {e}")
+
+    def daily_db_path(self):
+        """日线库路径：tdx_parser 将 daily 拆到与主库同目录的 tdx_daily.db。"""
+        return './tdx_daily.db'
 
     def filter_meta_table(self):
         """根据搜索框内容过滤 meta 视图（支持原始 meta 和查询结果）"""
@@ -918,7 +930,12 @@ class MainWindow(QMainWindow):
         self.daily_info_label.setText(f"{file_name} ({code}) - 全部")
 
         try:
-            conn = sqlite3.connect('./tdx.db')
+            daily_db = self.daily_db_path()
+            if not os.path.isfile(daily_db):
+                self.daily_info_label.setText("主库不含 daily 表；同目录未找到 tdx_daily.db")
+                self.daily_view.setModel(None)
+                return
+            conn = sqlite3.connect(daily_db)
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute(
@@ -1200,7 +1217,7 @@ class MainWindow(QMainWindow):
         """根据查询名称返回对应的 SQL"""
         # 直接使用 meta 表中的 last_date 字段
         queries = {
-            "📊 日线数据不是最新的": """
+            "📊 行情数据不是最新的": """
                 SELECT
                     m.id AS meta_id,
                     m.file,
@@ -1213,7 +1230,7 @@ class MainWindow(QMainWindow):
                 ORDER BY m.last_date ASC
                 LIMIT 500
             """,
-            "📊 日线数据是最新的": """
+            "📊 行情数据是最新的": """
                 SELECT
                     m.id AS meta_id,
                     m.file,

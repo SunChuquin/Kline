@@ -140,7 +140,7 @@ final class KlineUITests: XCTestCase {
         toggle.tap()
         Thread.sleep(forTimeInterval: 3)  // 等两个 tile 完成加载
 
-        // 5. 左视图（view 0）副图二横向左滑：日线 → 周线（联动态副图二切周期，左滑=更大级别；
+        // 5. 左视图（view 0）副图二横向左滑：周线 → 月线（联动态副图二切周期，左滑=更大级别；
         //    副图二中心 ≈ chartArea 顶部 + 54 + 0.775×chartHeight，横屏 834 高约 dy 0.75）
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.75))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.75))

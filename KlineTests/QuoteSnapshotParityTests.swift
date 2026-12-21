@@ -48,7 +48,7 @@ final class QuoteSnapshotParityTests: XCTestCase {
     }
 
     /// 逐日序列：date = base + i（只用于不足跨年的短序列，`date/10000` 仍为同一年）
-    private func daily(_ count: Int, base: Int = 20250101,
+    private func weekly(_ count: Int, base: Int = 20250101,
                        close: (Int) -> Double, volume: (Int) -> Double = { _ in 1000 }) -> [KlineItem] {
         (0..<count).map { i in
             let c = close(i)
@@ -77,15 +77,15 @@ final class QuoteSnapshotParityTests: XCTestCase {
             // ① 0 根：全部字段应为 nil
             [],
             // ② 1 根：prevClose / change / changePct / 区间涨幅 / 量比 应为 nil，latestPrice 有值
-            daily(1) { _ in 10.0 },
+            weekly(1) { _ in 10.0 },
             // ③ 2 根：prevClose = 第 1 根 close
-            daily(2) { i in i == 0 ? 10.0 : 12.0 },
+            weekly(2) { i in i == 0 ? 10.0 : 12.0 },
             // ④ 6 根：量比（前 5 日均量）与短均线生效
-            daily(6) { i in 10.0 + Double(i) },
+            weekly(6) { i in 10.0 + Double(i) },
             // ⑤ 6 根且量全为 0：量比 → nil（avg <= 0 分支）
-            daily(6, close: { i in 10.0 + Double(i) }, volume: { _ in 0 }),
+            weekly(6, close: { i in 10.0 + Double(i) }, volume: { _ in 0 }),
             // ⑥ 30 根：pct20d / ma20 生效，ma60 / pct60d 应为 nil（不足）
-            daily(30) { i in 20.0 + Double(i) * 0.5 },
+            weekly(30) { i in 20.0 + Double(i) * 0.5 },
             // ⑦ 80 根逐月、跨年（2024-01 起）：pct60d / ma60 生效，YTD 取上年末收盘（baseIdx > 0）
             monthly(80, startYear: 2024, startMonth: 1) { i in 10.0 + Double(i) * 0.25 },
             // ⑧ 65 根逐月、2024-11 起 → 数据首根即当年首根：YTD 退化用 open（baseIdx == 0）

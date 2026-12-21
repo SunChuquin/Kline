@@ -608,7 +608,7 @@ enum StrategyPreview {
             let v = doubleValue(c, "PCT") ?? 0
             let symbol = (value(c, "OP") == "<=") ? "≤" : "≥"
             let word = v < 0 ? "跌幅" : "涨跌幅"
-            return "当日\(word) \(symbol) \(num(abs(v)))% 触发"
+            return "周\(word) \(symbol) \(num(abs(v)))% 触发"
 
         case .maCross:
             let dir = value(c, "DIR")?.uppercased() ?? "UP"

@@ -389,7 +389,7 @@
         "scannedCount": 1,
         "skipped": [],
         "stats": {
-          "annualized": -0.08284707325641294,
+          "annualized": -0.017687012104056765,
           "avgHoldDays": 1,
           "finalEquity": 98975.74524999999,
           "initialCapital": 100000,
@@ -731,10 +731,10 @@
             },
             {
               "date": 20260125,
-              "open": 12.0,
-              "high": 12.0,
-              "low": 12.0,
-              "close": 12.0
+              "open": 13.0,
+              "high": 13.0,
+              "low": 13.0,
+              "close": 13.0
             },
             {
               "date": 20260126,
@@ -962,7 +962,7 @@
           "选股公式包含未来函数（BACKSET），回测结果偏乐观",
           "选股公式包含未来函数（ZIG），回测结果偏乐观",
           "选股公式包含未来函数（REF 负偏移），回测结果偏乐观",
-          "1 只标的出现单日跳空 > 11%，疑似除权，结果可能失真",
+          "1 只标的出现单周跳空 > 25%，疑似除权，结果可能失真",
           "TRAILING 与 bar 内「先 high 后 low」判定属乐观假设，实际触发价可能更差",
           "实盘条件单只吃行情快照，触发必然晚于回测的逐 bar 判定"
         ]
@@ -1351,7 +1351,7 @@
         "scannedCount": 1,
         "skipped": [],
         "stats": {
-          "annualized": 0.007077969391243277,
+          "annualized": 0.001456448414524747,
           "avgHoldDays": 1,
           "finalEquity": 100084,
           "initialCapital": 100000,
@@ -1799,7 +1799,7 @@
         "scannedCount": 1,
         "skipped": [],
         "stats": {
-          "annualized": 0.04191408322338175,
+          "annualized": 0.008508586386070105,
           "avgHoldDays": 0,
           "finalEquity": 100490,
           "initialCapital": 100000,
@@ -2627,7 +2627,7 @@
         "scannedCount": 1,
         "skipped": [],
         "stats": {
-          "annualized": -0.0004199223082873571,
+          "annualized": -8.666507777066457e-05,
           "avgHoldDays": 0,
           "finalEquity": 99995,
           "initialCapital": 100000,

@@ -72,7 +72,7 @@ final class DualLinkSync: ObservableObject {
     /// 多周期联动范围框：所有视图共享同一段逻辑时间范围；nil = 未开启/未初始化。
     /// 只有范围框的左右边界由它驱动，主图视口与单视图光标不经过这里。
     @Published var rangeSelection: LinkedRangeSelection? = nil
-    /// 【遗留字段】早期「左日线 / 右周线」双视图不对称联动时，标记 cursorDate 是否由右侧用户操作
+    /// 【遗留字段】早期「左周线 / 右月线」双视图不对称联动时，标记 cursorDate 是否由右侧用户操作
     /// 产生、左视图据此决定是否居中。当前对称联动下所有视图一律居中，该字段已无读写方，仅保留定义。
     var lastCursorFromRightUser = false
     /// 产生当前 cursorDate 的「来源窗口期」：由来源视图在 publish 时写入。
@@ -86,7 +86,7 @@ final class DualLinkSync: ObservableObject {
     var sourceID: Int? = nil
 }
 
-/// 信息栏「主图指标名称按钮」桥接：图表把按钮标题（如"日线: MA"）与点击行为
+/// 信息栏「主图指标名称按钮」桥接：图表把按钮标题（如"周线: MA"）与点击行为
 /// （打开主图指标选择面板）同步给外层，外层在信息栏最左侧渲染按钮，
 /// 无需了解图表内部状态即可保证两处显示与交互一致。
 ///
@@ -249,7 +249,7 @@ struct KlineDetailView: View {
     @State private var drillInSeries: ChartSeries? = nil
     /// 钻取加载中：进入时显示 loading 态，避免空白
     @State private var drillInLoading = false
-    /// 双视图联动同步（日线/周线图共享）
+    /// 双视图联动同步（周线/月线图共享）
     @State private var linkSync = DualLinkSync()
     /// 顶部第一行工具栏实测高度（用于信息栏起始位置对齐可拖覆盖层）
     @State private var measuredTopBarHeight: CGFloat = 0
@@ -1067,7 +1067,7 @@ struct KlineDetailView: View {
     /// 按 periods 顺序生成元素（index 恒等于数组下标），所以 offset == element.index 恒成立；
     /// 即便将来出现疏漏未排序，信息栏和 dualLinkArea 读同一个 views 数组的同一 offset，仍能保证
     /// 「显示名=该视图名」「显示周期=该视图 period」「chartSeries=该 tile identity 下的 series」
-    /// 三者严格对齐，彻底消除「日线标签实际是周线数据」的错位观感。
+    /// 三者严格对齐，彻底消除「周线标签实际是月线数据」的错位观感。
     private func infoLinkedRow(width: CGFloat) -> some View {
         let views = linkedViews
         let count = max(views.count, 1)
@@ -1200,7 +1200,7 @@ struct KlineDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 双联动：左日线、右周线，十字光标按日期联动。
+    /// 双联动：左周线、右月线，十字光标按日期联动。
     /// 左右各用独立的副图模型（isolatedSubs），避免共享副图模型被不同数据长度的曲线互相覆盖。
     /// 中间分界线可分条按住拖动，调整对应两视图的宽度；占比持久记忆（config.dualSplitPositions）。
     /// 分界线是独立子视图，拖动时只重画分隔线本身（实时跟随、不重渲染左右图表，也不干扰图表手势），
@@ -1763,7 +1763,7 @@ struct KlineDetailView: View {
 /// 独立观察 portal，指标标题变化只刷新本格子，不影响其它视图。
 /// layoutPriority: 按钮（不截断，保持完整显示）> 名称（允许缩小）> 代码（允许缩小）；
 /// name/code 加 minimumScaleFactor：宽度不足时先缩小字号，最后万不得已才尾部截断，
-/// 按钮不缩放不截断、标题"日线"多长都完整显示。
+/// 按钮不缩放不截断、标题"周线"多长都完整显示。
 /// onDrillIn 非 nil 时在最右侧显示 22×22 chevron.right 灰色按钮：点击进入该格子的单图模式。
 private struct LinkedInfoCell: View {
     @ObservedObject var portal: MainLegendPortal

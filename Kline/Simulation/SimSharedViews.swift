@@ -159,7 +159,7 @@ struct SimSparkline: View {
 
 // MARK: - 资产总览带
 
-/// 资产总览带：六项指标（总资产 / 可用资金 / 持仓市值 / 持仓占比 / 当日盈亏 / 累计盈亏）
+/// 资产总览带：六项指标（总资产 / 可用资金 / 持仓市值 / 持仓占比 / 本周盈亏 / 累计盈亏）
 /// + 近 30 日净值折线；accountID == nil 表示「全部账户汇总」。
 /// 指标行两形态（用户通用规则 2026-10-20：竖屏水平堆栈→垂直堆栈，横屏恢复水平）：
 /// - 宽屏（横屏 848 / iPad 808）：WrappingHStack 单行铺开（字号与配色令牌不变，
@@ -199,7 +199,7 @@ struct SimSummaryBand: View {
                     big: false, color: AppColors.textPrimary),
             .metric(label: "持仓占比", value: SimFormat.pct(summary.positionPct * 100),
                     big: false, color: AppColors.textPrimary),
-            .metric(label: "当日盈亏", value: SimFormat.signed0(summary.dayProfit),
+            .metric(label: "本周盈亏", value: SimFormat.signed0(summary.dayProfit),
                     big: false, color: simProfitColor(summary.dayProfit)),
             .metric(label: "累计盈亏", value: SimFormat.signed0(summary.totalProfit),
                     big: false, color: simProfitColor(summary.totalProfit)),

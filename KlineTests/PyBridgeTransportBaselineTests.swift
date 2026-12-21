@@ -84,7 +84,7 @@ final class PyBridgeTransportBaselineTests: XCTestCase {
                                  "pct3d", "pct5d", "pct10d", "pct20d", "pct60d", "pctYTD",
                                  "ma5", "ma10", "ma20", "ma60"]
 
-    /// 造 `rows` 根日线（确定性伪随机）
+    /// 造 `rows` 根周线（确定性伪随机）
     private func bars(seed: Int, rows: Int = 250) -> [[String: Any]] {
         var out: [[String: Any]] = []
         out.reserveCapacity(rows)
@@ -227,7 +227,7 @@ final class PyBridgeTransportBaselineTests: XCTestCase {
         reportSwiftReadBaseline()
     }
 
-    /// ⑥ **L2 对照基线**：当前 **Swift 同步 SQLite 读** 同样 250 根日线的耗时
+    /// ⑥ **L2 对照基线**：当前 **Swift 同步 SQLite 读** 同样 250 根周线的耗时
     /// （即 L2 要替换掉的那条路；不包含 live 覆盖 main 的合并，属**下界**）。
     private func reportSwiftReadBaseline() {
         let path = FileManager.default.temporaryDirectory
@@ -236,14 +236,14 @@ final class PyBridgeTransportBaselineTests: XCTestCase {
         var db: OpaquePointer?
         guard sqlite3_open(path, &db) == SQLITE_OK else { log("Swift 读基线：建库失败"); return }
         defer { sqlite3_close(db) }
-        let create = "CREATE TABLE daily(file TEXT, date INTEGER, open REAL, high REAL, low REAL, "
+        let create = "CREATE TABLE weekly(file TEXT, date INTEGER, open REAL, high REAL, low REAL, "
             + "close REAL, vol REAL, amo REAL, PRIMARY KEY(file,date));"
         guard sqlite3_exec(db, create, nil, nil, nil) == SQLITE_OK else {
             log("Swift 读基线：建表失败"); return
         }
         // 灌 250 根
         var ins: OpaquePointer?
-        _ = sqlite3_prepare_v2(db, "INSERT INTO daily VALUES(?,?,?,?,?,?,?,?);", -1, &ins, nil)
+        _ = sqlite3_prepare_v2(db, "INSERT INTO weekly VALUES(?,?,?,?,?,?,?,?);", -1, &ins, nil)
         for i in 0..<250 {
             sqlite3_reset(ins)
             sqlite3_bind_text(ins, 1, "SH#600000", -1, SQLITE_TRANSIENT)
@@ -258,7 +258,7 @@ final class PyBridgeTransportBaselineTests: XCTestCase {
         for _ in 0..<20 {
             let t = CFAbsoluteTimeGetCurrent()
             var st: OpaquePointer?
-            if sqlite3_prepare_v2(db, "SELECT file,date,open,high,low,close,vol,amo FROM daily "
+            if sqlite3_prepare_v2(db, "SELECT file,date,open,high,low,close,vol,amo FROM weekly "
                                   + "ORDER BY date DESC LIMIT 250;", -1, &st, nil) == SQLITE_OK {
                 var rows = 0
                 while sqlite3_step(st) == SQLITE_ROW { rows += 1 }

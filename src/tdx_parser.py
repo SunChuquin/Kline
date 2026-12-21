@@ -54,7 +54,7 @@ tdx_parser.py —— 通达信 hsjday + gbbq → 前复权 tdx.db 全自动生�
     eff_events_sig  —— gbbq 中「除权日 <= 最后一根K线日期」的生效事件列表的 sha256
     raw_prefix_sig  —— 旧 .day 前 raw_rows 条记录（raw_rows*32 字节）的 sha256
   逐只判定：
-    · 事件指纹变 / 原始历史被改写 → 该只全历史重算（五表+日线全部重写）
+    · 事件指纹变 / 原始历史被改写 → 该只全历史重算（四张周期表 + 日线库全部重写）
     · 仅有尾部新增 K 线、指纹一致 → 只算新增日线（此时新 bar 无新除权，前复权=原始价）+ 更新
       当期周/月/季/年 bar + meta.last_date/last_size
     · 都没变 → 跳过，不写任何历史行
@@ -145,7 +145,7 @@ _DAY_STRUCT = struct.Struct('<IIIIIfII')
 class TDXDatabase:
     """
     通达信数据库操作封装类
-    用于访问和操作 tdx.db 中的 daily, weekly, meta, concept, index 表
+    用于访问和操作 tdx.db 中的 meta, weekly, monthly, quarterly, yearly 表
     """
 
     # 定义允许操作的表名和对应的字段，防止 SQL 注入和非法操作
@@ -1525,7 +1525,7 @@ class TDXDataGenerator:
 
     def handle_data(self, meta_id, content, init_states):
         """兼容旧接口：content 为通达信 txt 行（'YYYYMMDD;open;high;low;close;vol;amo'）。
-        contract_golden.py 以此为主库周期聚合口径的 golden 来源。"""
+        主库周期聚合口径的权威实现。"""
         bars = []
         for line in content:
             parts = line.split(';')

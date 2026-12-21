@@ -43,7 +43,7 @@ Provenance / 许可
   - lookback（默认参数下）：hammer/invertedhammer/shootingstar=11，engulfing=2，
     doji=10，harami=11，morningstar/eveningstar=12，3blackcrows=13，3whitesoldiers=12。
 
-执行契约（由 Swift 桥接层包装，本脚本不做文件 IO、不依赖 stdout；同 period_aggregate.py）
+执行契约（由 Swift 桥接层包装，本脚本不做文件 IO、不依赖 stdout；同 template_parse.py）
   - 桥接注入模块全局 `kline_input`（dict）；本脚本产出模块级 `kline_result`。
   - 脚本异常由包装统一捕获；输入形状非法直接返回 {"ok": False, "error": ...}。
   - 依赖 numpy（引擎包自 2026-10 起内嵌）；无 numpy 引擎 → ImportError →

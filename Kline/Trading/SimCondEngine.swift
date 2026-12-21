@@ -173,7 +173,7 @@ extension SimStore {
         case .changePct:
             let threshold = p.changeThreshold ?? 0
             let word = threshold > 0 ? "涨幅" : "跌幅"
-            return "预警：现价 \(priceText) 日\(word)达到 \(String(format: "%.1f", abs(threshold)))%"
+            return "预警：现价 \(priceText) 周\(word)达到 \(String(format: "%.1f", abs(threshold)))%"
 
         case .maCross:
             let period = p.maPeriod ?? 20

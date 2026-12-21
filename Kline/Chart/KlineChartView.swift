@@ -75,7 +75,7 @@ struct KlineChartView: View {
     private let series: ChartSeries
     /// 当前标的 ID（用于按 (标的, 周期) 读写指标计算缓存；nil 时不使用缓存）
     let metaId: Int?
-    /// 当前行情周期（用于主图指标名称按钮显示 "日线: MA" 之类前缀）
+    /// 当前行情周期（用于主图指标名称按钮显示 "周线: MA" 之类前缀）
     let period: KlinePeriod
     /// 是否使用独立的副图模型实例（双联动左右视图各用一套，避免共享模型被不同数据长度的曲线互相覆盖）
     let isolatedSubs: Bool
@@ -127,7 +127,7 @@ struct KlineChartView: View {
     /// 信息栏「主图指标名称按钮」桥接：非 nil 时按钮不在图表内渲染，
     /// 由外层（详情页信息栏最左侧）显示，标题/点击行为通过它同步
     let mainLegendPortal: MainLegendPortal?
-    /// 双视图联动同步（左日线/右周线共用；单视图时传入独立空对象，cursorDate 不变化、无副作用）。
+    /// 双视图联动同步（左周线/右月线共用；单视图时传入独立空对象，cursorDate 不变化、无副作用）。
     /// 用 @ObservedObject 观察其 cursorDate 变化，触发 .onChange 联动光标
     @ObservedObject var linkSync: DualLinkSync
     /// 联动复盘源周期数据缓存：目标大周期视图在来源数据到达后重绘合成K线
@@ -204,7 +204,7 @@ struct KlineChartView: View {
     /// 还没被 nil'd （或者 onEnded 又因手势状态机对已销毁 view 重入一次），老实例会再回调
     /// 一次外层 onPeriodSwitch(old_period 的方向推算) → 把 B 拉回 A → 于是日志里出现：
     /// 「loadData⤴️B ✅ rows=...」 → 0.x 秒后「loadData⤴️A ✅ rows=...」，最终屏幕显示
-    /// A 数据 + 信息栏周期 = B，经典"日线显示周线数据"观感。
+    /// A 数据 + 信息栏周期 = B，经典"周线显示月线数据"观感。
     ///
     /// 修复：同一次 swipeFeedback 设置 → onEnded 结算 的手势生命周期内，外层回调（切换
     /// 周期/切换标的）**最多执行一次**；执行完毕后把此锁置 true，直到下一次新的
@@ -340,7 +340,7 @@ struct KlineChartView: View {
         // 双联动（isolatedSubs）时改用独立实例，复制共享配置，曲线各自按本视图数据计算，互不覆盖
         let store = ChartConfigStore.shared
         // 双联动隔离视图：直接按本视图周期解析三副图选择到独立实例（不落地共享模型，
-        // 避免左右日线/周线先后 init 时互相覆盖选择，保证右周线副图也按周线自身记忆显示）
+        // 避免左右周线/月线先后 init 时互相覆盖选择，保证右月线副图也按自身周期记忆显示）
         if isolatedSubs {
             let sels = store.subSelections(for: period)
             // 用 @StateObject 保存隔离模型：@StateObject 只取首次创建的值并跨 re-init 稳定保留，
@@ -842,7 +842,7 @@ struct KlineChartView: View {
             // 联动复盘：切周期/标的导致 .id 重建后，若联动光标仍在（cursorDate 未变、
             // 不会再收到 onChange），立即补一次来源数据加载请求，命中缓存则当帧即可合成
             ensureLinkSourceBars()
-            // 训练态：确保「形成中K线」所需的（本标的, 日线）数据已请求；到达后经 revision 触发重绘
+            // 训练态：确保「形成中K线」所需的（本标的, 周线）数据已请求；到达后经 revision 触发重绘
             ensureTrainingSourceBars()
             // as-of 同理：重建后若合成态成立，直接按缓存恢复/调度指标点重算
             scheduleAsOf(effectiveAsOfTrigger)
@@ -1341,7 +1341,7 @@ struct KlineChartView: View {
         }
         guard !gaps.isEmpty else { return }
         let avgGap = Double(gaps.reduce(0, +)) / Double(gaps.count)
-        // 已停用日线周期：尾间距不足 4 天不参与周期推断（避免误报）
+        // 最小周期为周线：尾间距不足 4 天不参与周期推断（避免误报）
         let inferred: KlinePeriod?
         switch avgGap {
         case 0..<4:     inferred = nil

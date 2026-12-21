@@ -384,8 +384,8 @@ struct SimCondEditorView: View {
     private var changePctRows: some View {
         numRow("触发幅度", key: .changeThreshold, unitText: "%", showsDivider: true)
         segmentedRow("方向", options: [
-            TradeSegOption(id: "rise", title: "日涨幅 ≥", selected: changeIsRise),
-            TradeSegOption(id: "fall", title: "日跌幅 ≤", selected: !changeIsRise)
+            TradeSegOption(id: "rise", title: "周涨幅 ≥", selected: changeIsRise),
+            TradeSegOption(id: "fall", title: "周跌幅 ≤", selected: !changeIsRise)
         ], showsDivider: false) { id in
             setChangeDirection(rise: id == "rise")
         }

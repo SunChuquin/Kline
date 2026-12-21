@@ -40,7 +40,7 @@ extension MarketField {
                 MarketRangeOption(label: "5~3", matches: { $0 > 3 && $0 <= 5 }),
                 MarketRangeOption(label: "3~0", matches: { $0 > 0 && $0 <= 3 }),
             ]
-        // 多日涨幅（%）→ 统一用涨幅分档
+        // 多周涨幅（%）→ 统一用涨幅分档
         case .pct3d, .pct5d, .pct10d, .pct20d, .pct60d, .pctYTD:
             return Self.changePctRangeOptions
         // 成交量 / 成交额（元，按亿/万分档）
@@ -101,7 +101,7 @@ extension MarketField {
         MarketRangeOption(label: "<1万", matches: { $0 <= 10_000 }),
     ]
 
-    /// 多日涨幅（%）分段
+    /// 多周涨幅（%）分段
     static let changePctRangeOptions: [MarketRangeOption] = [
         MarketRangeOption(label: ">20%", matches: { $0 > 20 }),
         MarketRangeOption(label: "20~10", matches: { $0 > 10 && $0 <= 20 }),

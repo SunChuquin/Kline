@@ -2,7 +2,7 @@
 //  StrategyBacktestEngine.swift
 //  Kline
 //
-//  策略完整历史回测：纯逻辑引擎（逐日推进，复用费率 / T+1 / 涨跌停口径）+ 取数与 as-of 命中运行器。
+//  策略完整历史回测：纯逻辑引擎（逐根周线推进，复用费率 / T+1 / 涨跌停口径）+ 取数与 as-of 命中运行器。
 //
 //  Created by 孙楚昆 on 2026/9/20.
 //
@@ -42,7 +42,7 @@ private struct BacktestPlanRule {
     var qty: Int
 }
 
-/// 待成交动作（默认信号次日开盘成交）
+/// 待成交动作（默认信号下一根开盘成交）
 private struct BacktestPendingAction {
     var metaID: Int
     var signalDate: Int
@@ -148,18 +148,18 @@ nonisolated enum StrategyBacktestEngine {
         // MARK: 1b. 未来函数静态扫描（纯文本级，只提示不阻断）
         warnings.append(contentsOf: futureFunctionWarnings(text: doc.pickBody))
 
-        // MARK: 1c. 单日跳空 > 11% 的标的数（疑似除权 → 假暴跌误触发卖点，去重合并成 1 条）
+        // MARK: 1c. 单周跳空 > 25% 的标的数（周线口径；疑似除权，去重合并成 1 条）
         var gapMetaCount = 0
         for id in included {
             let win = windows[id] ?? []
             guard win.count > 1 else { continue }
             for i in 1..<win.count where win[i - 1].close > 0 {
                 let change = abs((win[i].close - win[i - 1].close) / win[i - 1].close)
-                if change > 0.11 { gapMetaCount += 1; break }
+                if change > 0.25 { gapMetaCount += 1; break }
             }
         }
         if gapMetaCount > 0 {
-            warnings.append("\(gapMetaCount) 只标的出现单日跳空 > 11%，疑似除权，结果可能失真")
+            warnings.append("\(gapMetaCount) 只标的出现单周跳空 > 25%，疑似除权，结果可能失真")
         }
 
         // MARK: 2. 账本状态
@@ -180,7 +180,7 @@ nonisolated enum StrategyBacktestEngine {
             return s[i]
         }
 
-        /// 昨收（全序列前一根 close；无前一根时退化用当日开盘价）
+        /// 上一根收盘（全序列前一根 close；无前一根时退化用当根开盘价）
         func prevCloseOf(_ id: Int, bar: KlineItem) -> Double {
             guard let i = indexByDate[id]?[bar.date], let s = series[id], i > 0 else { return bar.open }
             return s[i - 1].close
@@ -200,7 +200,7 @@ nonisolated enum StrategyBacktestEngine {
             return max(trigger, bar.low)
         }
 
-        /// 买入成交：涨停拦截 → 资金不足缩量 → 建 / 加持仓（T+1：当日买入不加可卖）
+        /// 买入成交：涨停拦截 → 资金不足缩量 → 建 / 加持仓（T+1：当根买入不加可卖）
         func performBuy(metaID: Int, signalDate: Int, date: Int, ruleKind: StrategyRuleKind?,
                         bar: KlineItem, price: Double, desiredQty: Int) -> Bool {
             guard price > 0 else { return false }
@@ -227,7 +227,7 @@ nonisolated enum StrategyBacktestEngine {
                 let newQty = pos.qty + qty
                 pos.costPrice = (Double(pos.qty) * pos.costPrice + amount + fee) / Double(newQty)
                 pos.qty = newQty
-                positions[metaID] = pos                     // availableQty 不变（当日买入不可卖）
+                positions[metaID] = pos                     // availableQty 不变（当根买入不可卖）
             } else {
                 positions[metaID] = BacktestPosition(metaID: metaID, qty: qty, availableQty: 0,
                                                      costPrice: (amount + fee) / Double(qty),
@@ -491,7 +491,7 @@ nonisolated enum StrategyBacktestEngine {
                            bar: bar, price: fillPrice(trigger: trigger, bar: bar), desiredQty: rule.qty)
         }
 
-        // MARK: 4. 逐交易日推进
+        // MARK: 4. 逐根周线推进
         for date in calendar {
             // 取消检查（逐日粒度）：模拟阶段可被中断，已模拟部分照常收尾成指标，不清空结果
             if shouldCancel?() == true {
@@ -499,8 +499,8 @@ nonisolated enum StrategyBacktestEngine {
                 break
             }
 
-            // a. T+1 释放：非当日买入的持仓，可卖数量回到全部
-            //    T+1 语义 = D 日买入的股票 D+1 日起可卖，因此释放必须早于当日成交执行，
+            // a. T+1 释放：非当根买入的持仓，可卖数量回到全部
+            //    T+1 语义 = 当根买入的持仓下一根起可卖，因此释放必须早于当根成交执行，
             //    否则次日开盘的卖出单会在 performSell 里因 availableQty 仍为 0 被误拒并永久丢弃
             // （先取局部副本再写回：同一表达式里同时读写 positions[id] 会触发独占访问冲突）
             for id in positions.keys.sorted() where positions[id]?.openedDate != date {
@@ -509,8 +509,8 @@ nonisolated enum StrategyBacktestEngine {
                 positions[id] = pos
             }
 
-            // b. 开盘执行待成交动作（限价用触发价 ± 档位，市价用当日 open）
-            //    信号日当日不成交；顺延到该标的下一根 bar 的开盘（停牌自动跳过）
+            // b. 开盘执行待成交动作（限价用触发价 ± 档位，市价用当根 open）
+            //    信号当根不成交；顺延到该标的下一根 bar 的开盘（停牌自动跳过）
             //    本步排在 T+1 释放之后：D 日买入产生的卖出单在 D+1 开盘才能真正成交
             if !pending.isEmpty {
                 var rest: [BacktestPendingAction] = []
@@ -541,9 +541,9 @@ nonisolated enum StrategyBacktestEngine {
                 pending = rest
             }
 
-            // c. 持仓的规则判定（同一 bar 内止损腿优先于止盈腿；整仓离场后本标的当日不再动作）
+            // c. 持仓的规则判定（同一 bar 内止损腿优先于止盈腿；整仓离场后本标的当根不再动作）
             for id in positions.keys.sorted() {
-                guard let bar = barOn(id, date) else { continue }        // 当日无 bar → 不成交
+                guard let bar = barOn(id, date) else { continue }        // 当根无 bar → 不成交
                 guard var pos = positions[id], pos.qty > 0 else { continue }
                 // 计划规则现场重算：STOP_LOSS(MODE=PCT) 的触发价跟随当前成本价
                 pos.planRules = planRules(metaID: id, costPrice: pos.costPrice, lastPrice: bar.close)
@@ -581,7 +581,7 @@ nonisolated enum StrategyBacktestEngine {
                 }
             }
 
-            // e. 收盘估值：净值 = 可用资金 + Σ(持仓股数 × 当日 close)；当日无 bar 的持仓沿用上一根 close
+            // e. 收盘估值：净值 = 可用资金 + Σ(持仓股数 × 当根 close)；当根无 bar 的持仓沿用上一根 close
             var equity = cash
             for id in positions.keys.sorted() {
                 guard let pos = positions[id] else { continue }
@@ -634,7 +634,7 @@ nonisolated enum StrategyBacktestEngine {
         warnings.append("实盘条件单只吃行情快照，触发必然晚于回测的逐 bar 判定")
         if limitUpBlocks > 0 { warnings.append("\(limitUpBlocks) 笔买入因成交价触涨停未成交") }
         if limitDownBlocks > 0 { warnings.append("\(limitDownBlocks) 笔卖出因成交价触跌停未成交") }
-        if t1Blocks > 0 { warnings.append("\(t1Blocks) 笔卖出因 T+1（当日买入不可卖）未成交") }
+        if t1Blocks > 0 { warnings.append("\(t1Blocks) 笔卖出因 T+1（当根买入不可卖）未成交") }
 
         let stats = BacktestStats(initialCapital: params.initialCapital, finalEquity: finalEquity,
                                   totalReturn: totalReturn, annualized: annualized,

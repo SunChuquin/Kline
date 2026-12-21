@@ -170,7 +170,7 @@ private struct SimConfigHost: View {
         可用资金 \(SimFormat.amount0(summary.cash)) 元
         持仓市值 \(SimFormat.amount0(summary.marketValue)) 元
         持仓占比 \(SimFormat.pct(summary.positionPct * 100))
-        当日盈亏 \(SimFormat.signed0(summary.dayProfit)) 元
+        本周盈亏 \(SimFormat.signed0(summary.dayProfit)) 元
         累计盈亏 \(SimFormat.signed0(summary.totalProfit)) 元
         """
     }
