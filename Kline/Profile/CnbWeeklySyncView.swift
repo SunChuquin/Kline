@@ -9,6 +9,7 @@
 
 import SwiftUI
 import UIKit
+import Combine
 
 // MARK: - 模型（单例：关闭页面不丢运行状态）
 

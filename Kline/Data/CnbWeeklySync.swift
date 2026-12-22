@@ -675,8 +675,11 @@ private nonisolated final class GzipStreamDecoder {
         guard fm.createFile(atPath: outputPath, contents: nil) else {
             throw CnbSyncError("无法创建临时主库文件（磁盘已满或不可写）")
         }
-        guard let handle = FileHandle(forWritingTo: URL(fileURLWithPath: outputPath)) else {
-            throw CnbSyncError("无法打开临时主库写入句柄")
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forWritingTo: URL(fileURLWithPath: outputPath))
+        } catch {
+            throw CnbSyncError("无法打开临时主库写入句柄：\(error.localizedDescription)")
         }
         let s = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
         let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.outCap)
