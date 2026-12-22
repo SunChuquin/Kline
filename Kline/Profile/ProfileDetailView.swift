@@ -48,7 +48,7 @@ struct ProfileDetailView: View {
             case .appearance: return "日间 / 夜间 / 跟随系统"
             case .layout:     return "页面布局固定为方案 B，可微调页面配置"
             case .formula:    return "技术指标、选股指标与交易策略"
-            case .sync:       return "本地服务、版本更新与局域网联机同步"
+            case .sync:       return "本地服务、版本更新、行情主库与局域网联机同步"
             case .debug:      return "调试日志、引擎实验室与行情卡片样张"
             }
         }
@@ -336,7 +336,7 @@ struct ProfileDetailView: View {
         }
     }
 
-    /// 数据与同步：行情缓存（启动预热开关）/ 本地更新 / 清单标的自动更新 / 补缺口 + 联机同步
+    /// 数据与同步：行情缓存（启动预热开关）/ 本地更新 / 行情主库周更（CNB）+ 联机同步
     private var syncSection: some View {
         VStack(alignment: .leading, spacing: 24) {
             // 启动全市场行情行预热开关（持久化，默认关闭）：关闭时进入行情/自选页按需加载
@@ -353,6 +353,20 @@ struct ProfileDetailView: View {
             }
 
             LocalUpdateView()
+
+            // 行情主库周更（CNB 每周六全量重建）：取代旧补缺口 / 清单日更入口
+            settingsCard("行情主库") {
+                linkRow("行情主库周更（CNB）", identifier: "profile.cnbWeeklySync.entry") {
+                    showThemePanel = false
+                    showFormulaCenter = false
+                    showLayoutEditor = false
+                    showPythonLab = false
+                    showLANSync = false
+                    showIndexCardGallery = false
+                    showTdxParserBench = false
+                    showCnbWeeklySync = true
+                }
+            }
 
             settingsCard("局域网") {
                 linkRow("联机同步", identifier: "profile.lansync.entry") { showLANSync = true }
@@ -441,17 +455,6 @@ struct ProfileDetailView: View {
                     showIndexCardGallery = false
                     showCnbWeeklySync = false
                     showTdxParserBench = true
-                }
-                insetDivider
-                linkRow("行情主库周更（CNB）", identifier: "profile.cnbWeeklySync.entry") {
-                    showThemePanel = false
-                    showFormulaCenter = false
-                    showLayoutEditor = false
-                    showPythonLab = false
-                    showLANSync = false
-                    showIndexCardGallery = false
-                    showTdxParserBench = false
-                    showCnbWeeklySync = true
                 }
                 insetDivider
                 linkRow("行情卡片样张（临时）", identifier: "profile.indexCardGallery.entry") {

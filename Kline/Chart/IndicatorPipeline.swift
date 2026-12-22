@@ -1244,7 +1244,7 @@ extension KlineChartView {
         // 联动态（metaId=nil）没有 ChartCacheStore 短路，靠这条内存指纹保证「同一配置只跑一次全量」；
         // 配置变化后指纹不一致 → 放行重跑一次。单图模式下与下面缓存短路互为双保险。
         let fingerprint = Self.currentConfigFingerprint(period: period)
-        // 除配置指纹一致外，还要求已覆盖到**当前**数据末端：数据追加（启动日更/补缺口）后
+        // 除配置指纹一致外，还要求已覆盖到**当前**数据末端：数据更新（主库周更/整库替换）后
         // bgCoverageEnd 仍是旧末根，若不重算，mainCurves 会停留在旧长度的数组上，
         // 可见窗口一旦越过旧末根，所有通道都会被切片失败整行丢弃（"整个缠论指标都不显示"）。
         if computation.prefetchDoneFingerprint == fingerprint,

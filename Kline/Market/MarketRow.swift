@@ -14,7 +14,7 @@ import UIKit
 /// 一行数据：字段值通过 subscript 取值；nil 表示该字段当前无有效值（比如 K线不足、数据还没加载完）
 final class MarketRow: Identifiable, Hashable {
     let metaID: Int
-    let meta: MetaItem
+    private(set) var meta: MetaItem
     /// 预取最近 N 根 K 线（升序，旧→新）；默认仅 2 根（基础行情字段所需）。
     /// nil = 尚未完成预取
     private(set) var recentBars: [KlineItem]?
@@ -40,6 +40,13 @@ final class MarketRow: Identifiable, Hashable {
     init(meta: MetaItem) {
         self.metaID = meta.id
         self.meta = meta
+    }
+
+    /// 仅更新标的基础信息（当前用于每日 meta.name 刷新）：失效文本缓存，保留 K 线与其他字段缓存
+    func updateMeta(_ newMeta: MetaItem) {
+        guard newMeta.id == metaID else { return }
+        meta = newMeta
+        textCache.removeAll(keepingCapacity: true)
     }
 
     var id: Int { metaID }

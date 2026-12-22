@@ -576,7 +576,7 @@ struct PythonEngineLabView: View {
     /// 脚本常量：8 线程并发请求腾讯快照（一股一请求，共 20 次，避免触发限流）。
     /// 整体 try/except 自捕获：异常写进 py_out.json 的 error 字段（stderr 有缓冲不落盘，不可依赖）
     /// 单请求自捕获 + 1 次重试：urllib 每请求新建 TCP（无连接复用/无 h2），20 连发偶发单点
-    /// 超时是服务端连接速率抖动，不该把整场实验炸掉——计入统计即可（对齐生产 GapBackfill 重试语义）
+    /// 超时是服务端连接速率抖动，不该把整场实验炸掉——计入统计即可（对齐生产网络重试语义）
     private static let exp3Script = """
     import json, time, traceback, urllib.request
     from concurrent.futures import ThreadPoolExecutor

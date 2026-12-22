@@ -263,7 +263,7 @@ class DatabaseManager: ObservableObject {
             DispatchQueue.main.async {
                 self.metaList = read.items
                 self.isLoaded = true
-                // 就绪时刻落日志：排障「冷启动窗口内的补缺口触发」用（启动 → 就绪的时差）
+                // 就绪时刻落日志：排障冷启动就绪时差（启动 → 主库可用）
                 DebugLogger.shared.log("[DB] 主库 metaList 就绪：\(read.items.count) 只")
             }
         }
@@ -376,6 +376,88 @@ class DatabaseManager: ObservableObject {
         dataVersion += 1
         ChartCacheStore.shared.clearAll()
         DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（主库整库替换）")
+    }
+
+    /// 批量更新主库 meta.name（仅传入真正变化的行；事务内逐行 UPDATE，带 file + oldName 校验防主库重排误写）。
+    /// 无变更调用方不会调用此处（避免无意义写库）。成功后主线程刷新 metaList，并通知行情行缓存原地刷新名称，
+    /// 不触发 dataVersion / 图表重算（名称变更不影响 K 线数值）。
+    func applyMetaNameChanges(_ changes: [MetaNameChange],
+                              completion: @escaping (Result<Int, String>) -> Void) {
+        guard !changes.isEmpty else {
+            DispatchQueue.main.async { completion(.success(0)) }
+            return
+        }
+        dbQueue.async { [weak self] in
+            guard let self = self, let db = self.db else {
+                DispatchQueue.main.async { completion(.failure("主库未打开")) }
+                return
+            }
+            guard sqlite3_exec(db, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK else {
+                let msg = String(cString: sqlite3_errmsg(db))
+                DispatchQueue.main.async { completion(.failure("开启事务失败：\(msg)")) }
+                return
+            }
+            var stmt: OpaquePointer?
+            let sql = "UPDATE meta SET name = ? WHERE id = ? AND file = ? AND name = ?;"
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                let msg = String(cString: sqlite3_errmsg(db))
+                sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+                DispatchQueue.main.async { completion(.failure("准备更新失败：\(msg)")) }
+                return
+            }
+            var appliedIds: [Int] = []
+            var failed: String?
+            for ch in changes {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                sqlite3_bind_text(stmt, 1, ch.newName, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_int64(stmt, 2, Int64(ch.id))
+                sqlite3_bind_text(stmt, 3, ch.file, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 4, ch.oldName, -1, SQLITE_TRANSIENT)
+                if sqlite3_step(stmt) != SQLITE_DONE {
+                    failed = String(cString: sqlite3_errmsg(db))
+                    break
+                }
+                if sqlite3_changes(db) > 0 { appliedIds.append(ch.id) }
+            }
+            sqlite3_finalize(stmt)
+            if let failed = failed {
+                sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+                DispatchQueue.main.async { completion(.failure("更新名称失败：\(failed)")) }
+                return
+            }
+            if sqlite3_exec(db, "COMMIT;", nil, nil, nil) != SQLITE_OK {
+                let msg = String(cString: sqlite3_errmsg(db))
+                sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+                DispatchQueue.main.async { completion(.failure("提交名称更新失败：\(msg)")) }
+                return
+            }
+            let appliedSet = Set(appliedIds)
+            let appliedChanges = changes.filter { appliedSet.contains($0.id) }
+            DispatchQueue.main.async {
+                var byId: [Int: MetaNameChange] = [:]
+                for ch in appliedChanges { byId[ch.id] = ch }
+                var namesForCache: [Int: String] = [:]
+                var newList = self.metaList
+                var memoryUpdated = 0
+                for i in newList.indices {
+                    let item = newList[i]
+                    if let ch = byId[item.id], item.file == ch.file, item.name == ch.oldName {
+                        newList[i] = MetaItem(id: item.id, file: item.file, code: item.code,
+                                              name: ch.newName, type: item.type,
+                                              firstDate: item.firstDate, lastDate: item.lastDate)
+                        namesForCache[item.id] = ch.newName
+                        memoryUpdated += 1
+                    }
+                }
+                if memoryUpdated > 0 {
+                    self.metaList = newList
+                    MarketRowCache.shared.applyMetaNameUpdates(namesForCache)
+                }
+                DebugLogger.shared.log("[DB] meta.name 更新：DB 实际修改 \(appliedIds.count) 行，内存同步 \(memoryUpdated) 条")
+                completion(.success(appliedIds.count))
+            }
+        }
     }
 
     /// 同步读取 meta 表的 id↔file 映射（只读、独立短连接，不碰 dbQueue 与共享句柄）。

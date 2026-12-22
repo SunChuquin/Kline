@@ -216,6 +216,25 @@ final class MarketRowCache: ObservableObject {
         return result
     }
 
+    /// 主库 meta.name 更新后：只刷新内存中受影响行的名称文本（不清 bars、不重取网络行情）。
+    /// rows 同值重赋以触发 @Published，通知 SwiftUI 重绘名称列。
+    func applyMetaNameUpdates(_ names: [Int: String]) {
+        guard !names.isEmpty else { return }
+        var byId: [Int: MetaItem] = [:]
+        byId.reserveCapacity(db.metaList.count)
+        for m in db.metaList { byId[m.id] = m }
+        var touched = 0
+        for (id, name) in names {
+            guard let row = rows[id], let meta = byId[id], meta.name == name, row.meta.name != name else { continue }
+            row.updateMeta(meta)
+            touched += 1
+        }
+        if touched > 0 {
+            rows = rows
+            DebugLogger.shared.log("[Cache] meta.name 更新 → 行缓存刷新 \(touched) 只")
+        }
+    }
+
     /// 主库整库替换后：清空所有按 metaID 缓存的派生数据（meta.id 可能重排，旧 id 缓存必须丢弃），
     /// 并重新建立新 metaList 的行缓存（若开启启动预热则立即重取）。
     func resetAfterMainDBReplace() {
