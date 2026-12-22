@@ -25,7 +25,7 @@ Python 侧只做纯计算，不直接访问数据库（避免跨进程文件锁�
       }
   - 输出：{"ok": true, "result": {"latestPrice": 1452.30, "prevClose": 1448.00, ...}}
     批量输出：{"ok": true, "result": {"1": {...}, "2": {...}}}
-  - 空 bars 或不足 → 缺失字段为 null
+  - 空 bars 或不足 → 缺失字段为 null（例外：仅 1 根时 change/changePct 以该根 open 为基数）
   - 日期为整数（如 20261017），价格/量为数值
 
 纯函数，无副作用，无 IO。
@@ -50,10 +50,18 @@ def _last(bars):
 
 
 def _prev_close(bars):
-    """上一周期收盘 = 倒数第二根 close；不足 2 根返回 None（通达信首日惯例：退化为 open，此处保持严格）"""
+    """上一周期收盘 = 倒数第二根 close；不足 2 根返回 None（首根由涨跌字段退化为 open 处理）"""
     if len(bars) >= 2:
         return bars[-2][4]  # close 索引 4
     return None
+
+
+def _change_base(bars, last):
+    """涨跌额/涨跌幅的基数：有上一周期用上一周期 close；仅 1 根（如今年新上市的年线）退化为该根 open。"""
+    pc = _prev_close(bars)
+    if pc is not None:
+        return pc if pc > 0 else None
+    return last[1]  # open 索引 1（通达信首日惯例）
 
 
 def _compute(field, bars):
@@ -79,16 +87,17 @@ def _compute(field, bars):
         return last[6] if len(last) > 6 else None
 
     # 涨跌额 / 涨跌幅
+    # 首根（仅 1 根 bars，如今年才上市的年线）：无上一周期收盘 → 以该根 open 为基数
     if field == "change":
-        pc = _prev_close(bars)
-        if pc is None or pc <= 0:
+        base = _change_base(bars, last)
+        if base is None or base <= 0:
             return None
-        return close - pc
+        return close - base
     if field == "changePct":
-        pc = _prev_close(bars)
-        if pc is None or pc <= 0:
+        base = _change_base(bars, last)
+        if base is None or base <= 0:
             return None
-        return (close - pc) / pc * 100.0
+        return (close - base) / base * 100.0
     if field == "amplitude":
         pc = _prev_close(bars)
         if pc is None or pc <= 0:

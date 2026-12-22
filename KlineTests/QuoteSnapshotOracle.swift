@@ -35,12 +35,14 @@ enum QuoteSnapshotOracle {
         case .volume: return last.volume
         case .turnover: return last.turnover
 
+        // 2026-12-22 口径变更：仅 1 根年线（今年新上市，无上年收盘）时，
+        // 涨跌额/涨跌幅改以该根 open 为基数（通达信首日惯例）。
         case .change:
-            guard let pc = value(.prevClose, bars: bars), pc > 0 else { return nil }
-            return last.close - pc
+            guard let base = changeBase(bars: bars, last: last), base > 0 else { return nil }
+            return last.close - base
         case .changePct:
-            guard let pc = value(.prevClose, bars: bars), pc > 0 else { return nil }
-            return (last.close - pc) / pc * 100.0
+            guard let base = changeBase(bars: bars, last: last), base > 0 else { return nil }
+            return (last.close - base) / base * 100.0
         case .amplitude:
             guard let pc = value(.prevClose, bars: bars), pc > 0 else { return nil }
             return (last.high - last.low) / pc * 100.0
@@ -68,6 +70,14 @@ enum QuoteSnapshotOracle {
         case .turnoverRate: return nil
         case .code, .name, .type, .lastDate: return nil
         }
+    }
+
+    /// 涨跌额/涨跌幅基数：有上一周期收盘用其 close（须 > 0，否则 nil）；仅 1 根时退化为该根 open。
+    static func changeBase(bars: [KlineItem], last: KlineItem) -> Double? {
+        if let pc = value(.prevClose, bars: bars) {
+            return pc > 0 ? pc : nil
+        }
+        return last.open
     }
 
     /// window 日区间涨跌幅：(当日收盘 / window 前一日收盘 - 1) * 100；不足 window 根时取到的全部。
