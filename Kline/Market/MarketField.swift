@@ -15,24 +15,24 @@ import UIKit
 enum MarketField: String, CaseIterable, Codable, Identifiable, Hashable {
     case code           // 代码
     case name           // 名称
-    case latestPrice    // 周收
-    case prevClose      // 上周收
-    case change         // 周涨跌额
-    case changePct      // 周涨跌幅 (%)
-    case open           // 周开
-    case high           // 周高
-    case low            // 周低
-    case volume         // 周成交量
-    case turnover       // 周成交额
-    case amplitude      // 周振幅 (%)
+    case latestPrice    // 年收
+    case prevClose      // 去年收
+    case change         // 年涨跌额
+    case changePct      // 年涨跌幅 (%)
+    case open           // 年开
+    case high           // 年高
+    case low            // 年低
+    case volume         // 年成交量
+    case turnover       // 年成交额
+    case amplitude      // 年振幅 (%)
     case turnoverRate   // 换手率 (%)  → 没有流通股本数据时显示 "-"
-    case pct3d          // 近3周涨幅
-    case pct5d          // 近5周涨幅
-    case pct10d         // 近10周涨幅
-    case pct20d         // 近20周涨幅
-    case pct60d         // 近60周涨幅
+    case pct3d          // 近3年涨幅
+    case pct5d          // 近5年涨幅
+    case pct10d         // 近10年涨幅
+    case pct20d         // 近20年涨幅
+    case pct60d         // 近60年涨幅
     case pctYTD         // 年初至今涨幅
-    case volRatio       // 周量比（本周成交量 / 过去5周均量）
+    case volRatio       // 年量比（本年成交量 / 过去5年均量）
     case ma5            // MA5
     case ma10           // MA10
     case ma20           // MA20
@@ -47,24 +47,24 @@ enum MarketField: String, CaseIterable, Codable, Identifiable, Hashable {
         switch self {
         case .code: return "代码"
         case .name: return "名称"
-        case .latestPrice: return "周收"
-        case .prevClose: return "上周收"
-        case .change: return "周涨跌"
-        case .changePct: return "周涨跌幅"
-        case .open: return "周开"
-        case .high: return "周高"
-        case .low: return "周低"
-        case .volume: return "周成交量"
-        case .turnover: return "周成交额"
-        case .amplitude: return "周振幅"
+        case .latestPrice: return "年收"
+        case .prevClose: return "去年收"
+        case .change: return "年涨跌"
+        case .changePct: return "年涨跌幅"
+        case .open: return "年开"
+        case .high: return "年高"
+        case .low: return "年低"
+        case .volume: return "年成交量"
+        case .turnover: return "年成交额"
+        case .amplitude: return "年振幅"
         case .turnoverRate: return "换手"
-        case .pct3d: return "3周%"
-        case .pct5d: return "5周%"
-        case .pct10d: return "10周%"
-        case .pct20d: return "20周%"
-        case .pct60d: return "60周%"
+        case .pct3d: return "3年%"
+        case .pct5d: return "5年%"
+        case .pct10d: return "10年%"
+        case .pct20d: return "20年%"
+        case .pct60d: return "60年%"
         case .pctYTD: return "今年%"
-        case .volRatio: return "周量比"
+        case .volRatio: return "年量比"
         case .ma5: return "MA5"
         case .ma10: return "MA10"
         case .ma20: return "MA20"
@@ -120,7 +120,7 @@ enum MarketField: String, CaseIterable, Codable, Identifiable, Hashable {
     ]
 
     /// 表头设置面板不支持配置的字段（不作为列显示、不在设置面板出现）
-    /// 性能验证：多周涨幅类（pct3d/5d/10d/20d/60d/pctYTD）暂不在自选/行情页展示
+    /// 性能验证：多年涨幅类（pct3d/5d/10d/20d/60d/pctYTD）暂不在自选/行情页展示
     static let nonConfigurable: Set<MarketField> = [
         .high, .low, .prevClose, .open,
         .turnoverRate, .volRatio,

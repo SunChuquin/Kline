@@ -112,7 +112,7 @@ struct TradeTicketView: View {
         }
         .onAppear(perform: handleAppear)
         // 最新价变化：仅在用户未手动改过价格时跟随（iOS 15 onChange 为单参数闭包）
-        .onChange(of: rowCache.numberFor(metaID, .latestPrice)) { _ in
+        .onChange(of: lastPrice) { _ in
             // 统一取 lastPrice（训练态即训练日收盘价），避免训练态被行情价覆盖
             if !didEditPrice, let value = lastPrice { price = value }
             refreshPriceText()
@@ -571,13 +571,13 @@ struct TradeTicketView: View {
 
     // MARK: - 派生数据
 
-    /// 最新价：训练态取当前训练日收盘价，否则取行情缓存
+    /// 最新价：训练态取当前训练日收盘价，否则取交易口径周线快照（未就绪时回退年线最新收盘价）
     private var lastPrice: Double? {
-        training.isActive ? training.currentClose : rowCache.numberFor(metaID, .latestPrice)
+        training.isActive ? training.currentClose : SimQuoteCenter.lastPrice(metaID: metaID)
     }
-    private var prevClose: Double? { rowCache.numberFor(metaID, .prevClose) }
-    private var changeText: String { rowCache.textFor(metaID, .changePct) }
-    private var changeColor: Color { rowCache.colorFor(metaID, .changePct) }
+    private var prevClose: Double? { SimQuoteCenter.prevClose(metaID: metaID) }
+    private var changeText: String { rowCache.tradingTextFor(metaID, .changePct) }
+    private var changeColor: Color { rowCache.tradingColorFor(metaID, .changePct) }
     private var limitRange: ClosedRange<Double>? { rules.limitRange(prevClose: prevClose) }
 
     /// 参与计算与展示的委托价（市价取最新价）
@@ -617,6 +617,9 @@ struct TradeTicketView: View {
         // 触发一次行情预取，避免最新价长期为空导致委托价恒为 0
         if let meta = SimQuoteCenter.meta(metaID: metaID) {
             _ = rowCache.row(for: meta)
+        }
+        if !training.isActive {
+            Task { await rowCache.refreshTradingQuotes(for: [metaID]) }
         }
         if price == 0, let last = lastPrice { price = last }
         writeQtyText("\(qty)")

@@ -464,9 +464,9 @@ enum SimCondSnapshotCenter {
         let cache = MarketRowCache.shared
         return SimCondSnapshot(last: SimQuoteCenter.lastPrice(metaID: order.metaID),
                                prevClose: SimQuoteCenter.prevClose(metaID: order.metaID),
-                               high: cache.numberFor(order.metaID, .high),
-                               low: cache.numberFor(order.metaID, .low),
-                               changePct: cache.numberFor(order.metaID, .changePct),
+                               high: cache.tradingNumberFor(order.metaID, .high),
+                               low: cache.tradingNumberFor(order.metaID, .low),
+                               changePct: cache.tradingNumberFor(order.metaID, .changePct),
                                ma: maValue(metaID: order.metaID, period: order.params.maPeriod))
     }
 
@@ -481,6 +481,6 @@ enum SimCondSnapshotCenter {
         case 60: field = .ma60
         default: return nil
         }
-        return MarketRowCache.shared.numberFor(metaID, field)
+        return MarketRowCache.shared.tradingNumberFor(metaID, field)
     }
 }

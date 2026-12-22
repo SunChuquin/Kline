@@ -2,7 +2,7 @@
 //  MarketRowCache.swift
 //  Kline
 //
-//  字段行缓存与后台预取器：惰性拉取每只标的最近 N 根周线并转成 MarketRow（@MainActor 单例）。从 MarketFieldKit.swift 拆分。
+//  字段行缓存与后台预取器：行情/自选/首页展示惰性拉取每只标的最近 N 根年线并转成 MarketRow（@MainActor 单例）。从 MarketFieldKit.swift 拆分。
 //
 
 import Foundation
@@ -11,15 +11,18 @@ import Combine
 
 // MARK: - 缓存 + 后台预取器
 
-/// 字段行缓存：负责从 DatabaseManager 异步拉每只标的最近 N 根周线并转成 MarketRow
+/// 字段行缓存：负责从 DatabaseManager 异步拉每只标的最近 N 根年线并转成 MarketRow
 @MainActor
 final class MarketRowCache: ObservableObject {
     static let shared = MarketRowCache()
     private let db: DatabaseManager = DatabaseManager.shared
 
-    /// 每只标的默认预取最近 2 根周线（基础字段只需要最后一根 + 前一根 close）。
-    /// 长周期字段（MA/多周涨幅/YTD）已移出行情页，公式求值、条件单均线、首页迷你走势
-    /// 改为用户触发或按需对少数标的单独取长历史，避免启动时全市场拉 80 根。
+    /// 行情/自选/首页展示使用年线表；公式、条件单、模拟交易仍使用周线表。
+    private let displayPeriodTable = KlinePeriod.yearly.folderName
+    private let tradingPeriodTable = KlinePeriod.weekly.folderName
+
+    /// 每只标的默认预取最近 2 根年线（基础字段只需要最后一根 + 前一根 close）。
+    /// 长历史字段已移出行情页；首页迷你走势按需对少数标的单独取长历史，避免启动时全市场拉 80 根。
     private let lookback = 2
     /// 首页迷你走势等按需场景的历史长度
     private let sparklineLookback = 80
@@ -36,6 +39,12 @@ final class MarketRowCache: ObservableObject {
     private var pythonSnapshotPending: [Int: [KlineItem]] = [:]
     /// 阶段 C：Python 快照计算防抖定时器
     private var pythonSnapshotTimer: Timer?
+
+    /// 交易/条件单专用周线快照（与行情表格的年线 pythonValues 隔离）。
+    private var tradingValues: [Int: [MarketField: Double?]] = [:]
+    private var tradingQuoteLoaded: Set<Int> = []
+    private var tradingQuoteInFlight: Set<Int> = []
+    private var tradingCancellables = Set<AnyCancellable>()
 
     // MARK: - 按需长历史（不进入行缓存 recentBars）
     /// 首页迷你走势已加载的 metaID（按需，只服务首页少数卡片）
@@ -93,9 +102,29 @@ final class MarketRowCache: ObservableObject {
         isLoadedCancellable = db.$isLoaded
             .filter { $0 }
             .first()
-            .sink { [weak self] _ in self?.prewarmMarketData(isLoaded: true) }
+            .sink { [weak self] _ in
+                self?.prewarmMarketData(isLoaded: true)
+                Task { @MainActor [weak self] in
+                    await self?.refreshTradingQuotes(for: SimStore.shared.positions.map(\.metaID), force: true)
+                }
+            }
         // 若先于本对象创建时数据库已就绪，立即补一次
-        if db.isLoaded { prewarmMarketData(isLoaded: true) }
+        if db.isLoaded {
+            prewarmMarketData(isLoaded: true)
+            Task { @MainActor [weak self] in
+                await self?.refreshTradingQuotes(for: SimStore.shared.positions.map(\.metaID), force: true)
+            }
+        }
+        // 持仓集合变化后，按需补取交易口径（周线）快照；数量通常只覆盖实际持仓。
+        SimStore.shared.$positions
+            .map { $0.map(\.metaID) }
+            .removeDuplicates()
+            .sink { [weak self] metaIDs in
+                Task { @MainActor [weak self] in
+                    await self?.refreshTradingQuotes(for: metaIDs)
+                }
+            }
+            .store(in: &tradingCancellables)
         // 增量库内容变化（dataVersion 仅在内容确实变化时自增）→ 只重取受影响的行
         dataVersionCancellable = db.$dataVersion
             .dropFirst()
@@ -233,12 +262,15 @@ final class MarketRowCache: ObservableObject {
         let covered = LiveDataStore.shared.coveredFiles()
         let affected = rows.values.map { $0.meta }
             .filter { covered.isEmpty || covered.contains($0.file) }
-        guard !affected.isEmpty else { return }
         // 基础数据变化 → 公式历史与迷你走势缓存失效（下次使用时按需重取）
         formulaHistory.removeAll()
         sparklineLoaded.removeAll()
+        let tradingMetaIDs = SimStore.shared.positions.map(\.metaID)
         DebugLogger.shared.log("[Cache] dataVersion 变化 → 重取行 n=\(affected.count) coveredFile=\(covered.count)")
-        prefetch(metas: affected)
+        if !affected.isEmpty { prefetch(metas: affected) }
+        Task { @MainActor [weak self] in
+            await self?.refreshTradingQuotes(for: tradingMetaIDs, force: true)
+        }
     }
 
     // MARK: - 迷你走势按需加载（只取首页需要的少数标的）
@@ -254,6 +286,7 @@ final class MarketRowCache: ObservableObject {
         guard !targets.isEmpty else { return }
         let limit = sparklineLookback
         let dbm = db
+        let table = displayPeriodTable
         let metaByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
         computeQueue.async { [weak self] in
             var closesByMeta: [Int: [Double]] = [:]
@@ -262,7 +295,7 @@ final class MarketRowCache: ObservableObject {
                 let end = min(start + 50, targets.count)
                 let chunk = Array(targets[start..<end])
                 let requests = chunk.map { (metaID: $0.id, limit: limit) }
-                let barsByMeta = dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
+                let barsByMeta = dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
                 for m in chunk {
                     let bars = Array((barsByMeta[m.id] ?? []).reversed())
                     if !bars.isEmpty { closesByMeta[m.id] = bars.map(\.close) }
@@ -296,6 +329,7 @@ final class MarketRowCache: ObservableObject {
         for m in need { formulaHistoryInFlight.insert(m.id) }
         let batchSize = engineBatchSize
         let dbm = db
+        let table = tradingPeriodTable
         computeQueue.async { [weak self] in
             var results: [Int: [KlineItem]] = [:]
             var start = 0
@@ -303,7 +337,7 @@ final class MarketRowCache: ObservableObject {
                 let end = min(start + batchSize, need.count)
                 let chunk = Array(need[start..<end])
                 let requests = chunk.map { (metaID: $0.id, limit: lookback) }
-                let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
+                let map = dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
                 for m in chunk {
                     let bars = Array((map[m.id] ?? []).reversed())
                     if !bars.isEmpty { results[m.id] = bars }
@@ -321,18 +355,17 @@ final class MarketRowCache: ObservableObject {
 
     // MARK: - 条件单检查用快照字段（按需取 80 根计算 MA 等）
 
-    /// 条件单「立即检查」前按需准备扩展快照字段（含 MA5/10/20/60）。
-    /// 只对本次涉及的标的取最近 80 根周线并调用引擎计算，不依赖全市场行预取保留长历史。
+    /// 条件单「立即检查」前按需准备交易口径扩展快照字段（含 MA5/10/20/60）。
+    /// 只对本次涉及的标的取最近 80 根周线并调用引擎计算，结果写入交易专用缓存，不污染年线表格行。
     func prepareConditionSnapshots(for metaIDs: [Int]) async {
         let unique = Array(Set(metaIDs))
-        guard !unique.isEmpty else { return }
-        // 若标的尚未注册行壳，先补壳以便写回字段
-        for id in unique where rows[id] == nil {
-            if let meta = db.metaList.first(where: { $0.id == id }) {
-                _ = row(for: meta, prefetch: false)
-            }
+        guard !unique.isEmpty, db.isLoaded else { return }
+        for id in unique { tradingQuoteInFlight.insert(id) }
+        defer {
+            for id in unique { tradingQuoteInFlight.remove(id) }
         }
         let dbm = db
+        let table = tradingPeriodTable
         let batchSize = engineBatchSize
         let lookback = conditionSnapshotLookback
         let barsByMeta: [Int: [KlineItem]] = await withCheckedContinuation { cont in
@@ -343,7 +376,7 @@ final class MarketRowCache: ObservableObject {
                     let end = min(start + batchSize, unique.count)
                     let chunk = Array(unique[start..<end])
                     let requests = chunk.map { (metaID: $0, limit: lookback) }
-                    let map = dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
+                    let map = dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
                     for id in chunk {
                         let bars = Array((map[id] ?? []).reversed())
                         if !bars.isEmpty { out[id] = bars }
@@ -367,11 +400,95 @@ final class MarketRowCache: ObservableObject {
                 guard let self else { cont.resume(); return }
                 if case .success(let results) = r {
                     for (metaIDStr, fieldValues) in results {
-                        guard let metaID = Int(metaIDStr), let row = self.rows[metaID] else { continue }
+                        guard let metaID = Int(metaIDStr) else { continue }
+                        var values = self.tradingValues[metaID] ?? [:]
                         for (fieldName, value) in fieldValues {
                             guard let field = MarketField(rawValue: fieldName) else { continue }
-                            row.setPythonValue(value as? Double, for: field)
+                            values[field] = value as? Double
                         }
+                        self.tradingValues[metaID] = values
+                        self.tradingQuoteLoaded.insert(metaID)
+                    }
+                    self.objectWillChange.send()
+                }
+                cont.resume()
+            }
+        }
+    }
+
+    // MARK: - 模拟交易/委托票周线快照（与年线展示行隔离）
+
+    /// 读取交易口径字段（周线）；尚未按需加载时返回 nil。
+    func tradingNumberFor(_ metaID: Int, _ field: MarketField) -> Double? {
+        tradingValues[metaID]?[field] ?? nil
+    }
+
+    /// 交易口径字段文本；复用 MarketRow 的纯格式化，不读取年线 pythonValues。
+    func tradingTextFor(_ metaID: Int, _ field: MarketField) -> String {
+        guard let meta = db.metaList.first(where: { $0.id == metaID }) else { return "—" }
+        return MarketRow.render(field, meta: meta, number: tradingNumberFor(metaID, field), bars: nil)
+    }
+
+    /// 交易口径涨跌色。
+    func tradingColorFor(_ metaID: Int, _ field: MarketField) -> Color {
+        guard field.isTintedByChange else { return AppColors.textPrimary }
+        let pct = tradingNumberFor(metaID, .changePct) ?? 0
+        if pct > 0 { return AppColors.marketUp }
+        if pct < 0 { return AppColors.marketDown }
+        return AppColors.textPrimary
+    }
+
+    /// 按需刷新模拟交易/委托票使用的最近 2 根周线快照。只服务实际持仓、委托票和条件单相关标的。
+    func refreshTradingQuotes(for metaIDs: [Int], force: Bool = false) async {
+        let unique = Array(Set(metaIDs)).filter { $0 > 0 }
+        guard !unique.isEmpty, db.isLoaded else { return }
+        let targets = unique.filter { id in
+            if tradingQuoteInFlight.contains(id) { return false }
+            return force || !tradingQuoteLoaded.contains(id)
+        }
+        guard !targets.isEmpty else { return }
+        for id in targets { tradingQuoteInFlight.insert(id) }
+        defer {
+            for id in targets { tradingQuoteInFlight.remove(id) }
+        }
+
+        let dbm = db
+        let table = tradingPeriodTable
+        let barsByMeta: [Int: [KlineItem]] = await withCheckedContinuation { cont in
+            computeQueue.async {
+                let requests = targets.map { (metaID: $0, limit: 2) }
+                let map = dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
+                var out: [Int: [KlineItem]] = [:]
+                for id in targets {
+                    let bars = Array((map[id] ?? []).reversed())
+                    if !bars.isEmpty { out[id] = bars }
+                }
+                cont.resume(returning: out)
+            }
+        }
+        guard !barsByMeta.isEmpty else { return }
+
+        let fields = ["latestPrice", "prevClose", "open", "high", "low", "volume", "turnover",
+                      "change", "changePct", "amplitude"]
+        let symbols: [[String: Any]] = barsByMeta.map { metaID, bars in
+            let barsDict = bars.map { ["date": $0.date, "open": $0.open, "high": $0.high,
+                                       "low": $0.low, "close": $0.close,
+                                       "volume": $0.volume, "turnover": $0.turnover] }
+            return ["metaID": metaID, "bars": barsDict]
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            QuoteSnapshotBridge.snapshotBatch(symbols: symbols, fields: fields) { [weak self] result in
+                guard let self else { cont.resume(); return }
+                if case .success(let results) = result {
+                    for (metaIDStr, fieldValues) in results {
+                        guard let metaID = Int(metaIDStr) else { continue }
+                        var values = self.tradingValues[metaID] ?? [:]
+                        for (fieldName, value) in fieldValues {
+                            guard let field = MarketField(rawValue: fieldName) else { continue }
+                            values[field] = value as? Double
+                        }
+                        self.tradingValues[metaID] = values
+                        self.tradingQuoteLoaded.insert(metaID)
                     }
                     self.objectWillChange.send()
                 }
@@ -421,7 +538,7 @@ final class MarketRowCache: ObservableObject {
         pythonSnapshotPending.removeAll()
 
         // 构建符合 quote_snapshot_batch 输入格式的 symbols 数组
-        // 性能验证：自选/行情页已移除多周涨幅、均线、量比等长周期字段，
+        // 性能验证：自选/行情页已移除多年涨幅、均线、量比等长历史字段，
         // 仅保留基础字段（均只需最后一根 + 前一根 close），因此每只只传最近 2 根 bar：
         // 快照 payload 由「40 只 × 80 根 × 7 字段」降为「40 只 × 2 根 × 7 字段」（约 40 倍缩减）。
         let allFields: [String] = [
@@ -500,9 +617,10 @@ final class MarketRowCache: ObservableObject {
         let lookback = self.lookback
         let batchSize = self.engineBatchSize
         let dbm = db
+        let table = displayPeriodTable
         computeQueue.async { [weak self] in
             let read: ([(metaID: Int, limit: Int)]) -> [Int: [KlineItem]] = { requests in
-                dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
+                dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
             }
             self?.runEngineBatches(targets: targets, label: label, lookback: lookback,
                                    batchSize: batchSize, verbose: false, read: read)
@@ -534,10 +652,11 @@ final class MarketRowCache: ObservableObject {
         let lookback = self.lookback
         let batchSize = self.engineBatchSize
         let dbm = db
+        let table = displayPeriodTable
         computeQueue.async { [weak self] in
             // 引擎读闭包在本闭包内构造（MainActor 上下文）→ 由 nonisolated 的 runEngineBatches 调用
             let read: ([(metaID: Int, limit: Int)]) -> [Int: [KlineItem]] = { requests in
-                dbm.fetchPeriodLimitedViaEngineBatch(table: "weekly", requests: requests)
+                dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
             }
             DebugLogger.shared.log("[Cache] computeQueue: HIGH BATCH START n=\(highTargets.count)")
             // 高优先级：按批取 → 批内逐只立即回写刷新 UI

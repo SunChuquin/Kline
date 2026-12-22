@@ -25,8 +25,8 @@ struct HomeBreadth: Equatable {
     var up = 0
     var down = 0
     var flat = 0
-    var limitUp = 0
-    var limitDown = 0
+    var limitUp = 0       // 年涨跌幅 >= +9.8% 的数量（沿用字段名，首页展示为年线强涨家数）
+    var limitDown = 0     // 年涨跌幅 <= -9.8% 的数量（沿用字段名，首页展示为年线强跌家数）
 }
 
 // MARK: - 首页状态模型（三档共用）
@@ -158,7 +158,7 @@ final class HomePageModel: ObservableObject {
     // MARK: - 沪深主板聚合（涨跌家数 + 涨幅榜）
 
     /// 主板与 ETF指数两套口径在同一次行缓存遍历预算内各算一次（多遍历一遍 ETF 集合的成本可忽略）：
-    /// 涨 / 跌 / 平 = pct > 0 / < 0 / == 0；涨停 >= 9.8、跌停 <= -9.8（主板 10% 口径，仅主板统计）；
+    /// 涨 / 跌 / 平 = 年线 pct > 0 / < 0 / == 0；强涨 >= 9.8、强跌 <= -9.8（仅主板统计，沿用原阈值分档）；
     /// 涨幅榜按 `number(.changePct)` 降序、过滤 nil 后取前 5。
     private func refreshMarketAggregates() {
         let main = boardAggregate(types: Self.mainBoardTypes, includesBreadth: true)

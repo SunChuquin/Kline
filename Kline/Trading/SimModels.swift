@@ -205,8 +205,7 @@ struct ActionLog: Identifiable, Codable, Hashable {
 /// 模拟交易取数：最新价 / 昨收 / 元信息（走既有的 MarketRowCache 与 DatabaseManager）。
 /// 两者均为 @MainActor 隔离，故本枚举整体标注 @MainActor。
 ///
-/// §11.41：**字段值只有引擎一个来源**（`quote_snapshot.py`）——行情页/快捷面板的
-/// `MarketRowCache` 值由引擎批量快照写入；本枚举的异步路径直接调引擎 op。
+/// 行情页年线值与交易/条件单周线值分别缓存在 `MarketRowCache`，均由引擎快照计算写入。
 /// 引擎未就绪 / 失败 → nil（显式空态 + 落日志），**不做 Swift 兜底**。
 @MainActor
 enum SimQuoteCenter {
@@ -215,61 +214,33 @@ enum SimQuoteCenter {
         DatabaseManager.shared.metaList.first { $0.id == metaID }
     }
 
-    /// 最新价（引擎快照尚未写入时为 nil）。同步路径，供 60fps UI 使用。
+    /// 最新价：优先交易专用周线快照；周线尚未就绪时回退年线行的最新收盘价（最新一根价格相同）。
+    /// 同步路径，供 60fps UI 使用。
     static func lastPrice(metaID: Int) -> Double? {
-        MarketRowCache.shared.numberFor(metaID, .latestPrice)
+        MarketRowCache.shared.tradingNumberFor(metaID, .latestPrice)
+            ?? MarketRowCache.shared.numberFor(metaID, .latestPrice)
     }
 
-    /// 昨收（涨跌停区间计算用，引擎快照尚未写入时为 nil）。同步路径。
+    /// 昨收（涨跌停区间计算用）：只使用交易专用周线快照，避免误取年线的去年收盘价。
     static func prevClose(metaID: Int) -> Double? {
-        MarketRowCache.shared.numberFor(metaID, .prevClose)
+        MarketRowCache.shared.tradingNumberFor(metaID, .prevClose)
     }
 
-    // MARK: - 异步 Python 引擎路径（唯一来源）
+    // MARK: - 异步周线快照路径
 
-    /// 该标的的 bars（引擎入参形状）；尚未预取 / 为空 → nil
-    private static func engineBars(metaID: Int) -> [[String: Any]]? {
-        guard let row = MarketRowCache.shared.rows[metaID],
-              let bars = row.recentBars, !bars.isEmpty else { return nil }
-        // 最新价 / 昨收只需要最后 2 根 bar
-        return Array(bars.suffix(2)).map { ["date": $0.date, "open": $0.open, "high": $0.high,
-                                             "low": $0.low, "close": $0.close,
-                                             "volume": $0.volume, "turnover": $0.turnover] }
-    }
-
-    /// 最新价异步版：调引擎 `quote_snapshot`；未就绪 / 失败 → nil（显式空态 + 日志，不兜底）。
+    /// 最新价异步版：确保交易口径周线快照已加载后返回。
     static func lastPriceAsync(metaID: Int, completion: @escaping (Double?) -> Void) {
-        guard let bars = engineBars(metaID: metaID) else {
-            DebugLogger.shared.log("[SimQuoteCenter] lastPriceAsync metaID=\(metaID) bars 未就绪 → nil（不兜底）")
-            completion(nil)
-            return
-        }
-        QuoteSnapshotBridge.latestPrice(bars: bars) { result in
-            switch result {
-            case .success(let v):
-                completion(v)
-            case .failure(let f):
-                DebugLogger.shared.log("[SimQuoteCenter] lastPriceAsync metaID=\(metaID) 引擎失败：\(f) → nil（不兜底）")
-                completion(nil)
-            }
+        Task { @MainActor in
+            await MarketRowCache.shared.refreshTradingQuotes(for: [metaID])
+            completion(lastPrice(metaID: metaID))
         }
     }
 
-    /// 昨收异步版：调引擎 `quote_snapshot`；未就绪 / 失败 → nil（显式空态 + 日志，不兜底）。
+    /// 昨收异步版：确保交易口径周线快照已加载后返回。
     static func prevCloseAsync(metaID: Int, completion: @escaping (Double?) -> Void) {
-        guard let bars = engineBars(metaID: metaID) else {
-            DebugLogger.shared.log("[SimQuoteCenter] prevCloseAsync metaID=\(metaID) bars 未就绪 → nil（不兜底）")
-            completion(nil)
-            return
-        }
-        QuoteSnapshotBridge.prevClose(bars: bars) { result in
-            switch result {
-            case .success(let v):
-                completion(v)
-            case .failure(let f):
-                DebugLogger.shared.log("[SimQuoteCenter] prevCloseAsync metaID=\(metaID) 引擎失败：\(f) → nil（不兜底）")
-                completion(nil)
-            }
+        Task { @MainActor in
+            await MarketRowCache.shared.refreshTradingQuotes(for: [metaID])
+            completion(prevClose(metaID: metaID))
         }
     }
 }

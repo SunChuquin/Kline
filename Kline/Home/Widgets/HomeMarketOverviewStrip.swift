@@ -48,9 +48,9 @@ struct HomeMarketOverviewStrip: View {
                 OverviewSegment(text: "跌 \(breadth.down)", color: AppColors.marketDown)
             ],
             [
-                OverviewSegment(text: "涨停 \(breadth.limitUp)", color: AppColors.marketUp),
+                OverviewSegment(text: "年涨≥9.8 \(breadth.limitUp)", color: AppColors.marketUp),
                 OverviewSegment(text: "/", color: AppColors.textSecondary),
-                OverviewSegment(text: "跌停 \(breadth.limitDown)", color: AppColors.marketDown)
+                OverviewSegment(text: "年跌≤-9.8 \(breadth.limitDown)", color: AppColors.marketDown)
             ]
         ]
     }

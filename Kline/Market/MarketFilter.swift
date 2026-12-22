@@ -40,7 +40,7 @@ extension MarketField {
                 MarketRangeOption(label: "5~3", matches: { $0 > 3 && $0 <= 5 }),
                 MarketRangeOption(label: "3~0", matches: { $0 > 0 && $0 <= 3 }),
             ]
-        // 多周涨幅（%）→ 统一用涨幅分档
+        // 多年涨幅（%）→ 统一用涨幅分档
         case .pct3d, .pct5d, .pct10d, .pct20d, .pct60d, .pctYTD:
             return Self.changePctRangeOptions
         // 成交量 / 成交额（元，按亿/万分档）
@@ -66,9 +66,9 @@ extension MarketField {
         MarketRangeOption(label: "<2", matches: { $0 <= 2 }),
     ]
 
-    /// 涨跌幅（%）分段
+    /// 年线涨跌幅（%）分段
     static let changePctOptions: [MarketRangeOption] = [
-        MarketRangeOption(label: "涨停", matches: { $0 >= 9.9 }),
+        MarketRangeOption(label: "≥9.9%", matches: { $0 >= 9.9 }),
         MarketRangeOption(label: ">7%", matches: { $0 > 7 && $0 < 9.9 }),
         MarketRangeOption(label: "7~5", matches: { $0 >= 5 && $0 <= 7 }),
         MarketRangeOption(label: "5~3", matches: { $0 >= 3 && $0 < 5 }),
@@ -77,7 +77,7 @@ extension MarketField {
         MarketRangeOption(label: "0~-3", matches: { $0 > -3 && $0 < 0 }),
         MarketRangeOption(label: "-3~-5", matches: { $0 > -5 && $0 <= -3 }),
         MarketRangeOption(label: "-5~-7", matches: { $0 >= -7 && $0 < -5 }),
-        MarketRangeOption(label: "跌停", matches: { $0 <= -9.9 }),
+        MarketRangeOption(label: "≤-9.9%", matches: { $0 <= -9.9 }),
     ]
 
     /// 涨跌额（元）分段
@@ -101,7 +101,7 @@ extension MarketField {
         MarketRangeOption(label: "<1万", matches: { $0 <= 10_000 }),
     ]
 
-    /// 多周涨幅（%）分段
+    /// 多年涨幅（%）分段
     static let changePctRangeOptions: [MarketRangeOption] = [
         MarketRangeOption(label: ">20%", matches: { $0 > 20 }),
         MarketRangeOption(label: "20~10", matches: { $0 > 10 && $0 <= 20 }),

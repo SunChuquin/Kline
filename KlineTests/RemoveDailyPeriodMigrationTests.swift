@@ -66,10 +66,10 @@ final class RemoveDailyPeriodMigrationTests: XCTestCase {
         XCTAssertNil(index.resolveID(code: "999999", name: nil))
     }
 
-    func testMarketFieldTitlesAreWeekly() {
+    func testMarketFieldTitlesAreYearly() {
         XCTAssertEqual(MarketField.latestPrice.rawValue, "latestPrice")
         XCTAssertEqual(MarketField.changePct.rawValue, "changePct")
-        XCTAssertEqual(MarketField.latestPrice.title, "周收")
-        XCTAssertEqual(MarketField.changePct.title, "周涨跌幅")
+        XCTAssertEqual(MarketField.latestPrice.title, "年收")
+        XCTAssertEqual(MarketField.changePct.title, "年涨跌幅")
     }
 }

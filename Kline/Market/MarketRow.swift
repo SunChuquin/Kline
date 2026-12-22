@@ -2,7 +2,7 @@
 //  MarketRow.swift
 //  Kline
 //
-//  单只股票一行的字段值模型（subscript 取值 + 最近 N 根周线缓存 + 格式化）。从 MarketFieldKit.swift 拆分。
+//  单只股票一行的字段值模型（subscript 取值 + 最近 N 根年线缓存 + 格式化）。从 MarketFieldKit.swift 拆分。
 //
 
 import Foundation

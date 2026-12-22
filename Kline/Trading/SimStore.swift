@@ -1907,6 +1907,7 @@ final class SimStore: ObservableObject {
                 _ = MarketRowCache.shared.row(for: meta)
             }
         }
+        await MarketRowCache.shared.refreshTradingQuotes(for: positions.map(\.metaID), force: true)
         // 条件单结算改为条件单页「立即检查」手动触发，进入模拟页不再自动结算
     }
 
