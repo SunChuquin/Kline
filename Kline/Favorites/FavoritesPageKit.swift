@@ -99,11 +99,19 @@ final class FavoritesPageModel: ObservableObject {
             .sink { [weak self] _ in self?.handleRowCacheUpdate() }
             .store(in: &cancellables)
 
-        // 分组 / 排序规则 / 库加载变化：合并到主线程下一周期重建一次表格快照
+        // 分组切换：拿新分组 id 立即重建快照，避免新标题下先闪一帧旧分组行
         fav.$selectedGroupID
             .dropFirst()
-            .sink { [weak self] _ in self?.scheduleRebuild() }
+            .sink { [weak self] gid in
+                guard let self else { return }
+                if let gid, self.tabs.contains(where: { $0.id == gid }) {
+                    self.rebuildTableRows(groupID: gid)
+                } else {
+                    self.scheduleRebuild()
+                }
+            }
             .store(in: &cancellables)
+        // 排序规则 / 库加载等变化：合并到主线程下一周期重建一次表格快照
         fav.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.scheduleRebuild() }
@@ -190,7 +198,7 @@ final class FavoritesPageModel: ObservableObject {
     }
 
     /// 重建当前分组表格快照：只预取尚未缓存的行；有排序规则时等全部行缓存就绪后再落顺序
-    private func rebuildTableRows() {
+    private func rebuildTableRows(groupID explicitGroupID: UUID? = nil) {
         guard dbm.isLoaded else {
             if !tableRows.isEmpty { tableRows = [] }
             snapshotGroupID = nil
@@ -198,7 +206,8 @@ final class FavoritesPageModel: ObservableObject {
             clearProgress()
             return
         }
-        let groupID = currentGroup.id
+        let groupID = explicitGroupID ?? currentGroup.id
+        let sameGroup = snapshotGroupID == groupID
         snapshotGroupID = groupID
         let raw = rowCache.rows(for: items(groupID: groupID), prefetch: true)
         let base = partitionPinned(raw, groupID: groupID)
@@ -214,7 +223,8 @@ final class FavoritesPageModel: ObservableObject {
         if colCfg.sortRule(for: .favorites) != nil {
             if allReady {
                 sortPending = false
-                applyTableRows(sortedRows(from: raw, groupID: groupID), animated: !tableRows.isEmpty)
+                applyTableRows(sortedRows(from: raw, groupID: groupID),
+                               animated: sameGroup && !tableRows.isEmpty)
                 finishProgressIfNeeded()
             } else {
                 sortPending = true
