@@ -76,6 +76,8 @@ struct ProfileDetailView: View {
     @State private var showLayoutEditor = false
     /// Python 引擎实验室（Phase-0 调试页；引擎不进 IPA，按需下载加载，不点不动作）
     @State private var showPythonLab = false
+    /// 通达信数据生成耗时测试（首次生成 / 增量更新）
+    @State private var showTdxParserBench = false
     /// 行情指数卡片样张（临时视觉验收页；接入真实数据后移除）
     @State private var showIndexCardGallery = false
     /// 联机同步（局域网设备间同步，全屏 overlay）
@@ -136,6 +138,12 @@ struct ProfileDetailView: View {
             // Python 引擎实验室：全屏页面（铺满，无遮罩），关闭走页内「返回」
             if showPythonLab {
                 ZStack { PythonEngineLabView(onClose: { showPythonLab = false }) }
+                    .transition(.opacity)
+                    .zIndex(1000)
+            }
+            // 通达信数据生成耗时测试：全屏页面（铺满，无遮罩），关闭走页内「返回」
+            if showTdxParserBench {
+                ZStack { TdxParserBenchView(onClose: { showTdxParserBench = false }) }
                     .transition(.opacity)
                     .zIndex(1000)
             }
@@ -416,12 +424,23 @@ struct ProfileDetailView: View {
             settingsCard("调试入口") {
                 linkRow("Python 引擎实验室") { showPythonLab = true }
                 insetDivider
+                linkRow("通达信数据生成耗时测试", identifier: "profile.tdxParserBench.entry") {
+                    showThemePanel = false
+                    showFormulaCenter = false
+                    showLayoutEditor = false
+                    showPythonLab = false
+                    showLANSync = false
+                    showIndexCardGallery = false
+                    showTdxParserBench = true
+                }
+                insetDivider
                 linkRow("行情卡片样张（临时）", identifier: "profile.indexCardGallery.entry") {
                     // 与原实现一致：打开样张前先关掉其它浮层
                     showThemePanel = false
                     showFormulaCenter = false
                     showLayoutEditor = false
                     showPythonLab = false
+                    showTdxParserBench = false
                     showLANSync = false
                     showIndexCardGallery = true
                 }

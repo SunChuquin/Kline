@@ -1326,10 +1326,15 @@ enum RootRunner {
     /// 用于 spawn opener 这类“与 App 生命周期无关、须在 App 被终止后依然存活”的守护。
     @discardableResult
     static func spawnDetached(executable: String, arguments: [String] = []) -> Int32 {
+        spawnDetachedPID(executable: executable, arguments: arguments).sr
+    }
+
+    /// 同 spawnDetached，但同时返回子进程 pid（供调用方轮询存活状态）。
+    static func spawnDetachedPID(executable: String, arguments: [String] = []) -> (sr: Int32, pid: pid_t) {
         typealias SpawnFn = @convention(c) (UnsafeMutablePointer<pid_t>?, UnsafePointer<CChar>?, OpaquePointer?, OpaquePointer?, UnsafePointer<UnsafeMutablePointer<CChar>?>?, UnsafePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
         typealias AttrFn = @convention(c) (OpaquePointer) -> Int32
         guard let spawnFn: SpawnFn = load("posix_spawn"),
-              let attrInit: AttrFn = load("posix_spawnattr_init") else { return -100 }
+              let attrInit: AttrFn = load("posix_spawnattr_init") else { return (-100, 0) }
 
         var args = arguments
         args.insert(executable, at: 0)
@@ -1350,8 +1355,7 @@ enum RootRunner {
         let sr = spawnFn(&pid, executable, nil, OpaquePointer(attr), argv, nil)
         // 不回读、不 waitpid：让子进程（opener）独立存活，成为孤儿由 launchd 收养。
         DebugLogger.shared.log("spawnDetached \(executable) args=\(arguments) => sr=\(sr) pid=\(pid)")
-        _ = pid
-        return sr
+        return (sr, pid)
     }
 
     /// 阻塞读满 fd 到 Data（子进程退出/EOF 结束）。
