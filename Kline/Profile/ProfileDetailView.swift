@@ -78,6 +78,8 @@ struct ProfileDetailView: View {
     @State private var showPythonLab = false
     /// 通达信数据生成耗时测试（首次生成 / 增量更新）
     @State private var showTdxParserBench = false
+    /// 行情主库周更（CNB 周更主库下载 / 校验 / 原子替换）
+    @State private var showCnbWeeklySync = false
     /// 行情指数卡片样张（临时视觉验收页；接入真实数据后移除）
     @State private var showIndexCardGallery = false
     /// 联机同步（局域网设备间同步，全屏 overlay）
@@ -144,6 +146,12 @@ struct ProfileDetailView: View {
             // 通达信数据生成耗时测试：全屏页面（铺满，无遮罩），关闭走页内「返回」
             if showTdxParserBench {
                 ZStack { TdxParserBenchView(onClose: { showTdxParserBench = false }) }
+                    .transition(.opacity)
+                    .zIndex(1000)
+            }
+            // 行情主库周更（CNB）：全屏页面（铺满，无遮罩），关闭走页内「返回」
+            if showCnbWeeklySync {
+                ZStack { CnbWeeklySyncView(onClose: { showCnbWeeklySync = false }) }
                     .transition(.opacity)
                     .zIndex(1000)
             }
@@ -431,7 +439,19 @@ struct ProfileDetailView: View {
                     showPythonLab = false
                     showLANSync = false
                     showIndexCardGallery = false
+                    showCnbWeeklySync = false
                     showTdxParserBench = true
+                }
+                insetDivider
+                linkRow("行情主库周更（CNB）", identifier: "profile.cnbWeeklySync.entry") {
+                    showThemePanel = false
+                    showFormulaCenter = false
+                    showLayoutEditor = false
+                    showPythonLab = false
+                    showLANSync = false
+                    showIndexCardGallery = false
+                    showTdxParserBench = false
+                    showCnbWeeklySync = true
                 }
                 insetDivider
                 linkRow("行情卡片样张（临时）", identifier: "profile.indexCardGallery.entry") {
@@ -441,6 +461,7 @@ struct ProfileDetailView: View {
                     showLayoutEditor = false
                     showPythonLab = false
                     showTdxParserBench = false
+                    showCnbWeeklySync = false
                     showLANSync = false
                     showIndexCardGallery = true
                 }

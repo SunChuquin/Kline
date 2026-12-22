@@ -1,0 +1,965 @@
+//
+//  CnbWeeklySync.swift
+//  Kline
+//
+//  CNB 周更主库下载链路（CNB 仓库 sunchuquin/kline-data / 分支 tdx-data / tdx 目录）：
+//  1) 拉取 manifest.json 并与本地主库交易日比对（只升不降：trade_date > 本地交易日才提示更新）；
+//  2) 按分片顺序下载 gzip 流片段（流式校验单片 sha256，同时用 Compression 解压到 staged 主库）；
+//  3) 校验压缩流整体 sha256 / 解压后大小与 original_sha256；
+//  4) 打开 staged 主库做 SQLite integrity_check + 必需表/列/行数校验；
+//  5) 回主线程原子替换 Documents/tdx.db（旧库备份 tdx.db.bak），重开并重载 metaList，
+//     刷新自选/模拟交易/训练/行情缓存（meta.id 重排时自动重锚），协调 tdx_live.db 叠加冲突；
+//  6) 统一自增 dataVersion 驱动全 App 热刷新。
+//
+
+import Foundation
+import SQLite3
+import CryptoKit
+import Compression
+
+// MARK: - 文案错误
+
+nonisolated struct CnbSyncError: Error, LocalizedError, Sendable {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+// MARK: - 清单模型
+
+nonisolated struct CnbWeeklyManifest: Decodable, Sendable {
+    nonisolated struct SourceInfo: Decodable, Sendable {
+        let url: String?
+        let bytes: Int64?
+        let sha256: String?
+    }
+
+    nonisolated struct ParserInfo: Decodable, Sendable {
+        let impl: String?
+        let mode: String?
+        let metaCount: Int?
+        let rows: [String: Int]?
+
+        enum CodingKeys: String, CodingKey {
+            case impl, mode, rows
+            case metaCount = "meta_count"
+        }
+    }
+
+    nonisolated struct ChunkInfo: Decodable, Sendable {
+        let file: String
+        let bytes: Int64
+        let sha256: String
+    }
+
+    nonisolated struct DBInfo: Decodable, Sendable {
+        let file: String
+        let originalBytes: Int64
+        let originalSHA256: String
+        let compression: String
+        let compressedBytes: Int64
+        let compressedSHA256: String
+        let chunks: [ChunkInfo]
+
+        enum CodingKeys: String, CodingKey {
+            case file, compression, chunks
+            case originalBytes = "original_bytes"
+            case originalSHA256 = "original_sha256"
+            case compressedBytes = "compressed_bytes"
+            case compressedSHA256 = "compressed_sha256"
+        }
+    }
+
+    let schema: Int
+    let channel: String
+    let tradeDate: Int
+    let generatedAt: Int?
+    let generatedAtISO: String?
+    let source: [String: SourceInfo]?
+    let parser: ParserInfo?
+    let db: DBInfo
+    let status: String?
+
+    enum CodingKeys: String, CodingKey {
+        case schema, channel, source, parser, db, status
+        case tradeDate = "trade_date"
+        case generatedAt = "generated_at"
+        case generatedAtISO = "generated_at_iso"
+    }
+}
+
+// MARK: - 同步服务
+
+nonisolated enum CnbWeeklySync {
+
+    static let manifestURLString = "https://cnb.cool/sunchuquin/kline-data/-/git/raw/tdx-data/tdx/manifest.json"
+    static let baseURLString = "https://cnb.cool/sunchuquin/kline-data/-/git/raw/tdx-data/tdx/"
+
+    static let appliedTradeDateKey = "kline.cnbweekly.appliedTradeDate"
+    static let appliedGeneratedAtKey = "kline.cnbweekly.appliedGeneratedAt"
+
+    private static let workQueue = DispatchQueue(label: "com.sunck.kline.cnb.weekly.sync",
+                                                 qos: .userInitiated)
+
+    nonisolated struct LocalState: Sendable {
+        let tradeDate: Int
+        let storedTradeDate: Int
+        let metaMaxLastDate: Int
+        let metaCount: Int
+        let dbBytes: Int64
+        let path: String
+    }
+
+    nonisolated struct UpdateSummary: Sendable {
+        let tradeDate: Int
+        let metaCount: Int
+        let elapsed: TimeInterval
+        let liveRemoved: Bool
+    }
+
+    private static var workDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CnbWeeklySync", isDirectory: true)
+    }
+
+    static var stagedDBPath: String {
+        workDir.appendingPathComponent("tdx.db.staged").path
+    }
+
+    // MARK: - 本地状态
+
+    /// 读取当前 Documents/tdx.db 的交易日（优先 UserDefaults 中记录的上次周更 trade_date，
+    /// 与 meta.max(last_date) 取大者，兼容外部整库替换）与标的数量/文件大小。
+    static func readLocalState() -> LocalState? {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let path = docs.appendingPathComponent("tdx.db").path
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path) else { return nil }
+        let size = ((try? fm.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0
+
+        var metaCount = 0
+        var maxLastDate = 0
+        var handle: OpaquePointer?
+        if sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let h = handle {
+            defer { sqlite3_close(h) }
+            sqlite3_busy_timeout(h, 1500)
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(h, "SELECT COUNT(*), COALESCE(MAX(last_date), 0) FROM meta;",
+                                  -1, &stmt, nil) == SQLITE_OK {
+                if sqlite3_step(stmt) == SQLITE_ROW {
+                    metaCount = Int(sqlite3_column_int64(stmt, 0))
+                    maxLastDate = Int(sqlite3_column_int64(stmt, 1))
+                }
+                sqlite3_finalize(stmt)
+            }
+        } else if handle != nil {
+            sqlite3_close(handle)
+        }
+
+        let stored = UserDefaults.standard.integer(forKey: appliedTradeDateKey)
+        let tradeDate = max(stored, maxLastDate)
+        return LocalState(tradeDate: tradeDate, storedTradeDate: stored,
+                          metaMaxLastDate: maxLastDate, metaCount: metaCount,
+                          dbBytes: size, path: path)
+    }
+
+    // MARK: - 清单拉取与校验
+
+    static func fetchManifest(completion: @escaping (Result<CnbWeeklyManifest, String>) -> Void) {
+        guard let url = URL(string: manifestURLString) else {
+            completion(.failure("manifest URL 非法"))
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.httpMethod = "GET"
+        req.setValue("Kline-iOS", forHTTPHeaderField: "User-Agent")
+        let session = URLSession(configuration: .ephemeral)
+        session.dataTask(with: req) { data, resp, err in
+            session.finishTasksAndInvalidate()
+            let result: Result<CnbWeeklyManifest, String>
+            if let err = err {
+                result = .failure("网络错误：\(err.localizedDescription)")
+            } else {
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                if (200..<300).contains(status), let data = data {
+                    do {
+                        let manifest = try JSONDecoder().decode(CnbWeeklyManifest.self, from: data)
+                        try validate(manifest)
+                        result = .success(manifest)
+                    } catch let e as CnbSyncError {
+                        result = .failure(e.message)
+                    } catch {
+                        result = .failure("manifest 解析失败：\(error.localizedDescription)")
+                    }
+                } else {
+                    let snippet = data.map { String(decoding: $0.prefix(120), as: UTF8.self) } ?? ""
+                    let clean = snippet.replacingOccurrences(of: "\n", with: " ")
+                        .replacingOccurrences(of: "\r", with: " ")
+                    result = .failure("HTTP \(status)" + (clean.isEmpty ? "" : "：\(clean)"))
+                }
+            }
+            switch result {
+            case .success(let m):
+                DebugLogger.shared.log("[CNB周更] manifest 获取成功：trade_date=\(m.tradeDate) · meta=\(m.parser?.metaCount ?? 0) 只 · 压缩=\(formatBytes(m.db.compressedBytes)) · 分片=\(m.db.chunks.count)")
+            case .failure(let msg):
+                DebugLogger.shared.log("[CNB周更] manifest 获取失败：\(msg)")
+            }
+            DispatchQueue.main.async { completion(result) }
+        }.resume()
+    }
+
+    private static func validate(_ m: CnbWeeklyManifest) throws {
+        guard m.schema == 1 else { throw CnbSyncError("manifest schema 不支持：\(m.schema)") }
+        guard m.channel == "tdx-weekly" else { throw CnbSyncError("manifest channel 不符：\(m.channel)") }
+        if let status = m.status, !status.isEmpty, status != "ok" {
+            throw CnbSyncError("manifest status=\(status)（生产流水线未成功，拒绝更新）")
+        }
+        guard m.tradeDate > 10_000_000 else { throw CnbSyncError("manifest trade_date 非法：\(m.tradeDate)") }
+        let db = m.db
+        guard db.file == "tdx.db" else { throw CnbSyncError("manifest db.file 不符：\(db.file)") }
+        guard db.compression.lowercased() == "gzip" else {
+            throw CnbSyncError("manifest compression 不支持：\(db.compression)")
+        }
+        guard db.originalBytes > 0 else { throw CnbSyncError("manifest original_bytes 非法") }
+        guard db.originalSHA256.count == 64, isHex(db.originalSHA256) else {
+            throw CnbSyncError("manifest original_sha256 非法")
+        }
+        guard db.compressedBytes > 0, db.compressedBytes < 600_000_000 else {
+            throw CnbSyncError("manifest compressed_bytes 异常：\(db.compressedBytes)")
+        }
+        guard db.compressedSHA256.count == 64, isHex(db.compressedSHA256) else {
+            throw CnbSyncError("manifest compressed_sha256 非法")
+        }
+        guard !db.chunks.isEmpty else { throw CnbSyncError("manifest 未声明任何分片") }
+        var total: Int64 = 0
+        for c in db.chunks {
+            guard !c.file.isEmpty, !c.file.contains("/"), !c.file.contains("..") else {
+                throw CnbSyncError("manifest 分片文件名非法：\(c.file)")
+            }
+            guard c.bytes > 0 else { throw CnbSyncError("manifest 分片大小非法：\(c.file)") }
+            guard c.sha256.count == 64, isHex(c.sha256) else {
+                throw CnbSyncError("manifest 分片 sha256 非法：\(c.file)")
+            }
+            total += c.bytes
+        }
+        guard total == db.compressedBytes else {
+            throw CnbSyncError("manifest 分片总大小（\(total)）与 compressed_bytes（\(db.compressedBytes)）不一致")
+        }
+    }
+
+    private static func isHex(_ s: String) -> Bool {
+        s.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "0123456789abcdefABCDEF").contains($0) }
+    }
+
+    // MARK: - 更新主流程
+
+    static func performUpdate(manifest m: CnbWeeklyManifest,
+                              log: @escaping (String) -> Void,
+                              progress: @escaping (_ fraction: Double, _ text: String) -> Void,
+                              completion: @escaping (Result<UpdateSummary, String>) -> Void) {
+        workQueue.async {
+            let startedAt = Date()
+            do {
+                try runPrepare(manifest: m, log: log, progress: progress)
+                DispatchQueue.main.async {
+                    applyReplacement(manifest: m, startedAt: startedAt,
+                                     log: log, progress: progress, completion: completion)
+                }
+            } catch {
+                cleanupStaged()
+                let msg = (error as? CnbSyncError)?.message ?? error.localizedDescription
+                postLog(log, "更新失败：\(msg)")
+                DispatchQueue.main.async { completion(.failure(msg)) }
+            }
+        }
+    }
+
+    /// 后台：磁盘检查 → 分片流式下载/解压 → 压缩/原始哈希校验 → SQLite 完整性/契约校验（产物为 staged 文件）
+    private static func runPrepare(manifest m: CnbWeeklyManifest,
+                                   log: @escaping (String) -> Void,
+                                   progress: @escaping (Double, String) -> Void) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        cleanupStaged()
+
+        let free = freeDiskBytes()
+        let need = m.db.originalBytes + 128 * 1024 * 1024
+        postLog(log, "磁盘空间：可用 \(formatBytes(free))，至少需要 \(formatBytes(need))（解压后 \(formatBytes(m.db.originalBytes)) + 余量）")
+        guard free >= need else {
+            throw CnbSyncError("磁盘空间不足：可用 \(formatBytes(free))，至少需要 \(formatBytes(need))")
+        }
+
+        postProgress(progress, 0.03, "准备下载主库（\(m.db.chunks.count) 片 / 压缩 \(formatBytes(m.db.compressedBytes))）…")
+
+        let decoder = try GzipStreamDecoder(outputPath: stagedDBPath)
+        defer { decoder.destroy() }
+        let sink = GzipChunkSink(decoder: decoder, compressedBytes: m.db.compressedBytes)
+
+        var completedBytes: Int64 = 0
+        for (idx, chunk) in m.db.chunks.enumerated() {
+            guard let url = URL(string: baseURLString + chunk.file) else {
+                throw CnbSyncError("分片 URL 非法：\(chunk.file)")
+            }
+            let chunkIndex = idx + 1
+            let chunkStart = completedBytes
+            postLog(log, "下载分片 \(chunkIndex)/\(m.db.chunks.count)：\(chunk.file)（\(formatBytes(chunk.bytes))）")
+            let onData: (Data) throws -> Void = { data in
+                try sink.consume(data)
+            }
+            let onProgress: (Int64) -> Void = { received in
+                let done = min(m.db.compressedBytes, chunkStart + received)
+                let ratio = m.db.compressedBytes > 0 ? Double(done) / Double(m.db.compressedBytes) : 0
+                let frac = 0.05 + 0.75 * ratio
+                let text = String(format: "下载并解压分片 %d/%d：%@ / %@（%d%%）",
+                                  chunkIndex, m.db.chunks.count,
+                                  formatBytes(done), formatBytes(m.db.compressedBytes),
+                                  Int(ratio * 100))
+                postProgress(progress, frac, text)
+            }
+            try downloadChunk(url: url, expectedBytes: chunk.bytes,
+                              onData: onData, onProgress: onProgress)
+            try sink.finishChunk(expectedBytes: chunk.bytes, expectedSHA: chunk.sha256)
+            completedBytes += chunk.bytes
+            postLog(log, "分片 \(chunkIndex)/\(m.db.chunks.count) 下载完成，chunk sha256 校验通过")
+        }
+
+        if m.db.compressedSHA256.count == 64 {
+            let compressedDigest = sink.finalizeCompressedDigest()
+            guard compressedDigest == m.db.compressedSHA256.lowercased() else {
+                throw CnbSyncError("压缩流整体 sha256 不符（期望 \(m.db.compressedSHA256.prefix(12))…，实际 \(compressedDigest.prefix(12))…）")
+            }
+            postLog(log, "压缩流整体 sha256 校验通过")
+        }
+
+        postProgress(progress, 0.82, "gzip 解压收尾并校验原始主库…")
+        postLog(log, "所有分片完成，收尾解压并校验 original_sha256…")
+        // finish 内部会关闭写句柄；defer destroy 负责释放流与缓冲区
+        let (decodedBytes, decodedSHA) = try decoder.finish()
+        guard decodedBytes == m.db.originalBytes else {
+            throw CnbSyncError("解压后主库大小不符：期望 \(m.db.originalBytes) B，实际 \(decodedBytes) B")
+        }
+        guard decodedSHA.lowercased() == m.db.originalSHA256.lowercased() else {
+            throw CnbSyncError("解压后主库 original_sha256 不符（期望 \(m.db.originalSHA256.prefix(12))…，实际 \(decodedSHA.prefix(12))…）")
+        }
+        postLog(log, "解压完成：\(formatBytes(decodedBytes))，original_sha256 校验通过")
+
+        try validateStagedDatabase(path: stagedDBPath, manifest: m, log: log, progress: progress)
+    }
+
+    // MARK: - 主线程应用替换与热刷新
+
+    @MainActor
+    private static func applyReplacement(manifest m: CnbWeeklyManifest,
+                                         startedAt: Date,
+                                         log: @escaping (String) -> Void,
+                                         progress: @escaping (Double, String) -> Void,
+                                         completion: @escaping (Result<UpdateSummary, String>) -> Void) {
+        postProgress(progress, 0.94, "原子替换主库（旧库备份 tdx.db.bak）…")
+        postLog(log, "开始原子替换主库：关闭旧连接 → 备份 tdx.db.bak → 换入新库 → 重开")
+        DatabaseManager.shared.replaceMainDatabase(stagedPath: stagedDBPath, tradeDate: m.tradeDate) { result in
+            switch result {
+            case .failure(let msg):
+                cleanupStaged()
+                postLog(log, "替换主库失败：\(msg)")
+                completion(.failure(msg))
+            case .success(let metaCount):
+                UserDefaults.standard.set(m.tradeDate, forKey: appliedTradeDateKey)
+                if let g = m.generatedAt {
+                    UserDefaults.standard.set(g, forKey: appliedGeneratedAtKey)
+                }
+                postLog(log, "新主库已重开并重载 meta：\(metaCount) 只；旧主库备份为 Documents/tdx.db.bak")
+
+                // 1) 各 Store 按 file / code 重译或重锚（主库全量重建可能导致 meta.id 重排）
+                FavoritesStore.shared.reloadMetaMapsAfterMainDBReplace()
+                SimStore.shared.reanchorAfterMainDBReplace()
+                TrainingStore.shared.reanchorMetaIDs()
+                MarketRowCache.shared.resetAfterMainDBReplace()
+                remapDetailRouter(metaList: DatabaseManager.shared.metaList)
+                postLog(log, "已刷新自选 / 模拟交易 / 训练 / 行情缓存（metaID 重排自动重锚）")
+
+                // 2) 增量库叠加冲突处理，再统一发 dataVersion 热刷新
+                reconcileLiveOverlay(manifest: m, log: log) { liveRemoved in
+                    DatabaseManager.shared.notifyMainDBContentChanged()
+                    let elapsed = Date().timeIntervalSince(startedAt)
+                    postProgress(progress, 1.0, "更新完成")
+                    postLog(log, String(format: "主库周更完成：交易日 %d · %d 只 · 耗时 %.1f 秒%@",
+                                        m.tradeDate, metaCount, elapsed,
+                                        liveRemoved ? " · 已清理旧增量库" : ""))
+                    completion(.success(UpdateSummary(tradeDate: m.tradeDate, metaCount: metaCount,
+                                                      elapsed: elapsed, liveRemoved: liveRemoved)))
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func remapDetailRouter(metaList: [MetaItem]) {
+        var byFile: [String: MetaItem] = [:]
+        byFile.reserveCapacity(metaList.count)
+        for m in metaList { byFile[m.file] = m }
+        let router = DetailRouter.shared
+        if let cur = router.item, let next = byFile[cur.file] {
+            router.item = next
+        }
+        let remapped = router.navItems.compactMap { byFile[$0.file] }
+        if !remapped.isEmpty { router.navItems = remapped }
+        if let cur = router.item,
+           let idx = router.navItems.firstIndex(where: { $0.file == cur.file }) {
+            router.navIndex = idx
+        }
+    }
+
+    /// 增量库冲突处理：新主库已覆盖到 trade_date，旧增量库若最新日期未超过新主库则清理（否则旧值会覆盖新主库）；
+    /// 若增量库确实更新（最新日期 > 新主库交易日）则保留并继续按「live 覆盖 main」叠加。
+    @MainActor
+    private static func reconcileLiveOverlay(manifest m: CnbWeeklyManifest,
+                                             log: @escaping (String) -> Void,
+                                             done: @escaping (Bool) -> Void) {
+        guard LiveDataStore.shared.isAvailable else {
+            done(false)
+            return
+        }
+        let liveLatest = LiveDataStore.shared.status.latestDate
+        if liveLatest > m.tradeDate {
+            postLog(log, "增量库最新交易日 \(liveLatest) 晚于新主库 \(m.tradeDate)，保留增量库继续叠加")
+            done(false)
+            return
+        }
+        postLog(log, "增量库最新交易日 \(liveLatest <= 0 ? "未知" : String(liveLatest)) 未超过新主库 \(m.tradeDate)，清理旧增量库避免覆盖新主库")
+        LiveDataStore.shared.removeOverlayAfterMainDBReplaced { removed in
+            if removed.isEmpty {
+                postLog(log, "增量库无需清理")
+            } else {
+                postLog(log, "已清理增量库：\(removed.joined(separator: ", "))")
+            }
+            done(!removed.isEmpty)
+        }
+    }
+
+    // MARK: - 分片下载（流式，数据直接喂给解压/哈希）
+
+    private static func downloadChunk(url: URL,
+                                      expectedBytes: Int64,
+                                      onData: @escaping (Data) throws -> Void,
+                                      onProgress: @escaping (Int64) -> Void) throws {
+        let sem = DispatchSemaphore(value: 0)
+        let box = CnbResultBox<Result<Void, CnbSyncError>>()
+        let downloader = ChunkDownloader(url: url, expectedBytes: expectedBytes,
+                                         onData: onData, onProgress: onProgress) { err in
+            if let err = err {
+                box.set(.failure(CnbSyncError(err)))
+            } else {
+                box.set(.success(()))
+            }
+            sem.signal()
+        }
+        downloader.start()
+        withExtendedLifetime(downloader) { sem.wait() }
+        guard let result = box.get() else {
+            throw CnbSyncError("分片下载未返回结果")
+        }
+        if case .failure(let e) = result {
+            throw e
+        }
+    }
+
+    // MARK: - staged 主库校验
+
+    private static func validateStagedDatabase(path: String, manifest m: CnbWeeklyManifest,
+                                               log: @escaping (String) -> Void,
+                                               progress: @escaping (Double, String) -> Void) throws {
+        postLog(log, "校验 SQLite 完整性（PRAGMA integrity_check）…")
+        var handle: OpaquePointer?
+        let rc = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil)
+        guard rc == SQLITE_OK, let db = handle else {
+            if handle != nil { sqlite3_close(handle) }
+            throw CnbSyncError("无法打开解压后的主库（rc=\(rc)）")
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 5000)
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA integrity_check;", -1, &stmt, nil) == SQLITE_OK else {
+            throw CnbSyncError("integrity_check 准备失败：\(String(cString: sqlite3_errmsg(db)))")
+        }
+        var checkRows: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 0) { checkRows.append(String(cString: c)) }
+        }
+        sqlite3_finalize(stmt)
+        guard checkRows.count == 1, checkRows[0].lowercased() == "ok" else {
+            throw CnbSyncError("SQLite integrity_check 失败：\(checkRows.prefix(3).joined(separator: "; "))")
+        }
+
+        let requiredTables = ["meta", "weekly", "monthly", "quarterly", "yearly"]
+        for t in requiredTables {
+            guard hasTable(db, name: t) else { throw CnbSyncError("新主库缺少表：\(t)") }
+        }
+        for col in ["id", "file", "code", "name", "type", "first_date", "last_date"] {
+            guard hasColumn(db, table: "meta", column: col) else {
+                throw CnbSyncError("新主库 meta 缺少列：\(col)")
+            }
+        }
+        for t in ["weekly", "monthly", "quarterly", "yearly"] {
+            for col in ["meta_id", "date", "open", "high", "low", "close", "vol", "amo"] {
+                guard hasColumn(db, table: t, column: col) else {
+                    throw CnbSyncError("新主库 \(t) 缺少列：\(col)")
+                }
+            }
+        }
+
+        let metaCount = countRows(db, table: "meta")
+        guard metaCount > 0 else { throw CnbSyncError("新主库 meta 为空") }
+        if let expected = m.parser?.metaCount, expected > 0, metaCount != expected {
+            throw CnbSyncError("meta 行数不符：清单声明 \(expected)，实际 \(metaCount)")
+        }
+        if let rows = m.parser?.rows {
+            for t in ["weekly", "monthly", "quarterly", "yearly"] {
+                if let expected = rows[t], expected > 0 {
+                    let actual = countRows(db, table: t)
+                    guard actual == expected else {
+                        throw CnbSyncError("\(t) 行数不符：清单声明 \(expected)，实际 \(actual)")
+                    }
+                }
+            }
+        }
+        postLog(log, "SQLite 校验通过：integrity_check=ok · meta=\(metaCount) 只 · 四张周期表行数与清单一致")
+        postProgress(progress, 0.92, "主库完整性校验通过（meta \(metaCount) 只）")
+    }
+
+    private static func hasTable(_ db: OpaquePointer, name: String) -> Bool {
+        var stmt: OpaquePointer?
+        let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT)
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
+    private static func hasColumn(_ db: OpaquePointer, table: String, column: String) -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK else {
+            return false
+        }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 1), String(cString: c) == column { return true }
+        }
+        return false
+    }
+
+    private static func countRows(_ db: OpaquePointer, table: String) -> Int {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM \(table);", -1, &stmt, nil) == SQLITE_OK else {
+            return -1
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return -1 }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
+    // MARK: - 回调 / 工具
+
+    private static func postLog(_ log: @escaping (String) -> Void, _ message: String) {
+        DebugLogger.shared.log("[CNB周更] \(message)")
+        DispatchQueue.main.async { log(message) }
+    }
+
+    private static func postProgress(_ progress: @escaping (Double, String) -> Void,
+                                     _ fraction: Double, _ text: String) {
+        let f = min(1.0, max(0.0, fraction))
+        DispatchQueue.main.async { progress(f, text) }
+    }
+
+    static func cleanupStaged() {
+        let fm = FileManager.default
+        for path in [stagedDBPath, stagedDBPath + "-wal", stagedDBPath + "-shm", stagedDBPath + "-journal"] {
+            if fm.fileExists(atPath: path) { try? fm.removeItem(atPath: path) }
+        }
+    }
+
+    static func freeDiskBytes() -> Int64 {
+        guard let attrs = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()),
+              let n = attrs[.systemFreeSize] as? NSNumber else { return 0 }
+        return n.int64Value
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        formatBytes(Double(bytes))
+    }
+
+    static func formatBytes(_ bytes: Double) -> String {
+        if bytes >= 1_000_000_000 {
+            return String(format: "%.2f GB", bytes / 1_000_000_000)
+        }
+        if bytes >= 1_000_000 {
+            return String(format: "%.1f MB", bytes / 1_000_000)
+        }
+        if bytes >= 1_000 {
+            return String(format: "%.1f KB", bytes / 1_000)
+        }
+        return String(format: "%.0f B", bytes)
+    }
+}
+
+// MARK: - 线程安全结果盒
+
+private nonisolated final class CnbResultBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T?
+    func set(_ v: T) { lock.lock(); value = v; lock.unlock() }
+    func get() -> T? { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+// MARK: - gzip 头解析
+
+private nonisolated enum GzipHeaderParser {
+    /// 返回 gzip 头总长度；数据不足返回 nil；非法返回错误。
+    static func parse(_ data: Data) throws -> Int? {
+        let b = [UInt8](data)
+        guard b.count >= 10 else { return nil }
+        guard b[0] == 0x1f, b[1] == 0x8b, b[2] == 0x08 else {
+            throw CnbSyncError("解压失败：非 gzip 数据（魔数/压缩方法不符）")
+        }
+        let flg = b[3]
+        var i = 10
+        if flg & 0x04 != 0 {                 // FEXTRA
+            guard b.count >= i + 2 else { return nil }
+            let xlen = Int(b[i]) | (Int(b[i + 1]) << 8)
+            i += 2
+            guard b.count >= i + xlen else { return nil }
+            i += xlen
+        }
+        if flg & 0x08 != 0 {                 // FNAME
+            while true {
+                guard i < b.count else { return nil }
+                let c = b[i]; i += 1
+                if c == 0 { break }
+            }
+        }
+        if flg & 0x10 != 0 {                 // FCOMMENT
+            while true {
+                guard i < b.count else { return nil }
+                let c = b[i]; i += 1
+                if c == 0 { break }
+            }
+        }
+        if flg & 0x02 != 0 {                 // FHCRC
+            guard b.count >= i + 2 else { return nil }
+            i += 2
+        }
+        return i
+    }
+}
+
+// MARK: - 流式 gzip 解压写入器（Compression COMPRESSION_ZLIB = raw deflate）
+
+private nonisolated final class GzipStreamDecoder {
+    private static let outCap = 256 * 1024
+    private static let writeThreshold = 1 << 20
+
+    private let stream: UnsafeMutablePointer<compression_stream>
+    private let outBuf: UnsafeMutablePointer<UInt8>
+    private let fh: FileHandle
+    private var hasher = SHA256()
+    private var buffer = Data()
+    private var initialized = false
+    private var destroyed = false
+    private var closed = false
+    private(set) var ended = false
+    private(set) var totalWritten: Int64 = 0
+
+    init(outputPath: String) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: outputPath) { try fm.removeItem(atPath: outputPath) }
+        guard fm.createFile(atPath: outputPath, contents: nil) else {
+            throw CnbSyncError("无法创建临时主库文件（磁盘已满或不可写）")
+        }
+        guard let handle = FileHandle(forWritingTo: URL(fileURLWithPath: outputPath)) else {
+            throw CnbSyncError("无法打开临时主库写入句柄")
+        }
+        let s = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.outCap)
+        let status = compression_stream_init(s, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
+        guard status == COMPRESSION_STATUS_OK else {
+            s.deallocate()
+            buf.deallocate()
+            try? handle.close()
+            throw CnbSyncError("gzip 解压流初始化失败（status=\(status.rawValue)）")
+        }
+        self.fh = handle
+        self.stream = s
+        self.outBuf = buf
+        self.initialized = true
+        self.buffer.reserveCapacity(Self.writeThreshold)
+    }
+
+    deinit { destroy() }
+
+    func feed(_ data: Data) throws {
+        guard !data.isEmpty, !ended else { return }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            stream.pointee.src_ptr = base
+            stream.pointee.src_size = raw.count
+            try processLoop(flags: 0)
+        }
+    }
+
+    private func processLoop(flags: Int32) throws {
+        while true {
+            let beforeSrc = stream.pointee.src_size
+            stream.pointee.dst_ptr = outBuf
+            stream.pointee.dst_size = Self.outCap
+            let status = compression_stream_process(stream, flags)
+            let produced = Self.outCap - stream.pointee.dst_size
+            if produced > 0 { try emit(produced) }
+            if status == COMPRESSION_STATUS_END { ended = true; return }
+            if status == COMPRESSION_STATUS_ERROR {
+                throw CnbSyncError("gzip 解压失败（解压流错误）")
+            }
+            if flags == 0 {
+                if stream.pointee.src_size == 0 && produced < Self.outCap { return }
+                if stream.pointee.src_size > 0 && produced == 0 && stream.pointee.src_size == beforeSrc {
+                    throw CnbSyncError("gzip 解压失败（流无进展）")
+                }
+            } else {
+                if produced < Self.outCap { return }
+            }
+        }
+    }
+
+    /// 收尾（FINALIZE 冲刷残余输出），返回解压字节数与 sha256；同时关闭输出句柄
+    func finish() throws -> (bytes: Int64, sha256: String) {
+        if !ended {
+            var dummy: UInt8 = 0
+            try withUnsafePointer(to: &dummy) { ptr in
+                stream.pointee.src_ptr = ptr
+                stream.pointee.src_size = 0
+                try processLoop(flags: Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+            }
+        }
+        guard ended else {
+            throw CnbSyncError("gzip 解压未正常结束（压缩流不完整）")
+        }
+        try flushBuffer()
+        if !closed {
+            try? fh.close()
+            closed = true
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (totalWritten, digest)
+    }
+
+    private func emit(_ count: Int) throws {
+        guard count > 0 else { return }
+        let data = Data(bytes: outBuf, count: count)
+        hasher.update(data: data)
+        totalWritten += Int64(count)
+        buffer.append(data)
+        if buffer.count >= Self.writeThreshold { try flushBuffer() }
+    }
+
+    private func flushBuffer() throws {
+        guard !buffer.isEmpty else { return }
+        do {
+            try fh.write(contentsOf: buffer)
+        } catch {
+            throw CnbSyncError("写入临时主库失败：\(error.localizedDescription)")
+        }
+        buffer.removeAll(keepingCapacity: true)
+    }
+
+    func destroy() {
+        guard !destroyed else { return }
+        destroyed = true
+        if initialized { _ = compression_stream_destroy(stream) }
+        stream.deallocate()
+        outBuf.deallocate()
+        if !closed { try? fh.close() }
+    }
+}
+
+// MARK: - 分片接收器（跳过 gzip 头/尾，逐片流式校验 sha256）
+
+private nonisolated final class GzipChunkSink {
+    private let decoder: GzipStreamDecoder
+    private let inflateEndOffset: Int64
+
+    private var headerParsed = false
+    private var pendingHeader = Data()
+    private var globalConsumed: Int64 = 0
+
+    private var chunkHasher = SHA256()
+    private var chunkBytes: Int64 = 0
+    private var compressedHasher = SHA256()
+    private var compressedDigestTaken = false
+
+    init(decoder: GzipStreamDecoder, compressedBytes: Int64) {
+        self.decoder = decoder
+        self.inflateEndOffset = max(0, compressedBytes - 8)
+    }
+
+    func consume(_ data: Data) throws {
+        guard !data.isEmpty else { return }
+        chunkHasher.update(data: data)
+        compressedHasher.update(data: data)
+        chunkBytes += Int64(data.count)
+
+        if !headerParsed {
+            pendingHeader.append(data)
+            if let headerLen = try GzipHeaderParser.parse(pendingHeader) {
+                headerParsed = true
+                let total = pendingHeader.count
+                globalConsumed = Int64(total)
+                if headerLen < total {
+                    let slice = pendingHeader.subdata(in: headerLen..<total)
+                    try feedInflate(slice, startOffset: Int64(headerLen))
+                }
+                pendingHeader.removeAll(keepingCapacity: false)
+            }
+            return
+        }
+        let start = globalConsumed
+        globalConsumed += Int64(data.count)
+        try feedInflate(data, startOffset: start)
+    }
+
+    private func feedInflate(_ data: Data, startOffset: Int64) throws {
+        let endOffset = startOffset + Int64(data.count)
+        if startOffset >= inflateEndOffset { return }
+        let usableEnd = min(endOffset, inflateEndOffset)
+        let len = Int(usableEnd - startOffset)
+        guard len > 0 else { return }
+        if len == data.count {
+            try decoder.feed(data)
+        } else {
+            try decoder.feed(data.prefix(len))
+        }
+    }
+
+    func finishChunk(expectedBytes: Int64, expectedSHA: String) throws {
+        guard headerParsed else {
+            throw CnbSyncError("gzip 头解析失败（首片数据不足或格式异常）")
+        }
+        guard chunkBytes == expectedBytes else {
+            throw CnbSyncError("分片大小不符：期望 \(expectedBytes) B，实际 \(chunkBytes) B")
+        }
+        let actual = chunkHasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let expected = expectedSHA.lowercased()
+        guard actual == expected else {
+            throw CnbSyncError("分片 sha256 不符（期望 \(expected.prefix(12))…，实际 \(actual.prefix(12))…）")
+        }
+        chunkHasher = SHA256()
+        chunkBytes = 0
+    }
+
+    func finalizeCompressedDigest() -> String {
+        guard !compressedDigestTaken else { return "" }
+        compressedDigestTaken = true
+        return compressedHasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// MARK: - URLSession 分片下载器（后台串行 delegate 队列）
+
+private nonisolated final class ChunkDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let url: URL
+    private let expectedBytes: Int64
+    private let onData: (Data) throws -> Void
+    private let onProgress: (Int64) -> Void
+    private let onFinish: (String?) -> Void
+
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var statusCode = -1
+    private var received: Int64 = 0
+    private var failure: String?
+    private var lastReportAt = Date.distantPast
+    private var lastReportBytes: Int64 = 0
+
+    init(url: URL, expectedBytes: Int64,
+         onData: @escaping (Data) throws -> Void,
+         onProgress: @escaping (Int64) -> Void,
+         onFinish: @escaping (String?) -> Void) {
+        self.url = url
+        self.expectedBytes = expectedBytes
+        self.onData = onData
+        self.onProgress = onProgress
+        self.onFinish = onFinish
+    }
+
+    func start() {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 900
+        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
+        session = s
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.httpMethod = "GET"
+        req.setValue("Kline-iOS", forHTTPHeaderField: "User-Agent")
+        let t = s.dataTask(with: req)
+        task = t
+        t.resume()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+        statusCode = code
+        if (200..<300).contains(code) {
+            completionHandler(.allow)
+        } else {
+            failure = "HTTP \(code)"
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil else { return }
+        received += Int64(data.count)
+        if received > expectedBytes {
+            failure = "分片大小超出清单声明（> \(expectedBytes) B）"
+            dataTask.cancel()
+            return
+        }
+        do {
+            try onData(data)
+        } catch {
+            failure = (error as? CnbSyncError)?.message ?? error.localizedDescription
+            dataTask.cancel()
+            return
+        }
+        let now = Date()
+        if now.timeIntervalSince(lastReportAt) >= 0.2 || received - lastReportBytes >= 2_000_000 {
+            lastReportAt = now
+            lastReportBytes = received
+            onProgress(received)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if failure == nil {
+            if let error = error {
+                let ns = error as NSError
+                if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                    failure = "下载被取消"
+                } else {
+                    failure = "下载失败：\(error.localizedDescription)"
+                }
+            } else if !(200..<300).contains(statusCode) {
+                failure = "HTTP \(statusCode)"
+            } else if received != expectedBytes {
+                failure = "分片大小不符（期望 \(expectedBytes) B，收到 \(received) B）"
+            }
+        }
+        onProgress(received)
+        session.finishTasksAndInvalidate()
+        onFinish(failure)
+    }
+}

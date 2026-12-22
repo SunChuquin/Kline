@@ -252,6 +252,31 @@ final class LiveDataStore: ObservableObject {
         }
     }
 
+    /// 主库周更覆盖到最新后丢弃旧增量库（其数据已被新主库覆盖）：关闭连接 + 删除文件 + 降级刷新状态，
+    /// 但**不发 reload 事件**——由主库替换流程统一自增 dataVersion，避免重复触发全 App 刷新。
+    /// completion 在主线程回调（被删除的文件名列表）。
+    func removeOverlayAfterMainDBReplaced(completion: (([String]) -> Void)? = nil) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self._closeLocked()
+            let fm = FileManager.default
+            let dbPath = Self.writableDBPath
+            let candidates = [dbPath, dbPath + "-wal", dbPath + "-shm",
+                              (dbPath as NSString).deletingLastPathComponent + "/tdx_live.manifest.json"]
+            var removed: [String] = []
+            for candidate in candidates where fm.fileExists(atPath: candidate) {
+                try? fm.removeItem(atPath: candidate)
+                removed.append((candidate as NSString).lastPathComponent)
+            }
+            DebugLogger.shared.log("[Live] 主库周更覆盖至最新 → 清理旧增量库: \(removed.joined(separator: ", "))")
+            let summary = self._reloadLocked(reason: "主库周更覆盖后清理旧增量库")
+            self._publishSummary(summary, notify: false)
+            if let completion = completion {
+                DispatchQueue.main.async { completion(removed) }
+            }
+        }
+    }
+
     // MARK: - 前台监视
 
     /// 前台每 interval 秒检查一次指纹；另在回前台时立即检查一次（幂等，重复调用只生效一次）

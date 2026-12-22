@@ -499,6 +499,11 @@ final class SimStore: ObservableObject {
             }
     }
 
+    /// 主库整库替换（meta.id 可能重排）：供 CNB 周更替换主库后调用，按 code/name 重锚全部持久化 metaID
+    func reanchorAfterMainDBReplace() {
+        reanchorMetaIDsIfNeeded()
+    }
+
     /// 旧持久化 metaID 重锚：主库重建后 meta.id 会重排，按 code(+name) 语义映射到当前库 id。
     /// 幂等：无差异不写盘；无法匹配的保留原值并记日志。
     private func reanchorMetaIDsIfNeeded() {

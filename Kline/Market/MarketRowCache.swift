@@ -216,6 +216,30 @@ final class MarketRowCache: ObservableObject {
         return result
     }
 
+    /// 主库整库替换后：清空所有按 metaID 缓存的派生数据（meta.id 可能重排，旧 id 缓存必须丢弃），
+    /// 并重新建立新 metaList 的行缓存（若开启启动预热则立即重取）。
+    func resetAfterMainDBReplace() {
+        rows.removeAll()
+        inFlight.removeAll()
+        pythonSnapshotPending.removeAll()
+        pythonSnapshotTimer?.invalidate()
+        pythonSnapshotTimer = nil
+        tradingValues.removeAll()
+        tradingQuoteLoaded.removeAll()
+        tradingQuoteInFlight.removeAll()
+        sparklineLoaded.removeAll()
+        sparklineInFlight.removeAll()
+        formulaHistory.removeAll()
+        formulaHistoryInFlight.removeAll()
+        didEmergencyRetry = false
+        didPrewarm = false
+        let metas = db.metaList.filter { Self.marketTypes.contains($0.type) }
+        if prewarmOnLaunch, !metas.isEmpty {
+            prewarmMarketBars(isLoaded: true)
+        }
+        DebugLogger.shared.log("[Cache] 主库整库替换 → 已清空按 metaID 的行缓存（新 meta \(db.metaList.count) 只）")
+    }
+
     /// 整体刷新：标记所有行的 bars 过期，重新预取给定列表（比如 DB 重建后）
     func refresh(metas: [MetaItem]) {
         for m in metas { rows[m.id]?.setBars([]) }

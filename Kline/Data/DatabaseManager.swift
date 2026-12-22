@@ -171,72 +171,87 @@ class DatabaseManager: ObservableObject {
         loadMetaList()
     }
 
+    /// 读取 meta 列表（需在 dbQueue 上执行；含有限重试：TrollStore 覆盖安装时可能与旧进程短暂并存，
+    /// 首个读者做 WAL 恢复可能撞锁 BUSY）。此前一次失败即静默永久放弃
+    /// （errorMessage 无 UI 消费、不落日志）→ 行情/自选页永远加载中。每次失败落日志。
+    private func readMetaListLocked() -> (items: [MetaItem], error: String?) {
+        guard let db = self.db else { return ([], "数据库未打开") }
+        let query = "SELECT id, file, code, name, type, first_date, last_date FROM meta ORDER BY id;"
+
+        var results: [MetaItem] = []
+        var succeeded = false
+        var lastError = ""
+
+        for attempt in 1...Self.metaLoadMaxAttempts {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
+                let rc = sqlite3_extended_errcode(db)
+                lastError = String(cString: sqlite3_errmsg(db))
+                if statement != nil { sqlite3_finalize(statement) }
+                DebugLogger.shared.log("[DB] metaList 查询失败（第 \(attempt)/\(Self.metaLoadMaxAttempts) 次）rc=\(rc)：\(lastError)")
+                if attempt < Self.metaLoadMaxAttempts { Thread.sleep(forTimeInterval: Self.metaLoadRetryDelay) }
+                continue
+            }
+
+            var stepFailed = false
+            while true {
+                let stepRc = sqlite3_step(statement)
+                if stepRc == SQLITE_ROW {
+                    let id = Int(sqlite3_column_int64(statement, 0))
+                    let file = String(cString: sqlite3_column_text(statement, 1))
+                    let code = String(cString: sqlite3_column_text(statement, 2))
+                    let name = String(cString: sqlite3_column_text(statement, 3))
+                    let type = String(cString: sqlite3_column_text(statement, 4))
+                    let firstDate = sqlite3_column_type(statement, 5) == SQLITE_INTEGER ? Int(sqlite3_column_int64(statement, 5)) : nil
+                    let lastDate = sqlite3_column_type(statement, 6) == SQLITE_INTEGER ? Int(sqlite3_column_int64(statement, 6)) : nil
+
+                    results.append(MetaItem(
+                        id: id,
+                        file: file,
+                        code: code,
+                        name: name,
+                        type: type,
+                        firstDate: firstDate,
+                        lastDate: lastDate
+                    ))
+                } else if stepRc == SQLITE_DONE {
+                    break
+                } else {
+                    // step 中途 BUSY/IO 错误若不处理会静默截断 metaList → 视为失败参与重试
+                    let rc = sqlite3_extended_errcode(db)
+                    lastError = String(cString: sqlite3_errmsg(db))
+                    stepFailed = true
+                    DebugLogger.shared.log("[DB] metaList step 失败（第 \(attempt)/\(Self.metaLoadMaxAttempts) 次）rc=\(rc)：\(lastError)")
+                    break
+                }
+            }
+            sqlite3_finalize(statement)
+
+            if !stepFailed {
+                succeeded = true
+                break
+            }
+            if attempt < Self.metaLoadMaxAttempts { Thread.sleep(forTimeInterval: Self.metaLoadRetryDelay) }
+        }
+
+        return succeeded ? (results, nil) : ([], lastError)
+    }
+
+    /// 一次性建好 metaID → file 映射（增量库以 file 为键；避免每次查询线性遍历 metaList）
+    private func installFileMapLocked(_ results: [MetaItem]) {
+        var fileMap: [Int: String] = [:]
+        fileMap.reserveCapacity(results.count)
+        for item in results { fileMap[item.id] = item.file }
+        fileMapLock.lock()
+        fileByMetaId = fileMap
+        fileMapLock.unlock()
+    }
+
     func loadMetaList() {
         dbQueue.async { [weak self] in
             guard let self = self else { return }
-
-            let query = "SELECT id, file, code, name, type, first_date, last_date FROM meta ORDER BY id;"
-
-            // 有限重试：主库打开即读（TrollStore 覆盖安装时可能与旧进程短暂并存，
-            // 首个读者做 WAL 恢复可能撞锁 BUSY）。此前一次失败即静默永久放弃
-            // （errorMessage 无 UI 消费、不落日志）→ 行情/自选页永远加载中。每次失败落日志。
-            var results: [MetaItem] = []
-            var succeeded = false
-            var lastError = ""
-
-            for attempt in 1...Self.metaLoadMaxAttempts {
-                var statement: OpaquePointer?
-                guard sqlite3_prepare_v2(self.db, query, -1, &statement, nil) == SQLITE_OK else {
-                    let rc = sqlite3_extended_errcode(self.db)
-                    lastError = String(cString: sqlite3_errmsg(self.db))
-                    if statement != nil { sqlite3_finalize(statement) }
-                    DebugLogger.shared.log("[DB] metaList 查询失败（第 \(attempt)/\(Self.metaLoadMaxAttempts) 次）rc=\(rc)：\(lastError)")
-                    if attempt < Self.metaLoadMaxAttempts { Thread.sleep(forTimeInterval: Self.metaLoadRetryDelay) }
-                    continue
-                }
-
-                var stepFailed = false
-                while true {
-                    let stepRc = sqlite3_step(statement)
-                    if stepRc == SQLITE_ROW {
-                        let id = Int(sqlite3_column_int64(statement, 0))
-                        let file = String(cString: sqlite3_column_text(statement, 1))
-                        let code = String(cString: sqlite3_column_text(statement, 2))
-                        let name = String(cString: sqlite3_column_text(statement, 3))
-                        let type = String(cString: sqlite3_column_text(statement, 4))
-                        let firstDate = sqlite3_column_type(statement, 5) == SQLITE_INTEGER ? Int(sqlite3_column_int64(statement, 5)) : nil
-                        let lastDate = sqlite3_column_type(statement, 6) == SQLITE_INTEGER ? Int(sqlite3_column_int64(statement, 6)) : nil
-
-                        results.append(MetaItem(
-                            id: id,
-                            file: file,
-                            code: code,
-                            name: name,
-                            type: type,
-                            firstDate: firstDate,
-                            lastDate: lastDate
-                        ))
-                    } else if stepRc == SQLITE_DONE {
-                        break
-                    } else {
-                        // step 中途 BUSY/IO 错误若不处理会静默截断 metaList → 视为失败参与重试
-                        let rc = sqlite3_extended_errcode(self.db)
-                        lastError = String(cString: sqlite3_errmsg(self.db))
-                        stepFailed = true
-                        DebugLogger.shared.log("[DB] metaList step 失败（第 \(attempt)/\(Self.metaLoadMaxAttempts) 次）rc=\(rc)：\(lastError)")
-                        break
-                    }
-                }
-                sqlite3_finalize(statement)
-
-                if !stepFailed {
-                    succeeded = true
-                    break
-                }
-                if attempt < Self.metaLoadMaxAttempts { Thread.sleep(forTimeInterval: Self.metaLoadRetryDelay) }
-            }
-
-            guard succeeded else {
+            let read = self.readMetaListLocked()
+            if let lastError = read.error {
                 let message = "主库 meta 查询失败：\(lastError)"
                 DebugLogger.shared.log("[DB] metaList 重试耗尽，放弃：\(message)")
                 DispatchQueue.main.async {
@@ -244,22 +259,123 @@ class DatabaseManager: ObservableObject {
                 }
                 return
             }
-
-            // 一次性建好 metaID → file 映射（增量库以 file 为键；避免每次查询线性遍历 metaList）
-            var fileMap: [Int: String] = [:]
-            fileMap.reserveCapacity(results.count)
-            for item in results { fileMap[item.id] = item.file }
-            self.fileMapLock.lock()
-            self.fileByMetaId = fileMap
-            self.fileMapLock.unlock()
-
+            self.installFileMapLocked(read.items)
             DispatchQueue.main.async {
-                self.metaList = results
+                self.metaList = read.items
                 self.isLoaded = true
                 // 就绪时刻落日志：排障「冷启动窗口内的补缺口触发」用（启动 → 就绪的时差）
-                DebugLogger.shared.log("[DB] 主库 metaList 就绪：\(results.count) 只")
+                DebugLogger.shared.log("[DB] 主库 metaList 就绪：\(read.items.count) 只")
             }
         }
+    }
+
+    /// 主库整库替换（CNB 周更）：关闭旧连接 → 旧库备份为 `tdx.db.bak` → 换入已校验的 staged 文件 →
+    /// 重新打开并重载 metaList。全部在 dbQueue 上执行，避免与 Swift/引擎读并发；
+    /// 失败自动回滚旧库并重开，completion 在主线程回调（Result: 新 meta 数量 / 错误文案）。
+    func replaceMainDatabase(stagedPath: String, tradeDate: Int,
+                             completion: @escaping (Result<Int, String>) -> Void) {
+        dbQueue.async { [weak self] in
+            guard let self = self else { return }
+            let fm = FileManager.default
+            let target = Self.writableDBPath
+            let backup = target + ".bak"
+            let sidecars = ["-wal", "-shm", "-journal"]
+
+            guard fm.fileExists(atPath: stagedPath) else {
+                let msg = "待替换主库文件不存在：\(stagedPath)"
+                DebugLogger.shared.log("[DB] \(msg)")
+                DispatchQueue.main.async { completion(.failure(msg)) }
+                return
+            }
+
+            // 1) 关闭旧连接并清理可能存在的 sidecar（旧库只读，理论上无 WAL；清掉更稳妥）
+            if self.db != nil {
+                sqlite3_close(self.db)
+                self.db = nil
+            }
+            for suffix in sidecars {
+                try? fm.removeItem(atPath: target + suffix)
+                try? fm.removeItem(atPath: backup + suffix)
+            }
+
+            // 2) 旧库 → 备份（同目录 rename，不额外占空间）；staged → 目标
+            do {
+                if fm.fileExists(atPath: backup) {
+                    try fm.removeItem(atPath: backup)
+                }
+                if fm.fileExists(atPath: target) {
+                    try fm.moveItem(atPath: target, toPath: backup)
+                }
+                do {
+                    try fm.moveItem(atPath: stagedPath, toPath: target)
+                } catch {
+                    // 跨卷等极端情况：退回拷贝后再删 staged
+                    try fm.copyItem(atPath: stagedPath, toPath: target)
+                    try? fm.removeItem(atPath: stagedPath)
+                }
+            } catch {
+                if !fm.fileExists(atPath: target), fm.fileExists(atPath: backup) {
+                    try? fm.moveItem(atPath: backup, toPath: target)
+                }
+                self.openDatabase()
+                let msg = "替换主库失败：\(error.localizedDescription)"
+                DebugLogger.shared.log("[DB] \(msg)（已尝试恢复旧库）")
+                DispatchQueue.main.async { completion(.failure(msg)) }
+                return
+            }
+
+            // 3) 重开并读取 meta（失败则回滚到旧库）
+            let rc = sqlite3_open(target, &self.db)
+            if rc != SQLITE_OK || self.db == nil {
+                if self.db != nil { sqlite3_close(self.db); self.db = nil }
+                try? fm.removeItem(atPath: target)
+                if fm.fileExists(atPath: backup) {
+                    try? fm.moveItem(atPath: backup, toPath: target)
+                }
+                self.openDatabase()
+                let msg = "替换后无法打开主库 rc=\(rc)"
+                DebugLogger.shared.log("[DB] \(msg)（已回滚旧库）")
+                DispatchQueue.main.async { completion(.failure(msg)) }
+                return
+            }
+            sqlite3_busy_timeout(self.db, 5000)
+            let read = self.readMetaListLocked()
+            if let lastError = read.error {
+                sqlite3_close(self.db)
+                self.db = nil
+                try? fm.removeItem(atPath: target)
+                if fm.fileExists(atPath: backup) {
+                    try? fm.moveItem(atPath: backup, toPath: target)
+                }
+                self.openDatabase()
+                let msg = "新主库 meta 读取失败：\(lastError)（已回滚旧库）"
+                DebugLogger.shared.log("[DB] \(msg)")
+                DispatchQueue.main.async { completion(.failure(msg)) }
+                return
+            }
+            self.installFileMapLocked(read.items)
+            let count = read.items.count
+            DispatchQueue.main.async {
+                UserDefaults.standard.set(tradeDate, forKey: Self.mainDBBaselineKey)
+                self.metaList = read.items
+                self.isLoaded = true
+                self.errorMessage = nil
+                DebugLogger.shared.log("[DB] 主库已替换：trade_date=\(tradeDate) · metaList=\(count) 只 · 旧库备份=tdx.db.bak")
+                completion(.success(count))
+            }
+        }
+    }
+
+    /// 主库整库替换后通知全 App 刷新（由替换完成后的主线程流程调用，确保 metaID 重锚/Store 重载先完成）
+    func notifyMainDBContentChanged() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.notifyMainDBContentChanged() }
+            return
+        }
+        guard isLoaded else { return }
+        dataVersion += 1
+        ChartCacheStore.shared.clearAll()
+        DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（主库整库替换）")
     }
 
     /// 同步读取 meta 表的 id↔file 映射（只读、独立短连接，不碰 dbQueue 与共享句柄）。

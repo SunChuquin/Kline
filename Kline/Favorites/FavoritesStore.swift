@@ -351,6 +351,25 @@ final class FavoritesStore: ObservableObject {
         }
     }
 
+    /// 主库整库替换后：重建 file ↔ metaID 翻译表并按 v5 盘档重译内存模型
+    /// （主库全量重建可能导致 meta.id 重排；盘档键为稳定的 file，重译后自选/分组/置顶/备注不丢）
+    func reloadMetaMapsAfterMainDBReplace() {
+        let maps = DatabaseManager.shared.readFileMapsSync()
+        guard !maps.metaIdByFile.isEmpty else {
+            DebugLogger.shared.log("[FavoritesStore] 主库替换后 meta 映射仍为空 → 保留内存现状")
+            return
+        }
+        fileByMetaId = maps.fileByMetaId
+        metaIdByFile = maps.metaIdByFile
+        pendingV5Root = nil
+        if loadFromDisk() {
+            updatePositionedMetaIDs()
+            DebugLogger.shared.log("[FavoritesStore] 主库替换后已按 file 重译自选：分组 \(groups.count) 个")
+        } else {
+            DebugLogger.shared.log("[FavoritesStore] 主库替换后读档失败 → 保留内存现状")
+        }
+    }
+
     /// schema 5 读档：file → metaID（查不到 = 标的已从主库移除，丢弃并计数）
     private func applyV5Root(_ root: FavoritesRootV5) {
         var droppedFiles = 0
