@@ -61,9 +61,19 @@ final class FavoritesPageModel: ObservableObject {
     /// 由容器按当前布局写入：容器实测的是整页宽度，含侧栏时必须扣掉才是表格可视宽
     @Published var tableWidthInset: CGFloat = 0
 
+    /// 表格渲染快照（按分组 / 固顶 / 排序规则在缓存就绪后统一生成，body 不再即时排序）
+    @Published private(set) var tableRows: [MarketRow] = []
+    /// 当前分组缓存加载进度（0...1；nil = 不显示进度条；完成后短暂显示 100% 再隐藏）
+    @Published private(set) var cacheProgress: Double? = nil
+
     // MARK: 内部（横向拖拽，不参与渲染，无需 Published）
     var hDragStart: CGFloat = 0
     var panAxisIsH: Bool? = nil
+    /// 排序等待全部行缓存就绪后再落一次顺序
+    private var sortPending = false
+    private var rebuildScheduled = false
+    private var progressHideItem: DispatchWorkItem?
+    private var snapshotGroupID: UUID?
     /// 订阅令牌（切分组 / 切布局时清空多选）
     private var cancellables = Set<AnyCancellable>()
 
@@ -75,7 +85,6 @@ final class FavoritesPageModel: ObservableObject {
         // 直到用户触发别的 @Published（如长按打开 rowMenuTarget）才间接刷新。
         forward(fav.objectWillChange)
         forward(dbm.objectWillChange)
-        forward(rowCache.objectWillChange)
         forward(colCfg.objectWillChange)
 
         // 跨分组 / 跨档位的多选语义不清（"看不见的行"不应被批量动作命中）→ 一旦切换就清空。
@@ -83,6 +92,29 @@ final class FavoritesPageModel: ObservableObject {
         fav.$selectedGroupID
             .dropFirst()
             .sink { [weak self] _ in self?.setBatchSelection([]) }
+            .store(in: &cancellables)
+
+        // 行数据变化：只更新进度 / 就绪后落排序；不再把每次行更新转发成整表重算或重排
+        rowCache.rowsDidChange
+            .sink { [weak self] _ in self?.handleRowCacheUpdate() }
+            .store(in: &cancellables)
+
+        // 分组 / 排序规则 / 库加载变化：合并到主线程下一周期重建一次表格快照
+        fav.$selectedGroupID
+            .dropFirst()
+            .sink { [weak self] _ in self?.scheduleRebuild() }
+            .store(in: &cancellables)
+        fav.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleRebuild() }
+            .store(in: &cancellables)
+        colCfg.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleRebuild() }
+            .store(in: &cancellables)
+        dbm.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleRebuild() }
             .store(in: &cancellables)
     }
 
@@ -119,10 +151,8 @@ final class FavoritesPageModel: ObservableObject {
         items(groupID: currentGroup.id)
     }
 
-    /// 当前分组内的行（已按列配置排序规则排序）
-    var sortedRows: [MarketRow] {
-        sortedRows(groupID: currentGroup.id)
-    }
+    /// 当前表格渲染快照（已按排序规则排序并做固顶优先分区；值齐后一次性生成）
+    var sortedRows: [MarketRow] { tableRows }
 
     /// 可视列里冻结前 N 列后，其余列的最大可左移量（整表横向滚动上限）
     var maxHOffset: CGFloat {
@@ -139,18 +169,120 @@ final class FavoritesPageModel: ObservableObject {
         fav.resolveMetaItems(groupID: groupID, allMeta: dbm.metaList)
     }
 
-    /// 指定分组内的行（已按列配置排序规则排序，并做「固顶优先」稳定分区）
-    /// - Parameter prefetch: true → 未就绪的行触发后台预取（列表渲染用）；
-    ///   false → 只读缓存快照（D 档统计快照用：避免统计重算 → 预取 → objectWillChange → 再重算的回环）
-    func sortedRows(groupID: UUID, prefetch: Bool = true) -> [MarketRow] {
-        let all = rowCache.rows(for: items(groupID: groupID), prefetch: prefetch)
-        let base = colCfg.sortRule(for: .favorites).map { all.sorted(by: $0) } ?? all
-        // 固顶优先：在页面级排序规则**之后**做稳定分区 —— 固顶项按固顶顺序恒排最前，
-        // 其余保持排序后的原顺序（不用 sorted，避免不稳定排序打乱其余行）
+    // MARK: - 表格快照（值齐后一次性排序，body 只读快照）
+
+    /// 表格出现时若快照尚未建立（或分组不匹配）触发一次重建
+    func ensureTableRows() {
+        if snapshotGroupID != currentGroup.id || (tableRows.isEmpty && !currentItems.isEmpty) {
+            scheduleRebuild()
+        }
+    }
+
+    /// 合并同一主线程周期内的多次重建请求
+    private func scheduleRebuild() {
+        guard !rebuildScheduled else { return }
+        rebuildScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.rebuildScheduled = false
+            self.rebuildTableRows()
+        }
+    }
+
+    /// 重建当前分组表格快照：只预取尚未缓存的行；有排序规则时等全部行缓存就绪后再落顺序
+    private func rebuildTableRows() {
+        guard dbm.isLoaded else {
+            if !tableRows.isEmpty { tableRows = [] }
+            snapshotGroupID = nil
+            sortPending = false
+            clearProgress()
+            return
+        }
+        let groupID = currentGroup.id
+        snapshotGroupID = groupID
+        let raw = rowCache.rows(for: items(groupID: groupID), prefetch: true)
+        let base = partitionPinned(raw, groupID: groupID)
+        let total = base.count
+        if total == 0 {
+            applyTableRows([], animated: false)
+            sortPending = false
+            clearProgress()
+            return
+        }
+        let ready = base.reduce(0) { $0 + ($1.isReady ? 1 : 0) }
+        let allReady = total == 0 || ready == total || !DebugPerfSwitches.chain1PrefetchEnabled
+        if colCfg.sortRule(for: .favorites) != nil {
+            if allReady {
+                sortPending = false
+                applyTableRows(sortedRows(from: raw, groupID: groupID), animated: !tableRows.isEmpty)
+                finishProgressIfNeeded()
+            } else {
+                sortPending = true
+                applyTableRows(base, animated: false)
+                updateProgress(ready: ready, total: total)
+            }
+        } else {
+            sortPending = false
+            applyTableRows(base, animated: false)
+            if allReady {
+                finishProgressIfNeeded()
+            } else {
+                updateProgress(ready: ready, total: total)
+            }
+        }
+    }
+
+    /// 行缓存合并通知回调：推进进度；排序等待全部就绪后只重排一次
+    private func handleRowCacheUpdate() {
+        guard dbm.isLoaded else { return }
+        let groupID = currentGroup.id
+        if snapshotGroupID != groupID {
+            scheduleRebuild()
+            return
+        }
+        let raw = items(groupID: groupID).compactMap { rowCache.rows[$0.id] }
+        let total = raw.count
+        guard total > 0 else {
+            clearProgress()
+            return
+        }
+        let ready = raw.reduce(0) { $0 + ($1.isReady ? 1 : 0) }
+        let allReady = ready == total || !DebugPerfSwitches.chain1PrefetchEnabled
+        if !allReady {
+            if colCfg.sortRule(for: .favorites) != nil { sortPending = true }
+            updateProgress(ready: ready, total: total)
+            return
+        }
+        if sortPending {
+            sortPending = false
+            applyTableRows(sortedRows(from: raw, groupID: groupID), animated: true)
+        }
+        finishProgressIfNeeded()
+    }
+
+    /// 写入表格快照：仅行集合/顺序变化时赋值；排序完成时轻动画过渡
+    private func applyTableRows(_ rows: [MarketRow], animated: Bool) {
+        guard rows.map(\.id) != tableRows.map(\.id) else { return }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.2)) { tableRows = rows }
+        } else {
+            tableRows = rows
+        }
+    }
+
+    /// 按列配置排序规则排序并做「固顶优先」稳定分区
+    private func sortedRows(from raw: [MarketRow], groupID: UUID) -> [MarketRow] {
+        let base = colCfg.sortRule(for: .favorites).map { raw.sorted(by: $0) } ?? raw
+        return partitionPinned(base, groupID: groupID)
+    }
+
+    /// 固顶优先：在页面级排序规则**之后**做稳定分区 —— 固顶项按固顶顺序恒排最前，
+    /// 其余保持排序后的原顺序（不用 sorted，避免不稳定排序打乱其余行）
+    private func partitionPinned(_ base: [MarketRow], groupID: UUID) -> [MarketRow] {
         let pinned = fav.pinnedIDs(groupID: groupID)
         guard !pinned.isEmpty else { return base }
-
         var byID: [Int: MarketRow] = [:]
+        byID.reserveCapacity(base.count)
         for row in base { byID[row.metaID] = row }
         var head: [MarketRow] = []
         var taken: Set<Int> = []
@@ -163,23 +295,61 @@ final class FavoritesPageModel: ObservableObject {
         return head + rest
     }
 
+    // MARK: 缓存加载进度条
+
+    private func updateProgress(ready: Int, total: Int) {
+        progressHideItem?.cancel()
+        progressHideItem = nil
+        guard total > 0 else {
+            clearProgress()
+            return
+        }
+        let ratio = floor(Double(ready) / Double(total) * 100) / 100
+        let value = min(max(ratio, 0), 1)
+        if cacheProgress != value { cacheProgress = value }
+    }
+
+    /// 全部就绪：进度推到 100%，短暂停留后隐藏进度条
+    private func finishProgressIfNeeded() {
+        guard let current = cacheProgress, current != 1 else { return }
+        progressHideItem?.cancel()
+        cacheProgress = 1
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.cacheProgress = nil
+                self.progressHideItem = nil
+            }
+        }
+        progressHideItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func clearProgress() {
+        progressHideItem?.cancel()
+        progressHideItem = nil
+        if cacheProgress != nil { cacheProgress = nil }
+    }
+
     func countOfGroup(_ g: FavoritesGroup) -> Int {
         items(groupID: g.id).count
     }
 
     // MARK: - 动作
 
-    /// 预取所有分组内标的的行数据（链路 1 调试开关关闭时跳过，避免启动即大面积预取）
+    /// 预取所有分组内标的的行数据（已缓存行会自动跳过），并重建当前分组表格快照
     func prefetchAllGroups() {
-        guard DebugPerfSwitches.chain1PrefetchEnabled else { return }
-        var all: Set<Int> = []
-        for g in tabs {
-            for m in items(groupID: g.id) {
-                all.insert(m.id)
+        if DebugPerfSwitches.chain1PrefetchEnabled {
+            var all: Set<Int> = []
+            for g in tabs {
+                for m in items(groupID: g.id) {
+                    all.insert(m.id)
+                }
             }
+            let metas = dbm.metaList.filter { all.contains($0.id) }
+            _ = rowCache.rows(for: metas)
         }
-        let metas = dbm.metaList.filter { all.contains($0.id) }
-        _ = rowCache.rows(for: metas)
+        scheduleRebuild()
     }
 
     /// 下拉刷新当前分组：公式分组走公式重算；手动分组走行缓存刷新
@@ -188,6 +358,7 @@ final class FavoritesPageModel: ObservableObject {
             refreshFormulaGroup(id: currentGroup.id)
         } else {
             rowCache.refresh(metas: currentItems)
+            scheduleRebuild()
         }
     }
 
@@ -628,10 +799,16 @@ struct FavoritesTableBody: View {
                                      subtitle: "在行情页面长按股票行即可加自选，或点击右上角 + 新建分组")
             }
         } else {
-            // 表头（吸顶，冻结前3列，横向跟随整表滚动）
-            QuoteTableHeader(page: .favorites, config: model.colCfg, rowCache: model.rowCache,
-                             frozenCount: model.frozenCount, xOffset: model.hScrollOffset)
-            listBody
+            VStack(spacing: 0) {
+                // 缓存加载进度条（全部就绪后显示 100% 再隐藏）
+                if let progress = model.cacheProgress {
+                    TableCacheProgressBar(progress: progress)
+                }
+                // 表头（吸顶，冻结前3列，横向跟随整表滚动）
+                QuoteTableHeader(page: .favorites, config: model.colCfg, rowCache: model.rowCache,
+                                 frozenCount: model.frozenCount, xOffset: model.hScrollOffset)
+                listBody
+            }
         }
     }
 
@@ -646,11 +823,12 @@ struct FavoritesTableBody: View {
         }
     }
 
-    /// 标准只读/点击模式列表（共享表单渲染）
+    /// 标准只读/点击模式列表（共享表单渲染，只读模型快照）
     private var standardList: some View {
-        QuoteTableList(rows: model.sortedRows, dividerLeadingInset: 30) { row in
+        QuoteTableList(rows: model.tableRows, dividerLeadingInset: 30) { row in
             rowCard(row: row)
         }
+        .onAppear { model.ensureTableRows() }
         .simultaneousGesture(model.rowMenuTarget == nil ? model.horizontalDragGesture : nil)
         .refreshable {
             model.refreshCurrentGroup()

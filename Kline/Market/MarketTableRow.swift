@@ -188,9 +188,10 @@ struct MarketTableRow: View {
         }
     }
 
-    /// 当前行的 meta（数据行才有；表头为占位 nil）
+    /// 当前行的 meta（数据行才有；表头为占位 nil）。
+    /// 优先读行缓存里的最新 meta：每日 meta.name 刷新后父视图不必重算整表，本行观察 rowCache 即可更新名称。
     private var metaOf: MetaItem? {
-        if case .data(let meta) = mode { return meta }
+        if case .data(let meta) = mode { return rowCache.rows[meta.id]?.meta ?? meta }
         return nil
     }
 

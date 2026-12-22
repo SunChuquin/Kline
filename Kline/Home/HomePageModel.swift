@@ -74,8 +74,7 @@ final class HomePageModel: ObservableObject {
 
     init() {
         // 行数据陆续到位（启动预热 / 自选预取）→ 250ms 合并重算，避免逐行到位都做一次全表聚合
-        rowCache.$rows
-            .dropFirst()
+        rowCache.rowsDidChange
             .sink { [weak self] _ in self?.scheduleMarketRefresh() }
             .store(in: &cancellables)
 
@@ -93,7 +92,7 @@ final class HomePageModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
-        // 数据库就绪 → 首次重算（预热随后写入 bars，再经 $rows 防抖补算）
+        // 数据库就绪 → 首次重算（预热随后写入 bars，再经 rowsDidChange 防抖补算）
         db.$isLoaded
             .sink { [weak self] loaded in if loaded { self?.scheduleMarketRefresh() } }
             .store(in: &cancellables)

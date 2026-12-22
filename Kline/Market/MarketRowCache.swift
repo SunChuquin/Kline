@@ -30,7 +30,24 @@ final class MarketRowCache: ObservableObject {
     private let conditionSnapshotLookback = 80
 
     /// key: metaID
-    @Published private(set) var rows: [Int: MarketRow] = [:]
+    private(set) var rows: [Int: MarketRow] = [:]
+
+    /// 行数据变化通知（同一轮主线程内的多次回写合并为一次）
+    private let rowsDidChangeSubject = PassthroughSubject<Void, Never>()
+    var rowsDidChange: AnyPublisher<Void, Never> { rowsDidChangeSubject.eraseToAnyPublisher() }
+    private var notifyScheduled = false
+
+    /// 合并通知：避免逐只标的一只一次 objectWillChange 触发整表重算
+    private func notifyRowsChanged() {
+        guard !notifyScheduled else { return }
+        notifyScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.notifyScheduled = false
+            self.objectWillChange.send()
+            self.rowsDidChangeSubject.send()
+        }
+    }
 
     /// 正在预取中的 metaID 集合（防止同一标的多连查询）
     private var inFlight: Set<Int> = []
@@ -181,14 +198,15 @@ final class MarketRowCache: ObservableObject {
     /// - prefetch: true → bars 为空时立即触发后台预取；false → 仅注册空壳（用于"已在外部安排好预取顺序"的场景）。
     func row(for meta: MetaItem, prefetch: Bool = true) -> MarketRow {
         if let r = rows[meta.id] {
-            // bars 为空（nil 或空数组）→ 可能 DB 未就绪或上次查询为空，再触发一次
-            if prefetch, !r.hasBars, db.isLoaded {
+            // 仅对尚未取过 bars 的行触发预取；已缓存（含空数据已结算）不重复读库
+            if prefetch, !r.barsSettled, db.isLoaded {
                 self.prefetch(metas: [meta])
             }
             return r
         }
         let r = MarketRow(meta: meta)
         rows[meta.id] = r
+        notifyRowsChanged()
         if prefetch, db.isLoaded { self.prefetch(metas: [meta]) }
         return r
     }
@@ -197,27 +215,28 @@ final class MarketRowCache: ObservableObject {
     /// - prefetch: true → 未就绪的会主动触发后台 prefetch；false → 仅注册空壳（调用方自行安排预取顺序）。
     func rows(for metas: [MetaItem], prefetch: Bool = true) -> [MarketRow] {
         guard !metas.isEmpty else { return [] }
-        // 新一轮可见列表 → 允许后续对本轮空行补试一次（切页/重进后恢复补试能力）
-        didEmergencyRetry = false
         var result: [MarketRow] = []
         var needFetch: [MetaItem] = []
+        var added = false
         for m in metas {
             if let r = rows[m.id] {
                 result.append(r)
-                if prefetch, !r.hasBars { needFetch.append(m) }
+                if prefetch, !r.barsSettled { needFetch.append(m) }
             } else {
                 let r = MarketRow(meta: m)
                 rows[m.id] = r
+                added = true
                 result.append(r)
                 if prefetch { needFetch.append(m) }
             }
         }
+        if added { notifyRowsChanged() }
         if prefetch, db.isLoaded, !needFetch.isEmpty { self.prefetch(metas: needFetch) }
         return result
     }
 
     /// 主库 meta.name 更新后：只刷新内存中受影响行的名称文本（不清 bars、不重取网络行情）。
-    /// rows 同值重赋以触发 @Published，通知 SwiftUI 重绘名称列。
+    /// 更新后发合并通知，让 SwiftUI 重绘名称列。
     func applyMetaNameUpdates(_ names: [Int: String]) {
         guard !names.isEmpty else { return }
         var byId: [Int: MetaItem] = [:]
@@ -230,7 +249,7 @@ final class MarketRowCache: ObservableObject {
             touched += 1
         }
         if touched > 0 {
-            rows = rows
+            notifyRowsChanged()
             DebugLogger.shared.log("[Cache] meta.name 更新 → 行缓存刷新 \(touched) 只")
         }
     }
@@ -256,15 +275,21 @@ final class MarketRowCache: ObservableObject {
         if prewarmOnLaunch, !metas.isEmpty {
             prewarmMarketBars(isLoaded: true)
         }
+        notifyRowsChanged()
         DebugLogger.shared.log("[Cache] 主库整库替换 → 已清空按 metaID 的行缓存（新 meta \(db.metaList.count) 只）")
     }
 
-    /// 整体刷新：标记所有行的 bars 过期，重新预取给定列表（比如 DB 重建后）
+    /// 整体刷新：清空缓存并为给定列表重建空壳后重新预取（仅用户主动下拉刷新/DB 重建后调用）
     func refresh(metas: [MetaItem]) {
-        for m in metas { rows[m.id]?.setBars([]) }
         rows.removeAll()
-        guard db.isLoaded, !metas.isEmpty else { return }
+        for m in metas { rows[m.id] = MarketRow(meta: m) }
+        didEmergencyRetry = false
+        guard db.isLoaded, !metas.isEmpty else {
+            notifyRowsChanged()
+            return
+        }
         prefetch(metas: metas)
+        notifyRowsChanged()
     }
 
     // MARK: - ObservedObject 级别取值（SwiftUI 才会在 objectWillChange 后真正重算）
@@ -290,7 +315,10 @@ final class MarketRowCache: ObservableObject {
     /// - force: true 立即补（无去重）；false 且本轮已补过则跳过，避免连环重试。
     func retryEmptyRows(force: Bool = false) {
         guard db.isLoaded else { return }
-        let pending = rows.values.filter { !$0.hasBars }.map { $0.meta }
+        // 补试范围：还没取到 bars 的行，或 bars 已取但引擎快照失败的行（仅供引擎就绪/显式补试触发）
+        let pending = rows.values
+            .filter { !$0.hasBars || ($0.snapshotSettled && !$0.snapshotSucceeded) }
+            .map { $0.meta }
         guard !pending.isEmpty, force || !didEmergencyRetry else { return }
         didEmergencyRetry = true
         prefetch(metas: pending)
@@ -355,7 +383,7 @@ final class MarketRowCache: ObservableObject {
                     self.sparklineLoaded.insert(id)
                     self.rows[id]?.setSparklineCloses(closes)
                 }
-                if !closesByMeta.isEmpty { self.objectWillChange.send() }
+                if !closesByMeta.isEmpty { self.notifyRowsChanged() }
             }
         }
     }
@@ -452,7 +480,7 @@ final class MarketRowCache: ObservableObject {
                         self.tradingValues[metaID] = values
                         self.tradingQuoteLoaded.insert(metaID)
                     }
-                    self.objectWillChange.send()
+                    self.notifyRowsChanged()
                 }
                 cont.resume()
             }
@@ -533,7 +561,7 @@ final class MarketRowCache: ObservableObject {
                         self.tradingValues[metaID] = values
                         self.tradingQuoteLoaded.insert(metaID)
                     }
-                    self.objectWillChange.send()
+                    self.notifyRowsChanged()
                 }
                 cont.resume()
             }
@@ -546,7 +574,10 @@ final class MarketRowCache: ObservableObject {
     /// 达到 debounce 间隔后，一次性批量调用 Python 引擎计算所有 pending 标的的字段值。
     private func enqueuePythonSnapshot(metaID: Int, bars: [KlineItem]) {
         // 链路 3 调试开关关闭：跳过 Python 快照计算（数值列显示 "-"，用于隔离其主线程 JSON 开销）
-        guard DebugPerfSwitches.chain3SnapshotEnabled else { return }
+        guard DebugPerfSwitches.chain3SnapshotEnabled, !bars.isEmpty else {
+            rows[metaID]?.markSnapshotSettled(success: false)
+            return
+        }
         pythonSnapshotPending[metaID] = bars
         pythonSnapshotTimer?.invalidate()
         // §11.41：长预取期间防抖会被每只重置（结算饿死）→ 达到单批上限立即结算，
@@ -571,7 +602,11 @@ final class MarketRowCache: ObservableObject {
         guard DebugPerfSwitches.chain3SnapshotEnabled else {
             pythonSnapshotTimer?.invalidate()
             pythonSnapshotTimer = nil
+            for metaID in pythonSnapshotPending.keys {
+                rows[metaID]?.markSnapshotSettled(success: false)
+            }
             pythonSnapshotPending.removeAll()
+            notifyRowsChanged()
             return
         }
         guard !pythonSnapshotPending.isEmpty else { return }
@@ -600,16 +635,21 @@ final class MarketRowCache: ObservableObject {
             guard let self else { return }
             switch r {
             case .success(let results):
+                var succeeded = Set<Int>()
                 for (metaIDStr, fieldValues) in results {
                     guard let metaID = Int(metaIDStr),
                           let row = self.rows[metaID] else { continue }
+                    succeeded.insert(metaID)
                     for (fieldName, value) in fieldValues {
                         guard let field = MarketField(rawValue: fieldName) else { continue }
                         row.setPythonValue(value as? Double, for: field)
                     }
                 }
+                for metaID in batch.keys {
+                    self.rows[metaID]?.markSnapshotSettled(success: succeeded.contains(metaID))
+                }
                 // §11.41：字段值全部来自引擎；此处对象变化即「引擎值已写入」→ 需 UI 重绘
-                self.objectWillChange.send()
+                self.notifyRowsChanged()
                 DebugLogger.shared.log("[Cache] Python 快照批量计算完成 n=\(results.count)")
             case .failure(let f):
                 DebugLogger.shared.log("[Cache] Python 快照批量计算失败：\(f)——呈显式空态（不做 Swift 兜底）")
@@ -617,8 +657,9 @@ final class MarketRowCache: ObservableObject {
                 // 不再回落到 Swift 现状计算（Swift 算法已随本批次删除）。
                 for metaID in batch.keys {
                     self.rows[metaID]?.clearPythonValues()
+                    self.rows[metaID]?.markSnapshotSettled(success: false)
                 }
-                self.objectWillChange.send()
+                self.notifyRowsChanged()
             }
         }
     }
@@ -630,7 +671,9 @@ final class MarketRowCache: ObservableObject {
         pythonSnapshotPending.removeAll()
         for row in rows.values {
             row.clearPythonValues()
+            row.markSnapshotSettled(success: false)
         }
+        notifyRowsChanged()
     }
 
     // MARK: - 预取实现（每只标的查最近 lookback 根 DESC，翻转为 ASC 存入行）
@@ -670,8 +713,8 @@ final class MarketRowCache: ObservableObject {
         }
     }
 
-    /// 置顶/自选预取：高优先级先跑，每只完成即立即回写刷新 UI（不攒整批），
-    /// 置顶加载完后再跑 low（非置顶）。避免置顶被压在非置顶后面迟迟不显示。
+    /// 置顶/自选预取：高优先级先跑，低优先级随后。
+    /// 已经取过 bars 的缓存行直接跳过，不再重复读库（排序 / 切页 / 重进页面只复用缓存）。
     func prefetchPrioritized(high: [MetaItem], low: [MetaItem]) {
         // 本方法本身在 MainActor：先在主线程做 inFlight 去重，切到后台后不能再碰 inFlight。
         guard !high.isEmpty || !low.isEmpty else { return }
@@ -679,12 +722,14 @@ final class MarketRowCache: ObservableObject {
         guard DebugPerfSwitches.chain4EngineWarmupEnabled || KlinePythonBridge.shared.isReady else { return }
         var highTargets: [MetaItem] = []
         for m in high {
+            if rows[m.id]?.barsSettled == true { continue }
             guard !inFlight.contains(m.id) else { continue }
             inFlight.insert(m.id)
             highTargets.append(m)
         }
         var lowTargets: [MetaItem] = []
         for m in low {
+            if rows[m.id]?.barsSettled == true { continue }
             guard !inFlight.contains(m.id) else { continue }
             inFlight.insert(m.id)
             lowTargets.append(m)
@@ -712,9 +757,9 @@ final class MarketRowCache: ObservableObject {
         }
     }
 
-    /// 共用的"按批取 + 逐只合并/回写 + 逐只 notify"实现（§11.42）。
+    /// 共用的"按批取 + 整批回主线程回写"实现（§11.42）。
     /// 每批一次引擎调用（`db_query_batch`，摊薄单只 ~12ms 的传输开销），
-    /// 批内每只查完立刻 setBars + objectWillChange.send()，用户能看到行一个个出来。
+    /// 批内写完统一由 `notifyRowsChanged()` 合并成一次 UI 刷新通知。
     /// ⚠️ 必须由**后台队列**调用（内部是同步阻塞的引擎调用）→ 本方法 `nonisolated`；
     /// 引擎读以闭包（`read`）传入——闭包在 MainActor 调用点构造，故不产生隔离告警；
     /// UI 侧写入一律显式 `Task { @MainActor in }` 跳回主线程。
@@ -728,31 +773,12 @@ final class MarketRowCache: ObservableObject {
             let chunk = Array(targets[start..<end])
             let requests = chunk.map { (metaID: $0.id, limit: lookback) }
             let barsByMeta = read(requests)
-            if DebugPerfSwitches.chain2RowNotifyEnabled {
-                // 链路 2 开启（现行行为）：批内逐只回主线程回写并逐只通知 UI 刷新
-                for m in chunk {
-                    let arr = Array((barsByMeta[m.id] ?? []).reversed())
-                    Task { @MainActor in
-                        MarketRowCache.shared.applyPrefetchedBars(metaID: m.id, bars: arr, label: label, verbose: verbose)
-                    }
-                }
-            } else {
-                // 链路 2 关闭：整批一次回主线程回写，批末只发一次 objectWillChange
-                let entries = chunk.map { (metaID: $0.id, bars: Array((barsByMeta[$0.id] ?? []).reversed())) }
-                Task { @MainActor in
-                    MarketRowCache.shared.applyPrefetchedBarsBatch(entries, label: label, verbose: verbose)
-                }
+            let entries = chunk.map { (metaID: $0.id, bars: Array((barsByMeta[$0.id] ?? []).reversed())) }
+            Task { @MainActor in
+                MarketRowCache.shared.applyPrefetchedBarsBatch(entries, label: label, verbose: verbose)
             }
             start = end
         }
-    }
-
-    /// 预取结果主线程回写（`inFlight` 摘除 + setBars + 快照入队 + 逐只刷新）。
-    /// 与 `runEngineBatches` 配对：读取在后台、写入在主线程。
-    private func applyPrefetchedBars(metaID: Int, bars: [KlineItem], label: String, verbose: Bool) {
-        applyPrefetchedBarsItem(metaID: metaID, bars: bars, label: label, verbose: verbose)
-        // 逐只刷新：用户能看到行一个个出来，置顶先行
-        objectWillChange.send()
     }
 
     /// 单只回写实现（不发 UI 通知，由调用方决定逐只发还是批末发）
@@ -768,14 +794,14 @@ final class MarketRowCache: ObservableObject {
         enqueuePythonSnapshot(metaID: metaID, bars: bars)
     }
 
-    /// 链路 2 关闭时的批量回写：整批写完只发一次 UI 刷新通知
+    /// 整批回写：批内逐只写入后在主线程合并发一次 UI 刷新通知
     private func applyPrefetchedBarsBatch(_ entries: [(metaID: Int, bars: [KlineItem])],
                                           label: String, verbose: Bool) {
         guard !entries.isEmpty else { return }
         for e in entries {
             applyPrefetchedBarsItem(metaID: e.metaID, bars: e.bars, label: label, verbose: verbose)
         }
-        objectWillChange.send()
+        notifyRowsChanged()
     }
 
     // MARK: - 指标公式条件分组的计算（给自动分组用）

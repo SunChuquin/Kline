@@ -46,7 +46,6 @@ struct MarketView: View {
     // 容器层保留的观测对象：仅用于 onChange / onReceive 触发刷新
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var fav = FavoritesStore.shared
-    @ObservedObject private var rowCache = MarketRowCache.shared
     @ObservedObject private var colCfg = MarketConfigStore.shared
 
     var body: some View {
@@ -83,25 +82,6 @@ struct MarketView: View {
             .onChange(of: colCfg.sortRule(for: .marketBoard)) { _ in model.scheduleRefresh() }
             // 字段筛选变化（「表头设置」面板里调整筛选后）
             .onChange(of: model.filterConfigKey) { _ in model.scheduleRefresh() }
-            // **关键**：每只标的的 bars 从后台到达后，rowCache 会 objectWillChange。
-            // 由于 displayRows 里存的是 MarketRow（class，引用不变），如果不主动做一次 copy，
-            // SwiftUI 会认为 displayRows 没变，ForEach 不会重算行内部的 Text → 一直显示 "-"。
-            // 这里做一次轻量 copy，保证行内 Text 重算。
-            .onReceive(rowCache.objectWillChange) { _ in
-                // 已展示行的数值先做轻量 copy 立即刷新
-                model.displayRows = model.displayRows
-                // 有字段筛选时，把「值刚到、此前被排除」的行加回：防抖 250ms 合并，避免每行刷全表
-                if model.hasActiveFilters {
-                    model.filterDebounce?.cancel()
-                    // 显式切回 MainActor 再调用（DispatchWorkItem 的 block 不保证隔离继承）
-                    let m = model
-                    let item = DispatchWorkItem {
-                        Task { @MainActor in m.scheduleRefresh() }
-                    }
-                    model.filterDebounce = item
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
-                }
-            }
     }
 
     /// 布局：固定方案 B（分类侧栏 + 表格）

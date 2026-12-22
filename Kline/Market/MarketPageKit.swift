@@ -68,6 +68,8 @@ final class MarketPageModel: ObservableObject {
     // MARK: 列表快照与配置
     /// **渲染用的行快照**：由 `scheduleRefresh()` 写入，避免在计算属性里做预取副作用（否则会死循环触发重绘）。
     @Published var displayRows: [MarketRow] = []
+    /// 当前列表缓存加载进度（0...1；nil = 不显示进度条；完成后短暂显示 100% 再隐藏）
+    @Published private(set) var cacheProgress: Double? = nil
     /// 「边」边线调节模式：开启后表头/数据行列边界显示可拖分隔线，左右拖动调整列宽并持久化
     @Published var edgeAdjust = false
     /// 整表横向滚动偏移（冻结前 N 列固定，其余列平移）
@@ -103,20 +105,24 @@ final class MarketPageModel: ObservableObject {
     // MARK: 内部
     var hDragStart: CGFloat = 0
     var panAxisIsH: Bool? = nil
-    /// 有字段筛选生效时，合并 bars 陆续到位触发的重筛选（防抖，避免每行刷全表）
-    var filterDebounce: DispatchWorkItem? = nil
+    /// 排序/筛选等待全部行缓存就绪后再落一次顺序
+    private var sortPending = false
+    private var progressHideItem: DispatchWorkItem?
 
     private var cancellables = Set<AnyCancellable>()
 
     init() {
         // 数据源的 objectWillChange 全部在主线程发布，直接转发（不加线程跳转，保持与改造前同一帧刷新时机）。
-        // 作用：列配置 / 行缓存 / 库加载等变化时，直接观察本模型的子视图（表格主体、边线覆盖层）能重算，
+        // 作用：列配置 / 库加载等变化时，直接观察本模型的子视图（表格主体、边线覆盖层）能重算，
         // 不依赖容器重跑 body 后的逐层传递。
         forward(colCfg.objectWillChange)
-        forward(rowCache.objectWillChange)
         forward(databaseManager.objectWillChange)
         // 自选分组增删改 / 分组切换 / 数量变化 → 侧栏「自选」分组列表与选中态即时刷新
         forward(fav.objectWillChange)
+        // 行缓存改为合并通知：这里只做进度推进与「值齐后再排序」，不再把通知转发成整表重算
+        rowCache.rowsDidChange
+            .sink { [weak self] _ in self?.handleRowCacheUpdate() }
+            .store(in: &cancellables)
 
         // 批量编辑：切换分类 / 一级二级菜单 / 布局 / 磁贴表格态后，行集已完全不同，
         // 「看不见的行」不应继续被批量动作命中 → 清空选择、但保持批量态
@@ -276,16 +282,21 @@ final class MarketPageModel: ObservableObject {
 
     // MARK: - 刷新
 
-    /// 一次性：分置顶/非置顶 → 置顶优先预取 → 注册壳 → 排序 → 写入 displayRows。
-    /// **仅在输入变化时调用**（tab/搜索/加载完毕/收藏变化/排序规则变化），不在计算属性里调用。
+    /// 列表刷新入口（tab / 加载完毕 / 收藏变化 / 排序规则或列配置变化时调用）。
+    /// 只对尚未缓存的行发起预取；已缓存行直接复用，不重新读库。
+    /// 有排序规则或字段筛选时，等待全部行缓存就绪后再落一次顺序（加载期间显示进度条与占位顺序）。
     func scheduleRefresh() {
         // 自选模式由 FavoritesPageModel / FavoritesTableBody 接管表格，本模型的行情行快照留空
         if topMenu == .fav {
             if !displayRows.isEmpty { displayRows = [] }
+            sortPending = false
+            clearProgress()
             return
         }
         guard databaseManager.isLoaded else {
             displayRows = []
+            sortPending = false
+            clearProgress()
             return
         }
         let metas = tabItems
@@ -293,25 +304,81 @@ final class MarketPageModel: ObservableObject {
         let pinnedMetas = metas.filter { fav.isPinned($0.id) }
         let othersMetas = metas.filter { !fav.isPinned($0.id) }
 
-        // 2) **先**触发带优先级的预取（置顶先查，非置顶随后）。
-        //    这一步会在 inFlight 中为置顶标先占位，保证它们进入高优先级队列。
+        // 2) 注册所有行的壳（prefetch:false，不触发低优预取抢占 inFlight）
+        for m in metas { _ = rowCache.row(for: m, prefetch: false) }
+
+        // 3) 仅对尚未取过 bars 的行发起预取（已缓存行在 prefetchPrioritized 内部跳过）
         if !pinnedMetas.isEmpty || !othersMetas.isEmpty {
             rowCache.prefetchPrioritized(high: pinnedMetas, low: othersMetas)
         }
 
-        // 3) 注册所有行的壳（prefetch:false，不触发低优预取抢占 inFlight）
-        for m in metas { _ = rowCache.row(for: m, prefetch: false) }
+        // 4) 取当前分区行并统计就绪度
+        let pair = partitionCurrentRows()
+        let all = pair.pinned + pair.others
+        let total = all.count
+        if total == 0 {
+            applyBaseRows([])
+            sortPending = false
+            clearProgress()
+            return
+        }
+        let ready = all.reduce(0) { $0 + ($1.isReady ? 1 : 0) }
+        // 链路 1 调试开关关闭时不会加载，不阻塞排序等待
+        let allReady = total == 0 || ready == total || !DebugPerfSwitches.chain1PrefetchEnabled
 
-        // 4) 按排序规则取快照写入 displayRows
-        let pinned = pinnedMetas.compactMap { rowCache.rows[$0.id] }
-        let others = othersMetas.compactMap { rowCache.rows[$0.id] }
+        if hasSortOrFilter {
+            if allReady {
+                sortPending = false
+                applyOrderedRows(pinned: pair.pinned, others: pair.others,
+                                 animated: !displayRows.isEmpty)
+                finishProgressIfNeeded()
+            } else {
+                sortPending = true
+                applyBaseRows(all)
+                updateProgress(ready: ready, total: total)
+            }
+        } else {
+            sortPending = false
+            applyBaseRows(all)
+            if allReady {
+                finishProgressIfNeeded()
+            } else {
+                updateProgress(ready: ready, total: total)
+            }
+        }
+    }
+
+    /// 当前分类是否有排序或字段筛选生效（决定是否需要等全部行就绪后再落顺序）
+    private var hasSortOrFilter: Bool {
+        colCfg.sortRule(for: .marketBoard) != nil || hasActiveFilters
+    }
+
+    /// 当前「市场」二级分类下的行分区（固顶 / 非固顶，顺序与 tabItems 一致）
+    private func partitionCurrentRows() -> (pinned: [MarketRow], others: [MarketRow]) {
+        var pinnedRows: [MarketRow] = []
+        var otherRows: [MarketRow] = []
+        for m in tabItems {
+            guard let row = rowCache.rows[m.id] else { continue }
+            if fav.isPinned(m.id) { pinnedRows.append(row) } else { otherRows.append(row) }
+        }
+        return (pinnedRows, otherRows)
+    }
+
+    /// 写入基础顺序（固顶在前，其余按列表原顺序）；仅在行集合变化时赋值
+    private func applyBaseRows(_ rows: [MarketRow]) {
+        if rows.map(\.id) != displayRows.map(\.id) {
+            displayRows = rows
+        }
+    }
+
+    /// 按当前排序规则与字段筛选，从行分区生成最终列表并写入 displayRows（值齐后只执行一次）
+    private func applyOrderedRows(pinned: [MarketRow], others: [MarketRow], animated: Bool) {
         let list: [MarketRow]
         if let rule = colCfg.sortRule(for: .marketBoard) {
             list = pinned.sorted(by: rule) + others.sorted(by: rule)
         } else {
             list = pinned + others
         }
-        // 5) 字段筛选（表头设置面板配置，可多字段同时生效；同字段多档取 OR，跨字段取 AND）
         let filters = colCfg.activeFilters(for: .marketBoard)
         let filtered: [MarketRow]
         if filters.isEmpty {
@@ -326,10 +393,72 @@ final class MarketPageModel: ObservableObject {
                 return true
             }
         }
-        // 只在差异大时赋值（减少 SwiftUI 触发）
-        if filtered.map(\.id) != displayRows.map(\.id) {
+        guard filtered.map(\.id) != displayRows.map(\.id) else { return }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.2)) { displayRows = filtered }
+        } else {
             displayRows = filtered
         }
+    }
+
+    /// 行缓存合并通知回调：只推进进度与「值齐后再排序」，不触发整表重算
+    private func handleRowCacheUpdate() {
+        guard topMenu != .fav, databaseManager.isLoaded else { return }
+        let pair = partitionCurrentRows()
+        let all = pair.pinned + pair.others
+        let total = all.count
+        guard total > 0 else {
+            clearProgress()
+            return
+        }
+        let ready = all.reduce(0) { $0 + ($1.isReady ? 1 : 0) }
+        let allReady = ready == total || !DebugPerfSwitches.chain1PrefetchEnabled
+        if !allReady {
+            if hasSortOrFilter { sortPending = true }
+            updateProgress(ready: ready, total: total)
+            return
+        }
+        if sortPending {
+            sortPending = false
+            applyOrderedRows(pinned: pair.pinned, others: pair.others, animated: true)
+        }
+        finishProgressIfNeeded()
+    }
+
+    // MARK: 缓存加载进度条
+
+    private func updateProgress(ready: Int, total: Int) {
+        progressHideItem?.cancel()
+        progressHideItem = nil
+        guard total > 0 else {
+            clearProgress()
+            return
+        }
+        let ratio = floor(Double(ready) / Double(total) * 100) / 100
+        let value = min(max(ratio, 0), 1)
+        if cacheProgress != value { cacheProgress = value }
+    }
+
+    /// 全部就绪：进度推到 100%，短暂停留后隐藏进度条
+    private func finishProgressIfNeeded() {
+        guard let current = cacheProgress, current != 1 else { return }
+        progressHideItem?.cancel()
+        cacheProgress = 1
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.cacheProgress = nil
+                self.progressHideItem = nil
+            }
+        }
+        progressHideItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func clearProgress() {
+        progressHideItem?.cancel()
+        progressHideItem = nil
+        if cacheProgress != nil { cacheProgress = nil }
     }
 
     /// 一级菜单点击：
@@ -640,6 +769,10 @@ struct MarketTableBody: View {
     private var tableContent: some View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
+                // 缓存加载进度条（全部就绪后显示 100% 再隐藏）
+                if let progress = model.cacheProgress {
+                    TableCacheProgressBar(progress: progress)
+                }
                 // 表头（吸顶，冻结前 N 列）
                 QuoteTableHeader(page: .marketBoard, config: model.colCfg, rowCache: model.rowCache,
                                  frozenCount: model.frozenCount, xOffset: model.hScrollOffset)
@@ -709,6 +842,8 @@ struct MarketTableBody: View {
 /// 数值与颜色沿用表格口径（`rowCache.textFor/colorFor`），与只读态看到的一致。
 struct MarketBatchList: View {
     @ObservedObject var model: MarketPageModel
+    /// 观察行缓存（合并通知）：批量列表的价格 / 涨跌幅随行值更新时刷新
+    @ObservedObject private var rowCache = MarketRowCache.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -728,10 +863,10 @@ struct MarketBatchList: View {
     private func batchRow(_ meta: MetaItem) -> some View {
         BatchSelectableRow(title: meta.name,
                            subtitle: meta.displayCode,
-                           valueText: model.rowCache.textFor(meta.id, .latestPrice),
-                           valueColor: model.rowCache.colorFor(meta.id, .latestPrice),
-                           secondaryValueText: model.rowCache.textFor(meta.id, .changePct),
-                           secondaryValueColor: model.rowCache.colorFor(meta.id, .changePct),
+                           valueText: rowCache.textFor(meta.id, .latestPrice),
+                           valueColor: rowCache.colorFor(meta.id, .latestPrice),
+                           secondaryValueText: rowCache.textFor(meta.id, .changePct),
+                           secondaryValueColor: rowCache.colorFor(meta.id, .changePct),
                            isSelected: model.batchSelection.contains(meta.id),
                            height: 52,
                            accessibilityIdentifier: "market.batchRow") {

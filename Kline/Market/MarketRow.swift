@@ -24,6 +24,16 @@ final class MarketRow: Identifiable, Hashable {
     /// K 线是否已就绪（非 nil 且非空）。空数组也被视为未就绪，便于触发重取
     var hasBars: Bool { (recentBars?.isEmpty ?? true) == false }
 
+    /// K 线是否已完成一次取数（含取回空数据，避免无数据标的被反复重取）
+    private(set) var barsSettled: Bool = false
+    /// 引擎字段是否已完成一轮计算（成功 / 失败 / 空数据均置 true）
+    private(set) var snapshotSettled: Bool = false
+    /// 引擎字段是否成功产出结果（阶段 C 唯一来源）
+    private(set) var snapshotSucceeded: Bool = false
+
+    /// 行缓存是否完全就绪（bars 已取过 + 引擎字段已结算）：列表排序与进度条按此口径
+    var isReady: Bool { barsSettled && snapshotSettled }
+
     /// 迷你走势用的收盘价序列（按需加载）；无数据返回空数组
     var recentCloses: [Double] { sparklineCloses }
 
@@ -54,8 +64,18 @@ final class MarketRow: Identifiable, Hashable {
     /// 使用最近 bars 填充（用于预取之后的一次性写入）。写入后清空之前缓存。
     func setBars(_ bars: [KlineItem]) {
         recentBars = bars
+        barsSettled = true
+        // 空 bars 没有可算字段，直接视为结算完成；非空要等引擎快照回写
+        snapshotSettled = bars.isEmpty
+        snapshotSucceeded = false
         pythonValues.removeAll(keepingCapacity: true)
         textCache.removeAll(keepingCapacity: true)
+    }
+
+    /// 标记引擎字段本轮已结算（成功/失败/跳过都置位，供进度条与排序等待判定）
+    func markSnapshotSettled(success: Bool) {
+        snapshotSettled = true
+        snapshotSucceeded = success
     }
 
     /// 写入 Python 引擎计算的字段值（阶段 C：行情快照下沉）。

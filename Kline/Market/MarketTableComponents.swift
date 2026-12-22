@@ -9,6 +9,33 @@
 
 import SwiftUI
 
+// MARK: - 表格缓存加载进度条
+
+/// 行情 / 自选表格缓存加载进度条：按「行缓存已就绪 / 总行数」推进，
+/// 全部加载完成后短暂显示 100% 再隐藏（由页面模型控制 cacheProgress 何时置 nil）。
+struct TableCacheProgressBar: View {
+    let progress: Double
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("加载中")
+                .font(.system(size: 11))
+                .foregroundColor(AppColors.textSecondary)
+            ProgressView(value: min(max(progress, 0), 1))
+                .progressViewStyle(.linear)
+                .tint(AppColors.accent)
+            Text("\(Int((progress * 100).rounded()))%")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundColor(AppColors.textSecondary)
+                .frame(minWidth: 34, alignment: .trailing)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(AppColors.pageBackground)
+        .accessibilityIdentifier("table.cacheProgress")
+    }
+}
+
 // MARK: - 吸顶表头
 
 struct QuoteTableHeader: View {
