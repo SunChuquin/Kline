@@ -9,6 +9,35 @@ import Foundation
 import SwiftUI
 import Combine
 
+// MARK: - 启动预热档位
+
+/// 启动预热范围档位（个人中心 → 数据与同步 → 行情缓存）。
+/// 与总开关 `prewarmOnLaunch` 配合：开关关闭时档位不生效；开启后按档位对应范围在启动时后台预热。
+enum MarketPrewarmLevel: String, CaseIterable, Identifiable {
+    /// 仅自选：自选全部分组（「全部」虚拟分组去重并集）
+    case favoritesOnly
+    /// 自选全部分组 + 首页指数条 4 只指数
+    case favoritesWithIndices
+    /// 沪深主板全量
+    case mainBoard
+    /// ETF指数：沪深京指数 + 扩展行情指数
+    case etfIndex
+    /// 全市场：沪深主板 + 沪深京指数 + 扩展行情指数
+    case all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .favoritesOnly:        return "仅自选"
+        case .favoritesWithIndices: return "自选 + 首页指数"
+        case .mainBoard:            return "沪深主板"
+        case .etfIndex:             return "ETF指数"
+        case .all:                  return "全市场"
+        }
+    }
+}
+
 // MARK: - 缓存 + 后台预取器
 
 /// 字段行缓存：负责从 DatabaseManager 异步拉每只标的最近 N 根年线并转成 MarketRow
@@ -91,30 +120,46 @@ final class MarketRowCache: ObservableObject {
 
     // MARK: - App 启动预热（行情数值改为启动时即加载）
 
-    /// 启动预热是否已执行（幂等，只取一次全部行情 bars）
-    private var didPrewarm = false
+    /// 最近一次已执行的启动预热档位（幂等：同档位重复触发跳过；切档 / 开关重开按新档位补跑）
+    private var prewarmedLevel: MarketPrewarmLevel?
     /// 观察数据库就绪信号
     private var isLoadedCancellable: AnyCancellable?
     /// 观察增量库数据版本信号（热刷新）
     private var dataVersionCancellable: AnyCancellable?
-    /// 观察「启动预热全市场行情」开关：运行中打开时立即补跑一次预热
+    /// 观察「启动预热全市场行情」开关与档位：运行中打开 / 切档时立即补跑预热
     private var prewarmConfigCancellable: AnyCancellable?
 
-    // MARK: - 启动全市场预热开关（个人中心 → 数据与同步，持久化，默认关闭）
+    // MARK: - 启动预热配置（个人中心 → 数据与同步，持久化，默认关闭）
 
-    /// 是否在 App 启动时后台预热全市场行情行（默认关闭：进入行情/自选等页面再按需加载）
+    /// 是否在 App 启动时后台预热行情行（默认关闭：进入行情/自选等页面再按需加载）
     @Published var prewarmOnLaunch: Bool = false {
         didSet { UserDefaults.standard.set(prewarmOnLaunch, forKey: Self.prewarmOnLaunchKey) }
     }
     /// UserDefaults 键：启动预热全市场行情开关
     static let prewarmOnLaunchKey = "kline.market.prewarmOnLaunch"
+    /// 启动预热范围档位（开关开启时生效；默认全市场，与旧版「开启即全市场」行为一致）
+    @Published var prewarmLevel: MarketPrewarmLevel = .all {
+        didSet { UserDefaults.standard.set(prewarmLevel.rawValue, forKey: Self.prewarmLevelKey) }
+    }
+    /// UserDefaults 键：启动预热范围档位
+    static let prewarmLevelKey = "kline.market.prewarmLevel"
 
-    /// 行情页顶部三个分类对应的 meta.type 取值
+    /// 行情页顶部三个分类对应的 meta.type 取值（全市场档口径）
     private static let marketTypes: Set<String> = ["沪深主板", "沪深京指数", "扩展行情指数"]
+    /// 各档位 meta.type 口径（与行情页分类 / 首页聚合一致）
+    private static let mainBoardType = "沪深主板"
+    private static let etfIndexTypes: Set<String> = ["沪深京指数", "扩展行情指数"]
+    /// 首页指数条优先口径（与 HomePageModel 一致：沪深京优先，无则扩展行情兜底）
+    private static let homeIndexPrimaryType = "沪深京指数"
+    private static let homeIndexFallbackType = "扩展行情指数"
 
     private init() {
-        // 读取持久化开关（未设置过 → false 默认关闭；init 内赋值不触发 didSet）
+        // 读取持久化配置（未设置过 → 开关默认关闭、档位默认全市场；init 内赋值不触发 didSet）
         prewarmOnLaunch = UserDefaults.standard.bool(forKey: Self.prewarmOnLaunchKey)
+        if let raw = UserDefaults.standard.string(forKey: Self.prewarmLevelKey),
+           let saved = MarketPrewarmLevel(rawValue: raw) {
+            prewarmLevel = saved
+        }
         // 数据库就绪后预热行情数值，无需等行情页首次打开（受 prewarmOnLaunch 开关门控）
         isLoadedCancellable = db.$isLoaded
             .filter { $0 }
@@ -147,11 +192,12 @@ final class MarketRowCache: ObservableObject {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.handleDataVersionChange() }
-        // 个人中心把开关从关 → 开：立即触发一次全市场预热（didPrewarm 保证幂等）
-        prewarmConfigCancellable = $prewarmOnLaunch
+        // 个人中心打开开关 / 切换档位：立即按当前档位补跑预热
+        // （同档位由 prewarmedLevel 幂等跳过，已缓存行由 prefetchPrioritized 自动跳过；降档不清已有缓存）
+        prewarmConfigCancellable = Publishers.CombineLatest($prewarmOnLaunch, $prewarmLevel)
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] enabled in
+            .sink { [weak self] enabled, _ in
                 guard enabled else { return }
                 self?.prewarmMarketData()
             }
@@ -164,32 +210,94 @@ final class MarketRowCache: ObservableObject {
         prewarmMarketBars(isLoaded: isLoaded)
     }
 
-    /// App 启动预热：行情页所需所有分类的 bars，在启动时即预取（置顶优先）。
-    /// 受个人中心「启动预热全市场行情」开关（`prewarmOnLaunch`，默认关闭）门控：
-    /// 关闭时跳过且不置 `didPrewarm`，之后手动打开开关仍可触发一次预热。
+    /// App 启动预热：按个人中心「启动预热全市场行情」开关（`prewarmOnLaunch`，默认关闭）
+    /// 与档位（`prewarmLevel`）预热对应范围的行情 bars；自选 / 首页指数优先，其余随后。
+    /// 同档位幂等（`prewarmedLevel`）：关闭时跳过且不记录，之后手动打开开关仍可触发；
+    /// 切换档位时按新档位补跑（已缓存行自动跳过，降档不清已有缓存）。
     private func prewarmMarketBars(isLoaded: Bool? = nil) {
         // 链路 1 调试开关关闭：不做启动全市场预热（重启后生效）
         guard DebugPerfSwitches.chain1PrefetchEnabled else { return }
         let loaded = isLoaded ?? db.isLoaded
-        guard !didPrewarm, loaded else { return }
+        guard loaded else { return }
         guard prewarmOnLaunch else {
             DebugLogger.shared.log("[Cache] prewarmMarketBars 跳过：个人中心「启动预热全市场行情」未开启（默认关闭）")
             return
         }
-        didPrewarm = true
-        let metas = db.metaList.filter { Self.marketTypes.contains($0.type) }
-        guard !metas.isEmpty else {
+        let level = prewarmLevel
+        guard prewarmedLevel != level else { return }
+        let all = db.metaList
+        guard !all.isEmpty else {
             // 数据库就绪但暂时没拉到标的（极早时机），交回下轮观察重试不影响
-            didPrewarm = false
             return
         }
+        let pair = prewarmTargets(for: level, allMeta: all)
+        prewarmedLevel = level
         // 关键：必须先为每只标的注册行壳，否则 prefetchPrioritized 回写时
         // `rows[m.id]?.setBars(arr)` 因 rows[id] 为 nil（可选链）被静默丢弃。
-        for m in metas { _ = row(for: m, prefetch: false) }
-        let faved = metas.filter { FavoritesStore.shared.isFavorited($0.id) }
-        let others = metas.filter { !FavoritesStore.shared.isFavorited($0.id) }
-        DebugLogger.shared.log("[Cache] prewarmMarketBars: total=\(metas.count) faved=\(faved.count) others=\(others.count)")
-        prefetchPrioritized(high: faved, low: others)
+        for m in pair.high { _ = row(for: m, prefetch: false) }
+        for m in pair.low { _ = row(for: m, prefetch: false) }
+        DebugLogger.shared.log("[Cache] prewarmMarketBars level=\(level.rawValue): total=\(pair.high.count + pair.low.count) high=\(pair.high.count) low=\(pair.low.count)")
+        prefetchPrioritized(high: pair.high, low: pair.low)
+    }
+
+    // MARK: - 启动预热范围（档位 → 标的集合）
+
+    /// 首页指数条默认 4 只指数（口径与 HomePageModel 一致：沪深京指数优先，库内没有时回退扩展行情指数）
+    nonisolated static func homeIndexMetas(from allMeta: [MetaItem]) -> [MetaItem] {
+        let primary = allMeta.filter { $0.type == homeIndexPrimaryType }
+        let pool = primary.isEmpty ? allMeta.filter { $0.type == homeIndexFallbackType } : primary
+        return Array(pool.prefix(4))
+    }
+
+    /// 某档位对应的预热标的集合（按 meta 顺序、id 去重；UI 档位说明与预热共用同一口径）
+    static func prewarmMetas(for level: MarketPrewarmLevel, allMeta: [MetaItem]) -> [MetaItem] {
+        let favorites = FavoritesStore.shared.resolveMetaItems(groupID: FavoritesStore.allGroupID,
+                                                               allMeta: allMeta)
+        switch level {
+        case .favoritesOnly:
+            return favorites
+        case .favoritesWithIndices:
+            var seen = Set<Int>()
+            var out: [MetaItem] = []
+            for m in homeIndexMetas(from: allMeta) + favorites {
+                if seen.insert(m.id).inserted { out.append(m) }
+            }
+            return out
+        case .mainBoard:
+            return allMeta.filter { $0.type == mainBoardType }
+        case .etfIndex:
+            return allMeta.filter { etfIndexTypes.contains($0.type) }
+        case .all:
+            return allMeta.filter { marketTypes.contains($0.type) }
+        }
+    }
+
+    /// 档位标的按优先级拆分：自选 / 首页指数优先（high）先跑，其余（low）随后。
+    private func prewarmTargets(for level: MarketPrewarmLevel, allMeta: [MetaItem])
+        -> (high: [MetaItem], low: [MetaItem]) {
+        let targets = Self.prewarmMetas(for: level, allMeta: allMeta)
+        switch level {
+        case .favoritesOnly:
+            // 全是自选：统一高优先级（无其他标的竞争）
+            return (targets, [])
+        case .favoritesWithIndices:
+            // 首页指数条先出数，其余自选随后
+            let indexIDs = Set(Self.homeIndexMetas(from: allMeta).map(\.id))
+            return (targets.filter { indexIDs.contains($0.id) },
+                    targets.filter { !indexIDs.contains($0.id) })
+        case .mainBoard, .etfIndex, .all:
+            // 自选高优先（沿用原全市场预热「自选先跑」口径），其余低优先
+            var high: [MetaItem] = []
+            var low: [MetaItem] = []
+            for m in targets {
+                if FavoritesStore.shared.isFavorited(m.id) {
+                    high.append(m)
+                } else {
+                    low.append(m)
+                }
+            }
+            return (high, low)
+        }
     }
 
     // MARK: - 入口：取一行（若缓存已有直接给；否则后台预取）
@@ -270,9 +378,8 @@ final class MarketRowCache: ObservableObject {
         formulaHistory.removeAll()
         formulaHistoryInFlight.removeAll()
         didEmergencyRetry = false
-        didPrewarm = false
-        let metas = db.metaList.filter { Self.marketTypes.contains($0.type) }
-        if prewarmOnLaunch, !metas.isEmpty {
+        prewarmedLevel = nil
+        if prewarmOnLaunch {
             prewarmMarketBars(isLoaded: true)
         }
         notifyRowsChanged()

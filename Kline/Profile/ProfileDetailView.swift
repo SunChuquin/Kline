@@ -82,6 +82,8 @@ struct ProfileDetailView: View {
     @State private var showCnbWeeklySync = false
     /// 行情指数卡片样张（临时视觉验收页；接入真实数据后移除）
     @State private var showIndexCardGallery = false
+    /// 启动预热档位选择弹窗开合（统一单选弹窗 SelectionPopover）
+    @State private var showPrewarmLevelPanel = false
     /// 联机同步（局域网设备间同步，全屏 overlay）
     @State private var showLANSync = false
     @ObservedObject private var themeStore = KlineThemeStore.shared
@@ -166,6 +168,26 @@ struct ProfileDetailView: View {
                 ZStack { MarketIndexCardGalleryView(onClose: { showIndexCardGallery = false }) }
                     .transition(.opacity)
                     .zIndex(1000)
+            }
+            // 启动预热档位：统一单选弹窗（自带遮罩），放在页面根避免被 ScrollView 裁剪
+            if showPrewarmLevelPanel {
+                SelectionPopover(
+                    title: "选择预热档位",
+                    items: MarketPrewarmLevel.allCases,
+                    selection: marketRows.prewarmLevel,
+                    titleFor: { $0.title },
+                    subtitleFor: { prewarmLevelSubtitle($0) },
+                    onSelect: { level in
+                        DebugLogger.shared.log("[settings] 启动预热档位选择: \(level.rawValue)")
+                        guard marketRows.prewarmLevel != level else { return }
+                        marketRows.prewarmLevel = level
+                    },
+                    onClose: {
+                        withAnimation(.easeOut(duration: 0.15)) { showPrewarmLevelPanel = false }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(1001)
             }
         }
         // 浮层互斥：任一打开时关掉其余（iOS 15 的 onChange 为单参数闭包）
@@ -339,10 +361,11 @@ struct ProfileDetailView: View {
     /// 数据与同步：行情缓存（启动预热开关）/ 本地更新 / 行情主库周更（CNB）+ 联机同步
     private var syncSection: some View {
         VStack(alignment: .leading, spacing: 24) {
-            // 启动全市场行情行预热开关（持久化，默认关闭）：关闭时进入行情/自选页按需加载
+            // 启动全市场行情行预热（持久化，默认关闭）：关闭时进入行情/自选页按需加载；
+            // 开启后可按档位选择预热范围（切换档位立即补跑新增范围，降档不清已缓存）
             settingsCard("行情缓存") {
                 SettingsToggleRow(title: "启动预热全市场行情",
-                                  subtitle: "开启后 App 启动即在后台预取全市场行情（约 3300+ 只）；关闭则进入行情/自选页时按需加载，减少启动卡顿",
+                                  subtitle: "开启后 App 启动即按所选档位在后台预热行情；关闭则进入行情/自选页时按需加载，减少启动卡顿",
                                   isOn: $marketRows.prewarmOnLaunch,
                                   minHeight: 64,
                                   horizontalPadding: 16,
@@ -350,6 +373,22 @@ struct ProfileDetailView: View {
                                   titleFontSize: 16,
                                   subtitleFontSize: 12,
                                   accessibilityIdentifier: "profile.marketPrewarm.toggle")
+                if marketRows.prewarmOnLaunch {
+                    insetDivider
+                    SettingsSelectionRow(title: "预热档位",
+                                         value: marketRows.prewarmLevel.title,
+                                         minHeight: 52,
+                                         horizontalPadding: 16,
+                                         titleFontSize: 16,
+                                         valueFontSize: 14,
+                                         accessibilityIdentifier: "profile.marketPrewarm.level") {
+                        showPrewarmLevelPanel = true
+                    }
+                    insetDivider
+                    SettingsHintRow(text: "当前范围：" + prewarmLevelSubtitle(marketRows.prewarmLevel))
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                }
             }
 
             LocalUpdateView()
@@ -371,6 +410,23 @@ struct ProfileDetailView: View {
             settingsCard("局域网") {
                 linkRow("联机同步", identifier: "profile.lansync.entry") { showLANSync = true }
             }
+        }
+    }
+
+    /// 预热档位说明（范围 + 实时数量；与 MarketRowCache.prewarmMetas 同口径）
+    private func prewarmLevelSubtitle(_ level: MarketPrewarmLevel) -> String {
+        let n = MarketRowCache.prewarmMetas(for: level, allMeta: DatabaseManager.shared.metaList).count
+        switch level {
+        case .favoritesOnly:
+            return "自选全部分组，共 \(n) 只"
+        case .favoritesWithIndices:
+            return "自选全部分组 + 首页 4 只指数，共 \(n) 只"
+        case .mainBoard:
+            return "沪深主板全量，共 \(n) 只"
+        case .etfIndex:
+            return "沪深京指数 + 扩展行情指数，共 \(n) 只"
+        case .all:
+            return "沪深主板 + 沪深京指数 + 扩展行情指数，共 \(n) 只"
         }
     }
 
