@@ -31,14 +31,12 @@ struct MarketLayoutBView: View {
     @ObservedObject var favoritesModel: FavoritesPageModel
     /// 数据库加载态（与 A 档一致：未加载完显示「加载中」，加载完按有无标的显示空态或表格）
     @ObservedObject private var databaseManager = DatabaseManager.shared
-    /// 左侧分类侧栏显隐状态（在表格冻结列区域左右滑动切换展开 / 折叠）
-    @ObservedObject private var sidebarVisibility = MarketSidebarVisibilityStore.shared
 
     /// 页面可用宽度：由顶层 WidthReader 上报。0 表示尚未上报——此时按 regular（侧栏常驻）
     /// 形态渲染，保证 iPad 首帧与既有 UITest 场景完全一致（与自选 B 同一范式）
     @State private var availableWidth: CGFloat = 0
 
-    /// 紧凑宽度形态（可用宽 < 600，iPhone 竖屏 414 命中）：侧栏折叠为抽屉，工作区占满整页
+    /// 紧凑宽度形态（可用宽 < 600，iPhone 竖屏 414 命中）：侧栏展开为全屏页面，工作区占满整页
     private var isCompact: Bool {
         CompactWidth.isCompact(availableWidth)
     }
@@ -50,8 +48,8 @@ struct MarketLayoutBView: View {
 
     /// 紧凑态侧栏全屏页开关绑定：与共享显隐状态同源（工具条「分类」入口 / 冻结列右滑都能开合）
     private var compactSidebarBinding: Binding<Bool> {
-        Binding(get: { sidebarVisibility.isCompactExpanded },
-                set: { sidebarVisibility.setCompactExpanded($0) })
+        Binding(get: { MarketSidebarVisibilityStore.shared.isCompactExpanded },
+                set: { MarketSidebarVisibilityStore.shared.setCompactExpanded($0) })
     }
 
     var body: some View {
@@ -61,33 +59,16 @@ struct MarketLayoutBView: View {
                 if isCompact {
                     compactBody
                 } else {
-                    HStack(spacing: 0) {
-                        // 侧栏展开/折叠：折叠时宽度收到 0（内容向左滑出并裁剪），工作区占满整页；
-                        // 触发来自表格冻结列区域的左右滑动（见 MarketPageModel / FavoritesPageModel）
-                        MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
-                            .frame(width: sidebarWidth, alignment: .leading)
-                            .offset(x: sidebarVisibility.isCollapsed ? -sidebarWidth : 0)
-                            .opacity(sidebarVisibility.isCollapsed ? 0 : 1)
-                            .frame(width: sidebarVisibility.isCollapsed ? 0 : sidebarWidth, alignment: .leading)
-                            .clipped()
-                            .allowsHitTesting(!sidebarVisibility.isCollapsed)
-                        if !sidebarVisibility.isCollapsed {
-                            Divider()
-                        }
-                        VStack(spacing: 0) {
-                            workspaceBar
-                            Divider()
-                            content
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .animation(.easeInOut(duration: 0.22), value: sidebarVisibility.isCollapsed)
+                    regularBody
                 }
             }
+            // 页面级稳定坐标系：侧栏跟手拖动期间工作区随侧栏宽变化而移动，
+            // 手势位移必须基于页面坐标换算，避免列表局部坐标系位移造成反馈抖动
+            .coordinateSpace(name: MarketPageCoordinate.name)
             .onChange(of: isCompact) { compact in
                 // 旋转跨过 600 阈值（竖屏 ↔ 横屏）：紧凑全屏侧栏随紧凑态消失，
                 // 复位开关避免转回窄屏时残留展开
-                if !compact { sidebarVisibility.setCompactExpanded(false) }
+                if !compact { MarketSidebarVisibilityStore.shared.setCompactExpanded(false) }
             }
             .onChange(of: model.topMenu) { field in
                 // 行情页与自选页各有一套编辑态：切走时退出，避免隐藏状态残留
@@ -100,9 +81,23 @@ struct MarketLayoutBView: View {
         }
     }
 
+    // MARK: - 常规宽主体（≥600：常驻侧栏跟手展开/折叠 + 工作区）
+
+    private var regularBody: some View {
+        HStack(spacing: 0) {
+            MarketSidebarHost(model: model, favoritesModel: favoritesModel, sidebarWidth: sidebarWidth)
+            VStack(spacing: 0) {
+                workspaceBar
+                Divider()
+                content
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
     // MARK: - 紧凑态主体（<600：侧栏展开为全屏页面）
 
-    /// 紧凑态：无侧栏，工作区占满整页；分类侧栏展开为铺满整页的全屏页面（覆盖工具条与表格）。
+    /// 紧凑态：无侧栏，工作区占满整页；分类侧栏为全屏卡片覆盖整页（覆盖工具条与表格）。
     /// 打开：工具条「分类」入口 / 表格冻结列区域右滑；折叠：全屏页内左滑 / 左上角返回 / 选中分类。
     private var compactBody: some View {
         VStack(spacing: 0) {
@@ -113,70 +108,15 @@ struct MarketLayoutBView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppColors.pageBackground)
         .overlay {
-            // 全屏页仅展开态挂树：收起态条件移除，避免残影拦截底层表格交互
-            if sidebarVisibility.isCompactExpanded {
-                compactSidebarPage
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-            }
+            CompactSidebarHost(model: model, favoritesModel: favoritesModel,
+                               pageWidth: availableWidth > 0 ? availableWidth : UIScreen.main.bounds.width)
         }
-        .animation(.easeInOut(duration: 0.2), value: sidebarVisibility.isCompactExpanded)
     }
 
     /// 工具条（regular / 紧凑共用一份数据与工具按钮，标题位按形态切换）
     private var workspaceBar: some View {
         MarketWorkspaceBar(model: model, favoritesModel: favoritesModel,
                            isCompact: isCompact, drawerActive: compactSidebarBinding)
-    }
-
-    /// 紧凑态侧栏全屏页：铺满整页（覆盖工具条与表格，底栏保留），内容复用常驻侧栏
-    /// （一级分区折叠、二级分类、底部新建 / 管理分组入口）；选中二级分类后自动折叠返回表格。
-    private var compactSidebarPage: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Button {
-                    closeCompactSidebar()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(AppColors.textPrimary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("折叠侧栏")
-                .accessibilityIdentifier("market.compactSidebar.close")
-                Text("分类")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(AppColors.textPrimary)
-                Spacer(minLength: 0)
-            }
-            .padding(.trailing, 16)
-            .frame(height: 48)
-            .background(AppColors.pageBackground)
-            Divider()
-            MarketCategorySidebar(model: model, favoritesModel: favoritesModel,
-                                  onItemSelected: { closeCompactSidebar() })
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppColors.cardBackground)
-        .contentShape(Rectangle())
-        .simultaneousGesture(compactSidebarSwipeGesture)
-        .accessibilityIdentifier("market.compactSidebar")
-    }
-
-    /// 全屏侧栏左滑折叠：横向左滑超过阈值触发（右滑展开来自表格冻结列区域手势），
-    /// 纵向滚动不受影响（simultaneousGesture + 主轴判定）
-    private var compactSidebarSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onEnded { v in
-                guard abs(v.translation.width) > abs(v.translation.height),
-                      v.translation.width <= -40 else { return }
-                closeCompactSidebar()
-            }
-    }
-
-    private func closeCompactSidebar() {
-        withAnimation(.easeInOut(duration: 0.2)) { sidebarVisibility.setCompactExpanded(false) }
     }
 
     @ViewBuilder
@@ -199,6 +139,123 @@ struct MarketLayoutBView: View {
         }
     }
 
+}
+
+// MARK: - 常规宽常驻侧栏宿主（跟手展开/折叠）
+
+/// 常驻左侧边栏宿主（≥600）：宽度 / 位移 / 透明度随展开进度跟手变化
+/// （progress 1 = 完整常驻；0 = 完全推回左屏外，工作区同步展宽占满整页）。
+/// 独立成子视图观察进度：拖动期间只刷新侧栏本身，不触发整页（含表格）重算。
+private struct MarketSidebarHost: View {
+    @ObservedObject var model: MarketPageModel
+    @ObservedObject var favoritesModel: FavoritesPageModel
+    @ObservedObject private var store = MarketSidebarVisibilityStore.shared
+    /// 侧栏完整宽度（容器宽 / 4）
+    let sidebarWidth: CGFloat
+
+    var body: some View {
+        let p = store.regularProgress
+        HStack(spacing: 0) {
+            MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
+                .frame(width: sidebarWidth, alignment: .leading)
+                .offset(x: -(1 - p) * sidebarWidth)
+                .opacity(Double(p))
+                .frame(width: sidebarWidth * p, alignment: .leading)
+                .clipped()
+                .allowsHitTesting(p > 0.999)
+            if p > 0.001 {
+                Divider()
+                    .opacity(Double(p))
+            }
+        }
+    }
+}
+
+// MARK: - 紧凑宽全屏侧栏宿主（跟手拉出/推回）
+
+/// 紧凑宽侧栏全屏页宿主（<600）：整页卡片随展开进度跟手从左侧拉出 / 推回
+/// （progress 0 = 完全收起在左屏外；1 = 铺满整页覆盖工具条与表格）。
+/// 页内内容复用常驻侧栏；左滑手势实时更新进度，抬手按惯性预测位置吸附展开或折叠。
+/// 独立成子视图观察进度：拖动期间只刷新页面位移，不触发底层表格重算。
+private struct CompactSidebarHost: View {
+    @ObservedObject var model: MarketPageModel
+    @ObservedObject var favoritesModel: FavoritesPageModel
+    @ObservedObject private var store = MarketSidebarVisibilityStore.shared
+    /// 页面宽度（整页卡片横向位移基准）
+    let pageWidth: CGFloat
+
+    /// 拖动起点进度（nil = 当前未处于横向拖动）
+    @State private var dragStartProgress: CGFloat? = nil
+    /// 主轴锁定：nil = 未判定；true = 横向拖动；false = 纵向（交给侧栏列表滚动）
+    @State private var dragAxisIsHorizontal: Bool? = nil
+
+    var body: some View {
+        let p = store.compactProgress
+        let w = max(1, pageWidth)
+        VStack(spacing: 0) {
+            header
+            Divider()
+            MarketCategorySidebar(model: model, favoritesModel: favoritesModel,
+                                  onItemSelected: { store.setCompactExpanded(false) })
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppColors.cardBackground)
+        .contentShape(Rectangle())
+        .offset(x: -(1 - p) * w)
+        .opacity(p > 0.001 ? 1 : 0)
+        .allowsHitTesting(p > 0.001)
+        .accessibilityHidden(p <= 0.001)
+        .simultaneousGesture(closeSwipeGesture(width: w))
+        .accessibilityIdentifier("market.compactSidebar")
+    }
+
+    /// 页头：左上角返回折叠按钮 + 标题「分类」
+    private var header: some View {
+        HStack(spacing: 4) {
+            Button {
+                store.setCompactExpanded(false)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(AppColors.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("折叠侧栏")
+            .accessibilityIdentifier("market.compactSidebar.close")
+            Text("分类")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundColor(AppColors.textPrimary)
+            Spacer(minLength: 0)
+        }
+        .padding(.trailing, 16)
+        .frame(height: 48)
+        .background(AppColors.pageBackground)
+    }
+
+    /// 全屏侧栏跟手左滑折叠：横向拖动实时更新展开进度（卡片随手指推回左侧），
+    /// 抬手按惯性预测位置（predictedEndTranslation）决定吸附展开或折叠（与图片轮播判据一致）
+    private func closeSwipeGesture(width w: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(MarketPageCoordinate.name))
+            .onChanged { v in
+                if dragAxisIsHorizontal == nil {
+                    dragAxisIsHorizontal = abs(v.translation.width) > abs(v.translation.height)
+                    if dragAxisIsHorizontal == true { dragStartProgress = store.compactProgress }
+                }
+                guard dragAxisIsHorizontal == true, let start = dragStartProgress else { return }
+                store.dragCompact(to: start + v.translation.width / w)
+            }
+            .onEnded { v in
+                defer {
+                    dragStartProgress = nil
+                    dragAxisIsHorizontal = nil
+                }
+                guard dragAxisIsHorizontal == true, let start = dragStartProgress else { return }
+                let predicted = start + v.predictedEndTranslation.width / w
+                store.settleCompact(expanded: predicted > 0.5)
+            }
+    }
 }
 
 // MARK: - 侧栏分类折叠状态
@@ -234,33 +291,80 @@ final class MarketSidebarCollapseStore: ObservableObject {
     }
 }
 
-// MARK: - 侧栏显隐状态（冻结列区域横滑切换）
+// MARK: - 侧栏显隐状态（冻结列区域跟手横滑切换）
 
-/// 行情/自选 B 档左侧分类侧栏显隐状态（表格冻结列区域左右滑动 / 工具条入口切换）：
-/// - 常驻侧栏形态（宽度 ≥ 600）：`isCollapsed` 控制常驻侧栏展开 / 折叠；
-/// - 紧凑宽形态（< 600）：`isCompactExpanded` 控制侧栏全屏页面展开 / 收起。
+/// 行情/自选 B 档左侧分类侧栏显隐状态（表格冻结列区域跟手左右滑动 / 工具条入口切换）：
+/// - 常驻侧栏形态（宽度 ≥ 600）：`regularProgress` 0...1 驱动侧栏跟手展开 / 折叠（1 = 展开）；
+/// - 紧凑宽形态（< 600）：`compactProgress` 0...1 驱动全屏侧栏页跟手拉出 / 推回（1 = 展开）。
+/// 手势拖动期间实时更新 progress（不带动画，卡片/侧栏跟随手指）；抬手后按惯性预测位置
+/// 吸附到 0 / 1（带动画）。逻辑状态（isCollapsed / isCompactExpanded）只在吸附落位时翻转。
 /// 会话级状态（不持久化）：常驻侧栏默认展开、紧凑全屏页默认收起。
 final class MarketSidebarVisibilityStore: ObservableObject {
     static let shared = MarketSidebarVisibilityStore()
 
-    /// 常驻侧栏：true = 折叠（侧栏隐藏，工作区占满整页）；false = 展开（常驻侧栏）
+    /// 常驻侧栏逻辑状态：true = 折叠（侧栏隐藏，工作区占满整页）；false = 展开（常驻侧栏）
     @Published private(set) var isCollapsed = false
 
-    /// 紧凑宽侧栏全屏页：true = 展开（全屏分类页覆盖整页）；false = 收起（表格工作区）
+    /// 紧凑宽侧栏全屏页逻辑状态：true = 展开（全屏分类页覆盖整页）；false = 收起（表格工作区）
     @Published private(set) var isCompactExpanded = false
+
+    /// 常驻侧栏展开进度 0...1（1 = 展开，0 = 折叠）：拖动期间实时跟随，抬手后吸附 0/1
+    @Published private(set) var regularProgress: CGFloat = 1
+
+    /// 紧凑宽全屏页展开进度 0...1（1 = 全屏展开，0 = 收起）：拖动期间实时跟随，抬手后吸附 0/1
+    @Published private(set) var compactProgress: CGFloat = 0
+
+    /// 常驻侧栏逻辑状态变化信号（仅落位变化时发送；供容器同步表格横向占位，
+    /// 不随跟手进度高频触发）
+    var collapsedPublisher: AnyPublisher<Bool, Never> { $isCollapsed.eraseToAnyPublisher() }
 
     private init() {}
 
-    /// 设置常驻侧栏折叠状态（仅值变化时发布；动画由调用方 withAnimation 提供）
-    func setCollapsed(_ value: Bool) {
-        guard isCollapsed != value else { return }
-        isCollapsed = value
+    // MARK: 跟手拖动（手势 onChanged 调用，不带动画）
+
+    /// 设置常驻侧栏展开进度（自动夹紧 0...1；同值不写避免拖动中无谓发布）
+    func dragRegular(to progress: CGFloat) {
+        let p = min(max(progress, 0), 1)
+        if regularProgress != p { regularProgress = p }
     }
 
-    /// 设置紧凑宽侧栏全屏页展开状态（仅值变化时发布；动画由调用方 withAnimation 提供）
+    /// 设置紧凑宽全屏页展开进度（自动夹紧 0...1；同值不写避免拖动中无谓发布）
+    func dragCompact(to progress: CGFloat) {
+        let p = min(max(progress, 0), 1)
+        if compactProgress != p { compactProgress = p }
+    }
+
+    // MARK: 吸附落位 / 入口切换（带动画，从当前跟手进度平滑过渡）
+
+    /// 常驻侧栏吸附到展开 / 折叠（抬手或入口触发）
+    func settleRegular(expanded: Bool) {
+        let target: CGFloat = expanded ? 1 : 0
+        let collapsed = !expanded
+        let apply = {
+            if self.isCollapsed != collapsed { self.isCollapsed = collapsed }
+            if self.regularProgress != target { self.regularProgress = target }
+        }
+        withAnimation(.easeOut(duration: 0.22)) { apply() }
+    }
+
+    /// 紧凑宽全屏页吸附到展开 / 收起（抬手或入口触发）
+    func settleCompact(expanded: Bool) {
+        let target: CGFloat = expanded ? 1 : 0
+        let apply = {
+            if self.isCompactExpanded != expanded { self.isCompactExpanded = expanded }
+            if self.compactProgress != target { self.compactProgress = target }
+        }
+        withAnimation(.easeOut(duration: 0.22)) { apply() }
+    }
+
+    /// 常驻侧栏折叠状态设置（等价 settleRegular）
+    func setCollapsed(_ value: Bool) {
+        settleRegular(expanded: !value)
+    }
+
+    /// 紧凑宽全屏页展开状态设置（等价 settleCompact；工具条入口 / 旋转复位）
     func setCompactExpanded(_ value: Bool) {
-        guard isCompactExpanded != value else { return }
-        isCompactExpanded = value
+        settleCompact(expanded: value)
     }
 }
 

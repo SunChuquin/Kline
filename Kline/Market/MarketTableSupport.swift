@@ -9,6 +9,14 @@ import SwiftUI
 import UIKit
 
 
+// MARK: - 页面稳定坐标系（侧栏跟手拖动）
+
+/// 行情/自选页面稳定坐标系名称：侧栏展开/折叠期间工作区列表会随侧栏宽变化而移动/缩放，
+/// 侧栏跟手手势必须用页面级稳定坐标系换算手指位移，避免列表局部坐标系随布局位移产生反馈抖动。
+enum MarketPageCoordinate {
+    static let name = "kline.market.page"
+}
+
 // MARK: - 表格辅助：共享列宽与对齐
 
 struct ColumnLayout: Identifiable {

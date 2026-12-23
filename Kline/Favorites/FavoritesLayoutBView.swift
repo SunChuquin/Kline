@@ -47,6 +47,7 @@ struct FavoritesLayoutBView: View {
                     }
                 }
             }
+            .coordinateSpace(name: MarketPageCoordinate.name)
             .onChange(of: isCompact) { compact in
                 // 旋转跨过 600 阈值（竖屏 ↔ 横屏）：抽屉随紧凑态消失，
                 // 复位开关避免转回窄屏时抽屉残留展开
