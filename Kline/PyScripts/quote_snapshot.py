@@ -25,7 +25,7 @@ Python 侧只做纯计算，不直接访问数据库（避免跨进程文件锁�
       }
   - 输出：{"ok": true, "result": {"latestPrice": 1452.30, "prevClose": 1448.00, ...}}
     批量输出：{"ok": true, "result": {"1": {...}, "2": {...}}}
-  - 空 bars 或不足 → 缺失字段为 null（例外：仅 1 根时 change/changePct 以该根 open 为基数）
+  - 空 bars 或不足 → 缺失字段为 null（例外：仅 1 根时 change/changePct/amplitude 以该根 open 为基数）
   - 日期为整数（如 20261017），价格/量为数值
 
 纯函数，无副作用，无 IO。
@@ -57,7 +57,7 @@ def _prev_close(bars):
 
 
 def _change_base(bars, last):
-    """涨跌额/涨跌幅的基数：有上一周期用上一周期 close；仅 1 根（如今年新上市的年线）退化为该根 open。"""
+    """涨跌额/涨跌幅/振幅的基数：有上一周期用上一周期 close；仅 1 根（如今年新上市的年线）退化为该根 open。"""
     pc = _prev_close(bars)
     if pc is not None:
         return pc if pc > 0 else None
@@ -99,10 +99,10 @@ def _compute(field, bars):
             return None
         return (close - base) / base * 100.0
     if field == "amplitude":
-        pc = _prev_close(bars)
-        if pc is None or pc <= 0:
+        base = _change_base(bars, last)
+        if base is None or base <= 0:
             return None
-        return (last[2] - last[3]) / pc * 100.0  # (high - low) / prevClose * 100
+        return (last[2] - last[3]) / base * 100.0  # (high - low) / 基数 * 100
 
     # 量比
     if field == "volRatio":

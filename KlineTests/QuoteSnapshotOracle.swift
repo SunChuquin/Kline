@@ -44,8 +44,8 @@ enum QuoteSnapshotOracle {
             guard let base = changeBase(bars: bars, last: last), base > 0 else { return nil }
             return (last.close - base) / base * 100.0
         case .amplitude:
-            guard let pc = value(.prevClose, bars: bars), pc > 0 else { return nil }
-            return (last.high - last.low) / pc * 100.0
+            guard let base = changeBase(bars: bars, last: last), base > 0 else { return nil }
+            return (last.high - last.low) / base * 100.0
         case .volRatio:
             guard count >= 2 else { return nil }
             let today = last.volume

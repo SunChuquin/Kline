@@ -76,7 +76,7 @@ final class QuoteSnapshotParityTests: XCTestCase {
         [
             // ① 0 根：全部字段应为 nil
             [],
-            // ② 1 根：prevClose / 区间涨幅 / 量比 应为 nil；change / changePct 以该根 open 为基数
+            // ② 1 根：prevClose / 区间涨幅 / 量比 应为 nil；change / changePct / amplitude 以该根 open 为基数
             [bar(20250101, 10.0, open: 8.0, high: 11.0, low: 9.5)],
             // ③ 2 根：prevClose = 第 1 根 close
             weekly(2) { i in i == 0 ? 10.0 : 12.0 },
