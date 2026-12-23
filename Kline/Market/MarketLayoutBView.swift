@@ -7,9 +7,9 @@
 //  数量角标 + 分组管理入口），宽度对齐 K 线联动多图 4 视图默认单格宽度（容器宽 / 4）；
 //  右侧工作区（当前分类名 + 数量 + 工具条 + 共享表格主体），形态与交互不变。
 //  紧凑宽（<600，iPhone 竖屏 414）：侧栏 + 工作区固有宽 ~512 超出屏宽（侧栏条目被挤到
-//  x=-49、工作区「搜索」按钮 +37pt 出屏），侧栏收纳为工作区标题位的「分类」抽屉
-//  （SidebarDrawer，与自选 B 完全同款交互），工作区占满整页、工具条全按钮回到屏内；
-//  分类行复用侧栏同一份行视图，切分类路径一条不丢。
+//  x=-49、工作区「搜索」按钮 +37pt 出屏），侧栏展开改为铺满整页的「分类」全屏页面
+//  （覆盖工具条与表格，内容复用常驻侧栏），工作区占满整页、工具条全按钮回到屏内；
+//  展开：工具条「分类」入口 / 表格冻结列区域右滑；折叠：全屏页内左滑 / 左上角返回 / 选中分类。
 //  分类状态与 A 档共用（topMenu / selectedTab / pickerSeg / favSeg），切换布局不丢分类。
 //
 
@@ -48,8 +48,11 @@ struct MarketLayoutBView: View {
         MarketCategorySidebar.regularWidth(for: availableWidth)
     }
 
-    /// 紧凑态分类抽屉开关（工作区标题位「分类」入口按钮 toggle）
-    @State private var categoryDrawerActive = false
+    /// 紧凑态侧栏全屏页开关绑定：与共享显隐状态同源（工具条「分类」入口 / 冻结列右滑都能开合）
+    private var compactSidebarBinding: Binding<Bool> {
+        Binding(get: { sidebarVisibility.isCompactExpanded },
+                set: { sidebarVisibility.setCompactExpanded($0) })
+    }
 
     var body: some View {
         // 顶层测宽（WidthReader 只允许在页面顶层包裹，见其文档）
@@ -82,9 +85,9 @@ struct MarketLayoutBView: View {
                 }
             }
             .onChange(of: isCompact) { compact in
-                // 旋转跨过 600 阈值（竖屏 ↔ 横屏）：抽屉随紧凑态消失，
-                // 复位开关避免转回窄屏时抽屉残留展开
-                if !compact { categoryDrawerActive = false }
+                // 旋转跨过 600 阈值（竖屏 ↔ 横屏）：紧凑全屏侧栏随紧凑态消失，
+                // 复位开关避免转回窄屏时残留展开
+                if !compact { sidebarVisibility.setCompactExpanded(false) }
             }
             .onChange(of: model.topMenu) { field in
                 // 行情页与自选页各有一套编辑态：切走时退出，避免隐藏状态残留
@@ -97,77 +100,83 @@ struct MarketLayoutBView: View {
         }
     }
 
-    // MARK: - 紧凑态主体（<600：侧栏收纳为抽屉）
+    // MARK: - 紧凑态主体（<600：侧栏展开为全屏页面）
 
-    /// 紧凑态：无侧栏，工作区占满整页；分类收纳进抽屉。
-    /// 抽屉 overlay 挂在表格内容区（工具条下方）：面板从工具条下缘下拉展开，
-    /// 锚点按钮不被遮罩盖住、保持可点（再点一次即收起）
+    /// 紧凑态：无侧栏，工作区占满整页；分类侧栏展开为铺满整页的全屏页面（覆盖工具条与表格）。
+    /// 打开：工具条「分类」入口 / 表格冻结列区域右滑；折叠：全屏页内左滑 / 左上角返回 / 选中分类。
     private var compactBody: some View {
         VStack(spacing: 0) {
             workspaceBar
             Divider()
             content
-                .overlay {
-                    // 抽屉仅展开态挂树：收起态条件移除——容器级与元素级 accessibilityHidden
-                    // 对本组件的直接子 Button 均不生效（真机探针实测），条件渲染是唯一
-                    // 确定的移除手段；滑动/淡入转场补回抽屉原本的滑入感
-                    if categoryDrawerActive {
-                        categoryDrawer
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-                    }
-                }
-                .animation(.easeInOut(duration: 0.2), value: categoryDrawerActive)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppColors.pageBackground)
+        .overlay {
+            // 全屏页仅展开态挂树：收起态条件移除，避免残影拦截底层表格交互
+            if sidebarVisibility.isCompactExpanded {
+                compactSidebarPage
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: sidebarVisibility.isCompactExpanded)
     }
 
     /// 工具条（regular / 紧凑共用一份数据与工具按钮，标题位按形态切换）
     private var workspaceBar: some View {
         MarketWorkspaceBar(model: model, favoritesModel: favoritesModel,
-                           isCompact: isCompact, drawerActive: $categoryDrawerActive)
+                           isCompact: isCompact, drawerActive: compactSidebarBinding)
     }
 
-    /// 分类抽屉（紧凑态）：行复用常驻侧栏同一份行视图（图标 + 名称 + 数量角标 + 选中蓝底）；
-    /// 行本身是 Button（Button 优先于抽屉外层 onTapGesture），点行即「切分类 + 收抽屉」，
-    /// 不会误触外层手势造成二次收起
-    private var categoryDrawer: some View {
-        let options = drawerOptions
-        return SidebarDrawer(
-            isPresented: $categoryDrawerActive,
-            title: "分类",
-            options: options,
-            selection: currentDrawerSelection ?? options[0],
-            onSelect: { model.setSidebarSelection($0) },
-            rowContent: { item, active in
+    /// 紧凑态侧栏全屏页：铺满整页（覆盖工具条与表格，底栏保留），内容复用常驻侧栏
+    /// （一级分区折叠、二级分类、底部新建 / 管理分组入口）；选中二级分类后自动折叠返回表格。
+    private var compactSidebarPage: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
                 Button {
-                    model.setSidebarSelection(item)
-                    categoryDrawerActive = false
+                    closeCompactSidebar()
                 } label: {
-                    MarketCategoryRow(item: item, selected: active)
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(AppColors.textPrimary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-            },
-            footer: {
-                FavoritesGroupFooterButtons(model: favoritesModel)
+                .accessibilityLabel("折叠侧栏")
+                .accessibilityIdentifier("market.compactSidebar.close")
+                Text("分类")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(AppColors.textPrimary)
+                Spacer(minLength: 0)
             }
-        )
-    }
-
-    /// 抽屉选项：三个一级分区下的全部二级条目按序平铺（条目图标本身区分分区；
-    /// 侧栏的一级分区标题行是分区语义而非分类，抽屉内不重复占行）
-    private var drawerOptions: [MarketTopMenuItem] {
-        TopField.allCases.flatMap { model.topMenuItems(for: $0) }
-    }
-
-    /// 当前选中的条目（与侧栏同一判定：一级 + 对应二级状态都命中）
-    private var currentDrawerSelection: MarketTopMenuItem? {
-        for field in TopField.allCases {
-            for item in model.topMenuItems(for: field) where isSelected(item) {
-                return item
-            }
+            .padding(.trailing, 16)
+            .frame(height: 48)
+            .background(AppColors.pageBackground)
+            Divider()
+            MarketCategorySidebar(model: model, favoritesModel: favoritesModel,
+                                  onItemSelected: { closeCompactSidebar() })
         }
-        return nil
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppColors.cardBackground)
+        .contentShape(Rectangle())
+        .simultaneousGesture(compactSidebarSwipeGesture)
+        .accessibilityIdentifier("market.compactSidebar")
+    }
+
+    /// 全屏侧栏左滑折叠：横向左滑超过阈值触发（右滑展开来自表格冻结列区域手势），
+    /// 纵向滚动不受影响（simultaneousGesture + 主轴判定）
+    private var compactSidebarSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onEnded { v in
+                guard abs(v.translation.width) > abs(v.translation.height),
+                      v.translation.width <= -40 else { return }
+                closeCompactSidebar()
+            }
+    }
+
+    private func closeCompactSidebar() {
+        withAnimation(.easeInOut(duration: 0.2)) { sidebarVisibility.setCompactExpanded(false) }
     }
 
     @ViewBuilder
@@ -190,15 +199,6 @@ struct MarketLayoutBView: View {
         }
     }
 
-    /// 选中判定：一级 + 对应的二级状态都命中
-    private func isSelected(_ item: MarketTopMenuItem) -> Bool {
-        guard model.topMenu == item.field else { return false }
-        switch item.field {
-        case .market: return model.selectedTab.rawValue == item.key
-        case .picker: return model.pickerSeg.rawValue == item.key
-        case .fav: return model.currentFavoritesGroup.id.uuidString == item.key
-        }
-    }
 }
 
 // MARK: - 侧栏分类折叠状态
@@ -236,20 +236,31 @@ final class MarketSidebarCollapseStore: ObservableObject {
 
 // MARK: - 侧栏显隐状态（冻结列区域横滑切换）
 
-/// 行情/自选 B 档左侧分类侧栏显隐状态：在表格冻结列区域左右滑动触发展开 / 折叠。
-/// 会话级状态（不持久化，每次启动默认展开）；紧凑宽（<600）侧栏收纳为抽屉，不参与本状态。
+/// 行情/自选 B 档左侧分类侧栏显隐状态（表格冻结列区域左右滑动 / 工具条入口切换）：
+/// - 常驻侧栏形态（宽度 ≥ 600）：`isCollapsed` 控制常驻侧栏展开 / 折叠；
+/// - 紧凑宽形态（< 600）：`isCompactExpanded` 控制侧栏全屏页面展开 / 收起。
+/// 会话级状态（不持久化）：常驻侧栏默认展开、紧凑全屏页默认收起。
 final class MarketSidebarVisibilityStore: ObservableObject {
     static let shared = MarketSidebarVisibilityStore()
 
-    /// true = 折叠（侧栏隐藏，工作区占满整页）；false = 展开（常驻侧栏）
+    /// 常驻侧栏：true = 折叠（侧栏隐藏，工作区占满整页）；false = 展开（常驻侧栏）
     @Published private(set) var isCollapsed = false
+
+    /// 紧凑宽侧栏全屏页：true = 展开（全屏分类页覆盖整页）；false = 收起（表格工作区）
+    @Published private(set) var isCompactExpanded = false
 
     private init() {}
 
-    /// 设置折叠状态（仅值变化时发布；动画由调用方 withAnimation 提供）
+    /// 设置常驻侧栏折叠状态（仅值变化时发布；动画由调用方 withAnimation 提供）
     func setCollapsed(_ value: Bool) {
         guard isCollapsed != value else { return }
         isCollapsed = value
+    }
+
+    /// 设置紧凑宽侧栏全屏页展开状态（仅值变化时发布；动画由调用方 withAnimation 提供）
+    func setCompactExpanded(_ value: Bool) {
+        guard isCompactExpanded != value else { return }
+        isCompactExpanded = value
     }
 }
 
@@ -262,6 +273,8 @@ struct MarketCategorySidebar: View {
     @ObservedObject var model: MarketPageModel
     /// 自选分组管理入口（新建 / 管理分组浮层开关由该模型承载）
     @ObservedObject var favoritesModel: FavoritesPageModel
+    /// 点击二级条目后的可选回调（紧凑全屏侧栏页用它选中即折叠返回表格；常驻侧栏不传）
+    var onItemSelected: (() -> Void)? = nil
     @ObservedObject private var collapseStore = MarketSidebarCollapseStore.shared
 
     /// 侧栏宽度：对齐 K 线图表联动多图 4 视图默认单格宽度（容器宽 / 4，默认均分）。
@@ -357,6 +370,7 @@ struct MarketCategorySidebar: View {
     private func itemRow(_ item: MarketTopMenuItem) -> some View {
         Button {
             model.setSidebarSelection(item)
+            onItemSelected?()
         } label: {
             MarketCategoryRow(item: item, selected: isSelected(item))
         }

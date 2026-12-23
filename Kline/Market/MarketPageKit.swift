@@ -489,17 +489,16 @@ final class MarketPageModel: ObservableObject {
     // MARK: - 横向滚动 / 列宽
 
     /// 横向拖拽：侦测主轴向驱动 hScrollOffset（冻结列固定、其余列平移）；
-    /// 起点落在冻结列区域（常驻侧栏形态）时不滚动表格，改为左滑折叠 / 右滑展开左侧边栏；
-    /// 用 simultaneousGesture 挂在外层垂直 ScrollView 上，上下滑动不受影响。
+    /// 起点落在冻结列区域时不滚动表格，改为切换左侧边栏（常驻侧栏左滑折叠 / 右滑展开；
+    /// 紧凑宽右滑展开全屏侧栏页）；用 simultaneousGesture 挂在外层垂直 ScrollView 上，
+    /// 上下滑动不受影响。
     var horizontalDragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { v in
                 if self.panAxisIsH == nil {
                     let isHorizontal = abs(v.translation.width) > abs(v.translation.height)
                     self.panAxisIsH = isHorizontal
-                    self.panOnFrozen = isHorizontal
-                        && !CompactWidth.isCompact(self.tableVisibleWidth)
-                        && self.isStartInFrozenArea(v.startLocation.x)
+                    self.panOnFrozen = isHorizontal && self.isStartInFrozenArea(v.startLocation.x)
                     if isHorizontal, !self.panOnFrozen { self.hDragStart = self.hScrollOffset }
                 }
                 if self.panAxisIsH == true, !self.panOnFrozen {
@@ -523,12 +522,17 @@ final class MarketPageModel: ObservableObject {
         startX >= 0 && startX <= MarketTableRow.frozenWidth(for: .marketBoard, config: colCfg, frozenCount: frozenCount)
     }
 
-    /// 冻结列区域横滑收尾：左滑折叠左侧边栏、右滑展开（超过阈值才触发，避免误触）
+    /// 冻结列区域横滑收尾（超过阈值才触发，避免误触）：
+    /// - 常规宽（≥600）：左滑折叠常驻侧栏、右滑展开；
+    /// - 紧凑宽（<600）：侧栏为全屏页面，右滑展开（左滑折叠在全屏页内由页面手势处理）。
     private func handleFrozenAreaSwipe(translationX: CGFloat) {
         let threshold: CGFloat = 40
         guard abs(translationX) >= threshold else { return }
         let store = MarketSidebarVisibilityStore.shared
-        if translationX < 0 {
+        if CompactWidth.isCompact(tableVisibleWidth) {
+            guard translationX > 0, !store.isCompactExpanded else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { store.setCompactExpanded(true) }
+        } else if translationX < 0 {
             guard !store.isCollapsed else { return }
             withAnimation(.easeInOut(duration: 0.22)) { store.setCollapsed(true) }
         } else {
