@@ -116,6 +116,14 @@ struct MarketTableRow: View {
         return frozenW + scrollW
     }
 
+    /// 冻结区总宽（与行内冻结 HStack 同口径：前 N 列 + 行首尾竖线占位）；
+    /// 表格冻结列区域横滑切换左侧边栏展开/折叠时用它判定手势起点
+    static func frozenWidth(for page: MarketConfigPage, config: MarketConfigStore, frozenCount: Int) -> CGFloat {
+        let cols = renderColumns(config.visibleColumns(for: page))
+        let frozenCols = Array(cols.prefix(frozenCount))
+        return frozenCols.reduce(lineW) { $0 + $1.width + lineW }
+    }
+
     var body: some View {
         // 行高 / 字号：表头 38 / 数据行 45 / 主字号 18 / 副字号 13
         let rowHeight: CGFloat = mode.isHeader ? 38 : 45

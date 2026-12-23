@@ -47,6 +47,8 @@ struct MarketView: View {
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var fav = FavoritesStore.shared
     @ObservedObject private var colCfg = MarketConfigStore.shared
+    /// 左侧分类侧栏显隐状态（表格冻结列区域横滑切换；折叠时表格横向占位归 0）
+    @ObservedObject private var sidebarVisibility = MarketSidebarVisibilityStore.shared
 
     var body: some View {
         layoutContent
@@ -69,6 +71,8 @@ struct MarketView: View {
             }
             // 旋转 / 分屏让宿主宽跨过 600 阈值：B 档侧栏在「常驻 ↔ 抽屉收纳」间切换，inset 跟随重算
             .onChange(of: model.tableVisibleWidth) { _ in syncTableWidthInset() }
+            // 冻结列横滑折叠 / 展开左侧边栏：表格横向占位与滚动上限同步重算
+            .onChange(of: sidebarVisibility.isCollapsed) { _ in syncTableWidthInset() }
             // 切 Tab / 数据库加载完毕
             .onChange(of: model.selectedTab) { _ in model.scheduleRefresh() }
             .onChange(of: databaseManager.isLoaded) { loaded in
@@ -99,13 +103,17 @@ struct MarketView: View {
         if favoritesModel.tableVisibleWidth != model.tableVisibleWidth {
             favoritesModel.tableVisibleWidth = model.tableVisibleWidth
         }
+        // 侧栏展开 / 折叠 / 旋转使可视宽变化 → 横向偏移夹回有效范围，避免越界露白
+        model.clampHScrollOffset()
+        favoritesModel.clampHScrollOffset()
     }
 
-    /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）侧栏常驻时 = 容器宽 / 4
-    /// （与 K 线联动多图 4 视图默认单格同宽）；紧凑宽（<600，侧栏已折叠为抽屉）为 0。
+    /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）且侧栏展开时 = 容器宽 / 4
+    /// （与 K 线联动多图 4 视图默认单格同宽）；紧凑宽（<600，侧栏已折叠为抽屉）或侧栏折叠时为 0。
     private var sidebarInset: CGFloat {
         let w = model.tableVisibleWidth
-        return CompactWidth.isCompact(w) ? 0 : MarketCategorySidebar.regularWidth(for: w)
+        guard !CompactWidth.isCompact(w), !sidebarVisibility.isCollapsed else { return 0 }
+        return MarketCategorySidebar.regularWidth(for: w)
     }
 }
 

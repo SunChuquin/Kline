@@ -105,6 +105,8 @@ final class MarketPageModel: ObservableObject {
     // MARK: 内部
     var hDragStart: CGFloat = 0
     var panAxisIsH: Bool? = nil
+    /// 本次横向拖动是否起始于冻结列区域（该场景切换左侧边栏展开/折叠，不滚动表格）
+    var panOnFrozen = false
     /// 排序/筛选等待全部行缓存就绪后再落一次顺序
     private var sortPending = false
     private var progressHideItem: DispatchWorkItem?
@@ -278,6 +280,12 @@ final class MarketPageModel: ObservableObject {
         let visW = max(0, hostW - tableWidthInset)
         return max(0, MarketTableRow.scrollContentWidth(for: .marketBoard, config: colCfg, frozenCount: frozenCount)
              - visW)
+    }
+
+    /// 可视宽 / 侧栏占位变化后，把横向滚动偏移夹回有效范围（避免越界露白）
+    func clampHScrollOffset() {
+        let minOffset = -maxHOffset
+        if hScrollOffset < minOffset { hScrollOffset = minOffset }
     }
 
     // MARK: - 刷新
@@ -481,25 +489,52 @@ final class MarketPageModel: ObservableObject {
     // MARK: - 横向滚动 / 列宽
 
     /// 横向拖拽：侦测主轴向驱动 hScrollOffset（冻结列固定、其余列平移）；
+    /// 起点落在冻结列区域（常驻侧栏形态）时不滚动表格，改为左滑折叠 / 右滑展开左侧边栏；
     /// 用 simultaneousGesture 挂在外层垂直 ScrollView 上，上下滑动不受影响。
     var horizontalDragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { v in
                 if self.panAxisIsH == nil {
-                    self.panAxisIsH = abs(v.translation.width) > abs(v.translation.height)
-                    if self.panAxisIsH == true { self.hDragStart = self.hScrollOffset }
+                    let isHorizontal = abs(v.translation.width) > abs(v.translation.height)
+                    self.panAxisIsH = isHorizontal
+                    self.panOnFrozen = isHorizontal
+                        && !CompactWidth.isCompact(self.tableVisibleWidth)
+                        && self.isStartInFrozenArea(v.startLocation.x)
+                    if isHorizontal, !self.panOnFrozen { self.hDragStart = self.hScrollOffset }
                 }
-                if self.panAxisIsH == true {
+                if self.panAxisIsH == true, !self.panOnFrozen {
                     let next = min(0, max(-self.maxHOffset, self.hDragStart + v.translation.width))
                     if self.hScrollOffset != next { self.hScrollOffset = next }
                 }
             }
-            .onEnded { _ in
-                if self.panAxisIsH == true {
+            .onEnded { v in
+                if self.panOnFrozen {
+                    self.handleFrozenAreaSwipe(translationX: v.translation.width)
+                } else if self.panAxisIsH == true {
                     self.hDragStart = self.hScrollOffset
                 }
+                self.panOnFrozen = false
                 self.panAxisIsH = nil
             }
+    }
+
+    /// 横滑起点是否落在冻结列区域（冻结列固定在最左；宽度与行内冻结区同口径）
+    private func isStartInFrozenArea(_ startX: CGFloat) -> Bool {
+        startX >= 0 && startX <= MarketTableRow.frozenWidth(for: .marketBoard, config: colCfg, frozenCount: frozenCount)
+    }
+
+    /// 冻结列区域横滑收尾：左滑折叠左侧边栏、右滑展开（超过阈值才触发，避免误触）
+    private func handleFrozenAreaSwipe(translationX: CGFloat) {
+        let threshold: CGFloat = 40
+        guard abs(translationX) >= threshold else { return }
+        let store = MarketSidebarVisibilityStore.shared
+        if translationX < 0 {
+            guard !store.isCollapsed else { return }
+            withAnimation(.easeInOut(duration: 0.22)) { store.setCollapsed(true) }
+        } else {
+            guard store.isCollapsed else { return }
+            withAnimation(.easeInOut(duration: 0.22)) { store.setCollapsed(false) }
+        }
     }
 
     /// 拖动某列分隔线：把最新宽度写回该列对应字段的 widthOverride（持久化到沙盒 JSON）。

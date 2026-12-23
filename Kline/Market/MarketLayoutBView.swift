@@ -31,6 +31,8 @@ struct MarketLayoutBView: View {
     @ObservedObject var favoritesModel: FavoritesPageModel
     /// 数据库加载态（与 A 档一致：未加载完显示「加载中」，加载完按有无标的显示空态或表格）
     @ObservedObject private var databaseManager = DatabaseManager.shared
+    /// 左侧分类侧栏显隐状态（在表格冻结列区域左右滑动切换展开 / 折叠）
+    @ObservedObject private var sidebarVisibility = MarketSidebarVisibilityStore.shared
 
     /// 页面可用宽度：由顶层 WidthReader 上报。0 表示尚未上报——此时按 regular（侧栏常驻）
     /// 形态渲染，保证 iPad 首帧与既有 UITest 场景完全一致（与自选 B 同一范式）
@@ -57,9 +59,18 @@ struct MarketLayoutBView: View {
                     compactBody
                 } else {
                     HStack(spacing: 0) {
+                        // 侧栏展开/折叠：折叠时宽度收到 0（内容向左滑出并裁剪），工作区占满整页；
+                        // 触发来自表格冻结列区域的左右滑动（见 MarketPageModel / FavoritesPageModel）
                         MarketCategorySidebar(model: model, favoritesModel: favoritesModel)
-                            .frame(width: sidebarWidth)
-                        Divider()
+                            .frame(width: sidebarWidth, alignment: .leading)
+                            .offset(x: sidebarVisibility.isCollapsed ? -sidebarWidth : 0)
+                            .opacity(sidebarVisibility.isCollapsed ? 0 : 1)
+                            .frame(width: sidebarVisibility.isCollapsed ? 0 : sidebarWidth, alignment: .leading)
+                            .clipped()
+                            .allowsHitTesting(!sidebarVisibility.isCollapsed)
+                        if !sidebarVisibility.isCollapsed {
+                            Divider()
+                        }
                         VStack(spacing: 0) {
                             workspaceBar
                             Divider()
@@ -67,6 +78,7 @@ struct MarketLayoutBView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .animation(.easeInOut(duration: 0.22), value: sidebarVisibility.isCollapsed)
                 }
             }
             .onChange(of: isCompact) { compact in
@@ -219,6 +231,25 @@ final class MarketSidebarCollapseStore: ObservableObject {
             collapsed.remove(field)
         }
         UserDefaults.standard.set(collapsed.map(\.rawValue), forKey: Self.key)
+    }
+}
+
+// MARK: - 侧栏显隐状态（冻结列区域横滑切换）
+
+/// 行情/自选 B 档左侧分类侧栏显隐状态：在表格冻结列区域左右滑动触发展开 / 折叠。
+/// 会话级状态（不持久化，每次启动默认展开）；紧凑宽（<600）侧栏收纳为抽屉，不参与本状态。
+final class MarketSidebarVisibilityStore: ObservableObject {
+    static let shared = MarketSidebarVisibilityStore()
+
+    /// true = 折叠（侧栏隐藏，工作区占满整页）；false = 展开（常驻侧栏）
+    @Published private(set) var isCollapsed = false
+
+    private init() {}
+
+    /// 设置折叠状态（仅值变化时发布；动画由调用方 withAnimation 提供）
+    func setCollapsed(_ value: Bool) {
+        guard isCollapsed != value else { return }
+        isCollapsed = value
     }
 }
 
