@@ -445,7 +445,9 @@ private struct KlineNeighborSingleChart: View {
                                displaySettings: $config.displaySettings,
                                metaId: meta.id,
                                period: period,
-                               isolatedSubs: false,
+                               // 邻卡必须用隔离副图模型：否则预渲染的邻卡会改写当前钻取页共享的
+                               // subTop/subBottom/subThird 曲线，切页瞬间当前页副图被邻卡数据覆盖闪动
+                               isolatedSubs: true,
                                cursorLinkEnabled: false,
                                pinEnabled: .constant(false),
                                suppressCrosshair: true,
