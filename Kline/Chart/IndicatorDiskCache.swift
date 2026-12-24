@@ -432,7 +432,7 @@ private enum EntryDiskCodec {
 final class IndicatorDiskCache {
     static let shared = IndicatorDiskCache()
 
-    static let schemaVersion = 1
+    static let schemaVersion = 2
 
     struct EntryMeta: Codable {
         var metaId: Int

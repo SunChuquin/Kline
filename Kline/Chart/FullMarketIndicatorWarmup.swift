@@ -348,7 +348,10 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
                 let bars = DatabaseManager.shared.fetchBars(metaId: metaID, period: period)
-                cont.resume(returning: bars)
+                // fetchBars 固定按 date DESC 返回（新→旧）；指标管线与图表统一按 date 升序（旧→新）
+                // 求值与按下标渲染，这里必须转为升序，否则整条指标曲线会倒序错位（缓存全错）。
+                let ordered = bars.sorted { $0.date < $1.date }
+                cont.resume(returning: ordered)
             }
         }
     }
