@@ -1,0 +1,355 @@
+//
+//  FullMarketIndicatorWarmup.swift
+//  Kline
+//
+//  启动后后台全量预热：全市场标的 × 全周期（周/月/季/年）用与图表完全一致的
+//  Python 指标管线做「全量历史」计算并写入 ChartCacheStore。
+//  - 串行执行（Python 引擎本身串行 workQueue），主线程仅做配置快照/曲线组装与进度发布；
+//  - 进度写入共享对象，复用行情/自选表头进度条（TableCacheProgressBar）显示整体进度；
+//  - 全过程输出性能日志（总耗时、分周期耗时、平均/瞬时速度、内存占用），用于评估可行性。
+//
+
+import Foundation
+import Combine
+import Darwin
+
+@MainActor
+final class FullMarketIndicatorWarmup: ObservableObject {
+    static let shared = FullMarketIndicatorWarmup()
+
+    /// 整体进度 0...1；nil = 未开始/已完成隐藏（与表头进度条复用）
+    @Published private(set) var progress: Double? = nil
+    @Published private(set) var completed: Int = 0
+    @Published private(set) var total: Int = 0
+    @Published private(set) var isRunning: Bool = false
+
+    private var cancellables = Set<AnyCancellable>()
+    private var hasStarted = false
+    private var startScheduled = false
+
+    /// 内存保护阈值（MB）：超过后中止实验性全量预热并落日志，避免进程被系统强杀
+    private let memoryAbortMB: Double = 2600
+    /// 启动延迟：等首帧与首轮数据库/引擎初始化稳定后再开始
+    private let startDelay: TimeInterval = 1.5
+    /// 性能日志输出间隔（任务数）
+    private let logEveryTasks = 20
+
+    private init() {
+        // 同时等待「主库 metaList 就绪」与「Python 引擎就绪」后启动（均为幂等一次性）
+        Publishers.CombineLatest(DatabaseManager.shared.$isLoaded, PythonEngineHost.shared.$isLoaded)
+            .filter { $0 && $1 }
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.scheduleStartIfNeeded()
+            }
+            .store(in: &cancellables)
+        if DatabaseManager.shared.isLoaded && PythonEngineHost.shared.isLoaded {
+            scheduleStartIfNeeded()
+        }
+    }
+
+    /// 对外入口：启动流程可主动调用（只在 DB 与引擎均就绪时才会真正启动）
+    func startIfNeeded() {
+        if DatabaseManager.shared.isLoaded && PythonEngineHost.shared.isLoaded {
+            scheduleStartIfNeeded()
+        }
+    }
+
+    private func scheduleStartIfNeeded() {
+        guard !hasStarted, !startScheduled else { return }
+        startScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + startDelay) { [weak self] in
+            guard let self else { return }
+            self.startScheduled = false
+            self.beginIfReady()
+        }
+    }
+
+    private func beginIfReady() {
+        guard !hasStarted, DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else {
+            return
+        }
+        hasStarted = true
+        isRunning = true
+        progress = 0
+        completed = 0
+        total = 0
+        Task { await runAll() }
+    }
+
+    // MARK: - 主流程（串行，每任务一次 await 让出主线程）
+
+    private func runAll() async {
+        let db = DatabaseManager.shared
+        let cache = ChartCacheStore.shared
+        let allMeta = db.metaList
+        let metas = MarketRowCache.prewarmMetas(for: .all, allMeta: allMeta)
+        let periods = KlinePeriod.allCases
+        let totalTasks = metas.count * periods.count
+        total = totalTasks
+        completed = 0
+
+        guard totalTasks > 0 else {
+            trace("[FullWarmup] 跳过：全市场标的为空")
+            finishEmpty()
+            return
+        }
+
+        let tStart = CFAbsoluteTimeGetCurrent()
+        let memStart = Self.residentMemoryMB()
+        let fpSummary = periods.map {
+            "\($0.rawValue)=\(KlineChartView.currentConfigFingerprint(period: $0).hashValue & 0xFFFF)"
+        }.joined(separator: " ")
+        Self.resetMetricsFile()
+        trace(String(
+            format: "[FullWarmup] 开始：标的=%@ 只 × 周期=%d = %d 任务；内存=%.1fMB；配置指纹[%@]",
+            "\(metas.count)", periods.count, totalTasks, memStart, fpSummary))
+
+        var failures = 0
+        var skippedEmpty = 0
+        var aborted = false
+        var lastLogAt = tStart
+        // 分周期统计
+        var periodCount: [KlinePeriod: Int] = [:]
+        var periodEvalMs: [KlinePeriod: Double] = [:]
+        var periodFetchMs: [KlinePeriod: Double] = [:]
+        var periodCommitMs: [KlinePeriod: Double] = [:]
+
+        outerLoop: for (index, meta) in metas.enumerated() {
+            for period in periods {
+                if Task.isCancelled {
+                    aborted = true
+                    break outerLoop
+                }
+                let fp = KlineChartView.currentConfigFingerprint(period: period)
+                let entry = cache.warmupEntry(for: meta.id, period: period)
+
+                // 取数（后台线程；dbQueue 串行执行 SQLite 查询）
+                let tFetch0 = CFAbsoluteTimeGetCurrent()
+                let data = await Self.fetchBarsAsync(metaID: meta.id, period: period)
+                let fetchMs = (CFAbsoluteTimeGetCurrent() - tFetch0) * 1000
+
+                var evalMs = 0.0
+                var commitMs = 0.0
+
+                if data.isEmpty {
+                    skippedEmpty += 1
+                    entry.isPrefetching = false
+                } else {
+                    cache.invalidateIfConfigChanged(metaId: meta.id, period: period,
+                                                    currentFingerprint: fp)
+                    let alreadyDone = entry.prefetchDone
+                        && entry.configFingerprint == fp
+                        && entry.bgCoverageEnd >= data.count - 1
+                    if !alreadyDone {
+                        entry.isPrefetching = true
+                        if let req = KlineChartView.makeFullRequest(data: data, period: period) {
+                            let tEval0 = CFAbsoluteTimeGetCurrent()
+                            let result = await Self.evaluateAsync(req)
+                            evalMs = (CFAbsoluteTimeGetCurrent() - tEval0) * 1000
+                            let failed = Self.looksFailed(req: req, result: result)
+                            if failed {
+                                failures += 1
+                                if failures <= 5 {
+                                    trace("[FullWarmup] 求值失败示例 meta=\(meta.code) \(meta.name) period=\(period.rawValue) bars=\(data.count)")
+                                }
+                                entry.isPrefetching = false
+                            } else {
+                                let tCommit0 = CFAbsoluteTimeGetCurrent()
+                                KlineChartView.commitToCache(req, result, entry: entry,
+                                                             data: data, fingerprint: fp, period: period)
+                                entry.prefetchDone = true
+                                entry.isPrefetching = false
+                                commitMs = (CFAbsoluteTimeGetCurrent() - tCommit0) * 1000
+                            }
+                        } else {
+                            failures += 1
+                            entry.isPrefetching = false
+                        }
+                    }
+                }
+
+                completed += 1
+                let ratio = Double(completed) / Double(totalTasks)
+                if progress != ratio { progress = ratio}
+
+                periodCount[period, default: 0] += 1
+                periodFetchMs[period, default: 0] += fetchMs
+                periodEvalMs[period, default: 0] += evalMs
+                periodCommitMs[period, default: 0] += commitMs
+
+                let now = CFAbsoluteTimeGetCurrent()
+                let shouldLog = completed == 1
+                    || completed % logEveryTasks == 0
+                    || completed == totalTasks
+                    || (now - lastLogAt) >= 5.0
+                if shouldLog {
+                    lastLogAt = now
+                    let elapsed = now - tStart
+                    let avgMs = elapsed / Double(completed) * 1000
+                    let rate = Double(completed) / max(elapsed, 0.001)
+                    let mem = Self.residentMemoryMB()
+                    let eta = max(0, elapsed / Double(completed) * Double(totalTasks - completed))
+                    trace(String(
+                        format: "[FullWarmup] 进度 %d/%d (%.1f%%) meta=%@/%@ period=%@ bars=%d | 用时 %.1fs 平均 %.0fms/任务 %.2f任务/s ETA %.0fs | 内存 %.0fMB (+%.0f) 缓存条目 %d 失败 %d 空 %d",
+                        completed, totalTasks, ratio * 100,
+                        meta.code, meta.name, period.rawValue, data.count,
+                        elapsed, avgMs, rate, eta,
+                        mem, mem - memStart, cache.entryCount,
+                        failures, skippedEmpty))
+                }
+
+                // 周期内存保护
+                if completed % 10 == 0 {
+                    let mem = Self.residentMemoryMB()
+                    if mem > memoryAbortMB {
+                        trace(String(
+                            format: "[FullWarmup] ⛔️ 内存保护中止：已完成 %d/%d（%.1f%%），内存 %.0fMB 超过阈值 %.0fMB，用时 %.1fs",
+                            completed, totalTasks, ratio * 100, mem, memoryAbortMB,
+                            CFAbsoluteTimeGetCurrent() - tStart))
+                        aborted = true
+                        break outerLoop
+                    }
+                }
+                await Task.yield()
+                _ = index
+            }
+        }
+
+        let elapsed = CFAbsoluteTimeGetCurrent() - tStart
+        let memEnd = Self.residentMemoryMB()
+        var statsLines: [String] = []
+        for p in periods {
+            let c = periodCount[p] ?? 0
+            guard c > 0 else { continue }
+            let fetchAvg = (periodFetchMs[p] ?? 0) / Double(c)
+            let evalAvg = (periodEvalMs[p] ?? 0) / Double(c)
+            let commitAvg = (periodCommitMs[p] ?? 0) / Double(c)
+            statsLines.append(String(format: "%@: n=%d 取数%.1fms 计算%.1fms 组装%.1fms",
+                                     p.rawValue, c, fetchAvg, evalAvg, commitAvg))
+        }
+        trace(String(
+            format: "[FullWarmup] %@：%d/%d 完成（%.1f%%）用时 %.1fs 平均 %.0fms/任务 %.2f任务/s | 内存 %.1f→%.1fMB (+%.1f) 缓存条目 %d 失败 %d 空 %d | %@",
+            aborted ? "中止" : "完成",
+            completed, totalTasks, Double(completed) / Double(totalTasks) * 100,
+            elapsed, elapsed / Double(max(completed, 1)) * 1000,
+            Double(completed) / max(elapsed, 0.001),
+            memStart, memEnd, memEnd - memStart,
+            cache.entryCount, failures, skippedEmpty,
+            statsLines.joined(separator: " ; ")))
+
+        // 进度条先停在 100% 一小段时间再隐藏
+        progress = 1.0
+        isRunning = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, !self.isRunning else { return }
+            self.progress = nil
+        }
+    }
+
+    private func finishEmpty() {
+        isRunning = false
+        progress = 1.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, !self.isRunning else { return }
+            self.progress = nil
+        }
+    }
+
+    // MARK: - 性能指标日志（不依赖调试日志开关，独立落盘便于读取完整数据）
+
+    private func trace(_ message: String) {
+        DebugLogger.shared.log(message)
+        Self.appendMetrics(message)
+    }
+
+    private static var metricsURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("full_warmup_metrics.log")
+    }
+
+    private static func resetMetricsFile() {
+        try? Data().write(to: metricsURL, options: .atomic)
+    }
+
+    private static func appendMetrics(_ message: String) {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm:ss.SSS"
+        let line = "\(f.string(from: Date())) \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let url = metricsURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                handle.seekToEndOfFile()
+                handle.write(data)
+            }
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    // MARK: - 后台取数 / 求值
+
+    private nonisolated static func fetchBarsAsync(metaID: Int, period: KlinePeriod) async -> [KlineItem] {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                let bars = DatabaseManager.shared.fetchBars(metaId: metaID, period: period)
+                cont.resume(returning: bars)
+            }
+        }
+    }
+
+    private nonisolated static func evaluateAsync(_ req: PrefetchCalcRequest) async -> PrefetchCalcResult {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                cont.resume(returning: KlineChartView.evaluatePrefetch(req))
+            }
+        }
+    }
+
+    /// 判断求值是否整体失败（Python 失败时 evaluatePrefetch 返回全空占位）
+    private nonisolated static func looksFailed(req: PrefetchCalcRequest,
+                                                 result: PrefetchCalcResult) -> Bool {
+        let hasMain = req.mainFormulas.contains { !$0.isEmpty }
+        let hasSub = req.subs.contains { req in
+            if let c = req.customFormula, !c.isEmpty { return true }
+            if let f = req.formula, !f.isEmpty { return true }
+            return req.kind == "VOL" || req.kind == "AMO"
+        }
+        guard hasMain || hasSub else { return false }
+        let mainNonEmpty = result.main.contains { !$0.isEmpty }
+        let subNonEmpty = result.subs.contains { !$0.isEmpty }
+        // VOL/AMO 副图原始结果本就为空（组装阶段按成交量/成交额生成），以主图是否出数为主判据
+        return !(mainNonEmpty || subNonEmpty)
+    }
+
+    // MARK: - 内存占用（MB，优先 phys_footprint）
+
+    private nonisolated static func residentMemoryMB() -> Double {
+        // phys_footprint 才是 iOS jetsam 口径（resident_size 会把被压缩的内存算小）
+        var vmInfo = task_vm_info_data_t()
+        var vmCount = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let vmKR: kern_return_t = withUnsafeMutablePointer(to: &vmInfo) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &vmCount)
+            }
+        }
+        if vmKR == KERN_SUCCESS, vmInfo.phys_footprint > 0 {
+            return Double(vmInfo.phys_footprint) / 1024.0 / 1024.0
+        }
+        var info = mach_task_basic_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<mach_task_basic_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        return Double(info.resident_size) / 1024.0 / 1024.0
+    }
+}

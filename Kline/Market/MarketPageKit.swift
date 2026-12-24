@@ -848,10 +848,8 @@ struct MarketTableBody: View {
     private var tableContent: some View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                // 缓存加载进度条（全部就绪后显示 100% 再隐藏）
-                if let progress = model.cacheProgress {
-                    TableCacheProgressBar(progress: progress)
-                }
+                // 缓存加载进度条（启动全市场指标预热时优先显示整体计算进度）
+                TableProgressBarHost(rowProgress: model.cacheProgress)
                 // 表头（吸顶，冻结前 N 列）
                 QuoteTableHeader(page: .marketBoard, config: model.colCfg, rowCache: model.rowCache,
                                  frozenCount: model.frozenCount, xOffset: model.hScrollOffset)

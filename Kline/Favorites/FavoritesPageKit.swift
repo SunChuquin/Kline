@@ -916,10 +916,8 @@ struct FavoritesTableBody: View {
             }
         } else {
             VStack(spacing: 0) {
-                // 缓存加载进度条（全部就绪后显示 100% 再隐藏）
-                if let progress = model.cacheProgress {
-                    TableCacheProgressBar(progress: progress)
-                }
+                // 缓存加载进度条（启动全市场指标预热时优先显示整体计算进度）
+                TableProgressBarHost(rowProgress: model.cacheProgress)
                 // 表头（吸顶，冻结前3列，横向跟随整表滚动）
                 QuoteTableHeader(page: .favorites, config: model.colCfg, rowCache: model.rowCache,
                                  frozenCount: model.frozenCount, xOffset: model.hScrollOffset)

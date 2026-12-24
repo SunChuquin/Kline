@@ -43,7 +43,8 @@ final class ChartCacheStore {
     private var entries: [CacheKey: Entry] = [:]
     /// 标的 LRU 顺序（最近使用的在末尾）
     private var metaOrder: [Int] = []
-    private let maxMetaCount = 3
+    /// 全市场缓存实验：LRU 上限放大到可容纳全市场标的（避免启动全量预热时互相淘汰）
+    private let maxMetaCount = 10_000
 
     /// 获取 (标的, 周期) 的缓存条目（不存在则创建），并更新标的 LRU
     func entry(for metaId: Int, period: KlinePeriod) -> Entry {
@@ -58,6 +59,18 @@ final class ChartCacheStore {
         touch(metaId)
         return e
     }
+
+    /// 预热专用：获取/创建缓存条目但不更新 LRU（避免全市场预热时反复 O(n) 调整顺序）
+    func warmupEntry(for metaId: Int, period: KlinePeriod) -> Entry {
+        let key = CacheKey(metaId: metaId, period: period)
+        if let existing = entries[key] { return existing }
+        let e = Entry()
+        entries[key] = e
+        return e
+    }
+
+    /// 当前已缓存条目数（性能日志用）
+    var entryCount: Int { entries.count }
 
     /// 指标配置变化时，使该 (标的, 周期) 缓存失效：
     /// 若缓存所用指纹与当前配置不一致（旧配置残留），清掉「完成标记 / 覆盖末端 / 曲线」，

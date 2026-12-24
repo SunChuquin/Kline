@@ -15,10 +15,11 @@ import SwiftUI
 /// 全部加载完成后短暂显示 100% 再隐藏（由页面模型控制 cacheProgress 何时置 nil）。
 struct TableCacheProgressBar: View {
     let progress: Double
+    var label: String = "加载中"
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("加载中")
+            Text(label)
                 .font(.system(size: 11))
                 .foregroundColor(AppColors.textSecondary)
             ProgressView(value: min(max(progress, 0), 1))
@@ -33,6 +34,21 @@ struct TableCacheProgressBar: View {
         .frame(height: 28)
         .background(AppColors.pageBackground)
         .accessibilityIdentifier("table.cacheProgress")
+    }
+}
+
+/// 表头进度条宿主：启动全市场指标预热进行中时优先显示整体预热进度，
+/// 结束后回落为行缓存进度条（只由本视图观察预热进度，避免每任务刷新整张表）。
+struct TableProgressBarHost: View {
+    let rowProgress: Double?
+    @ObservedObject private var fullWarmup = FullMarketIndicatorWarmup.shared
+
+    var body: some View {
+        if let p = fullWarmup.progress {
+            TableCacheProgressBar(progress: p, label: "指标预热")
+        } else if let progress = rowProgress {
+            TableCacheProgressBar(progress: progress)
+        }
     }
 }
 

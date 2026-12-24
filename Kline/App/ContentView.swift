@@ -154,6 +154,8 @@ struct ContentView: View {
             // App 启动即实例化行情行缓存，触发行情数值预热（无需等行情页首次打开）
             _ = MarketRowCache.shared
             MarketRowCache.shared.prewarmMarketData()
+            // 启动后全市场 × 全周期指标全量预热（后台串行，进度复用表头进度条）
+            FullMarketIndicatorWarmup.shared.startIfNeeded()
         }
         .onReceive(DatabaseManager.shared.$isLoaded) { loaded in
             // 数据库就绪即预热（直接透传就绪标志，不依赖内部再读 db.isLoaded）
