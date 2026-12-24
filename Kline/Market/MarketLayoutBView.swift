@@ -470,7 +470,7 @@ struct MarketCategorySidebar: View {
         .transition(.opacity)
     }
 
-    /// 二级条目行：按钮（图标 + 名称 + 数量角标，选中蓝底），点击切分类
+    /// 二级条目行：按钮（图标 + 名称，选中蓝底），点击切分类
     private func itemRow(_ item: MarketTopMenuItem) -> some View {
         Button {
             model.setSidebarSelection(item)
@@ -493,7 +493,7 @@ struct MarketCategorySidebar: View {
     }
 }
 
-/// 二级条目行视图（纯视觉）：图标 + 名称 + 数量角标（无数据源显示「-」），选中项蓝底高亮。
+/// 二级条目行视图（纯视觉）：图标 + 名称，选中项蓝底高亮（不显示计数角标）。
 /// 常驻侧栏与紧凑抽屉共用同一份；点击由各自宿主挂（侧栏 Button 直切，抽屉行切完收抽屉）
 private struct MarketCategoryRow: View {
     let item: MarketTopMenuItem
@@ -503,7 +503,7 @@ private struct MarketCategoryRow: View {
         SidebarRow(icon: Self.icon(for: item),
                    title: item.title,
                    isSelected: selected,
-                   badge: item.badge ?? "-",
+                   badge: item.badge,
                    height: 44,
                    horizontalPadding: 10,
                    cornerRadius: 9,

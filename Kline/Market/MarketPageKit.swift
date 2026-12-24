@@ -200,19 +200,18 @@ final class MarketPageModel: ObservableObject {
     func topMenuItems(for field: TopField) -> [MarketTopMenuItem] {
         switch field {
         case .market:
+            // 侧栏不显示计数角标（避免异步数据未就绪时出现假 0）
             return MarketTab.allCases.map { tab in
-                MarketTopMenuItem(field: .market, title: tab.rawValue, key: tab.rawValue,
-                                  badge: "\(itemCount(tab: tab))")
+                MarketTopMenuItem(field: .market, title: tab.rawValue, key: tab.rawValue, badge: nil)
             }
         case .picker:
-            // 选股 / 自选暂无真实数据源：角标显示 "-"
             return PickerField.allCases.map { p in
                 MarketTopMenuItem(field: .picker, title: p.rawValue, key: p.rawValue, badge: nil)
             }
         case .fav:
             // 自选已并入行情页：侧栏固定四项（我的自选 / 我的指数 / 当前持仓 / 历史持仓）+ 其余非隐藏分组
+            // 不显示计数角标
             return favoriteGroups.map { g in
-                let count = fav.resolveMetaItems(groupID: g.id, allMeta: databaseManager.metaList).count
                 let icon: String
                 if g.id == FavoritesStore.myStocksGroupID {
                     icon = "star.fill"
@@ -226,7 +225,7 @@ final class MarketPageModel: ObservableObject {
                     icon = g.kind == .manual ? "folder.fill" : "function"
                 }
                 return MarketTopMenuItem(field: .fav, title: g.name, key: g.id.uuidString,
-                                         badge: "\(count)", icon: icon)
+                                         badge: nil, icon: icon)
             }
         }
     }
