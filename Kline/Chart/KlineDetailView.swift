@@ -75,6 +75,18 @@ final class DetailRouter: ObservableObject {
         return t >= 0 && t < navItems.count
     }
 
+    /// 查看某方向相邻页面（不移动当前下标；供轮播卡片的左右邻卡预渲染）
+    func peekPage(_ dir: Int) -> Page? {
+        if !navCombos.isEmpty {
+            let t = comboIndex + dir
+            guard t >= 0, t < navCombos.count else { return nil }
+            return .combo(navCombos[t])
+        }
+        let t = navIndex + dir
+        guard t >= 0, t < navItems.count else { return nil }
+        return .meta(navItems[t])
+    }
+
     /// 同分组内切换页面（dir = -1 上一个 / +1 下一个）；越界返回 nil（不跨分组）
     @discardableResult
     func movePage(_ dir: Int) -> Page? {
@@ -138,7 +150,7 @@ final class KlineCardSwipeController: ObservableObject {
     /// 切换判定阈值（页宽占比；配合惯性预测落点）
     private let thresholdRatio: CGFloat = 0.25
 
-    /// 手势移动：主轴锁定为横向后实时跟随手指；分组边界方向加阻尼
+    /// 手势移动：主轴锁定为横向后实时跟随手指；分组边界方向加阻尼；最多滑出一整页（邻卡贴齐）
     func handleChanged(translation: CGSize, pageWidth: CGFloat) {
         guard !isSwitching, pageWidth > 1 else { return }
         if dragAxisHorizontal == nil {
@@ -146,10 +158,10 @@ final class KlineCardSwipeController: ObservableObject {
             dragAxisHorizontal = abs(translation.width) > abs(translation.height)
         }
         guard dragAxisHorizontal == true else { return }
-        let w = translation.width
-        let dir: Int = w < 0 ? 1 : -1
+        let raw = max(-pageWidth, min(pageWidth, translation.width))
+        let dir: Int = raw < 0 ? 1 : -1
         let allowed = canMove?(dir) ?? false
-        let next = allowed ? w : w * 0.18
+        let next = allowed ? raw : raw * 0.18
         if abs(offset - next) > 0.01 {
             offset = next
         }
@@ -170,16 +182,16 @@ final class KlineCardSwipeController: ObservableObject {
         if shouldSwitch {
             isSwitching = true
             let target: CGFloat = dir > 0 ? -pageWidth : pageWidth
+            // 邻卡已经贴在目标页位置：先滑到整页对齐，再切换当前页并即时把位移归零，
+            // 新当前页正是刚才贴在屏上的那张邻卡 → 图片轮播式无缝接力
             withAnimation(.easeOut(duration: 0.18)) { offset = target }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                 guard let self else { return }
                 self.onSwitch?(dir)
-                // 新页面从另一侧滑入
-                self.offset = -target
-                DispatchQueue.main.async {
-                    withAnimation(.easeOut(duration: 0.22)) { self.offset = 0 }
-                    self.isSwitching = false
-                }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { self.offset = 0 }
+                self.isSwitching = false
             }
         } else {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { offset = 0 }
@@ -194,19 +206,297 @@ final class KlineCardSwipeController: ObservableObject {
     }
 }
 
-/// 卡片位移宿主：单独观察 controller.offset，拖动期间只刷新本包装层位移，
-/// 不触发 KlineDetailView 整页（含各 KlineChartView）重新求值
-private struct KlineCardOffsetHost<Content: View>: View {
+/// 卡片轮播宿主：当前卡片 + 左右相邻卡片并排摆放（各占整页宽），整体按 controller.offset 跟手平移。
+/// 单独观察 controller.offset，拖动期间只刷新本包装层位移，不触发 KlineDetailView 整页重新求值。
+private struct KlineCardCarouselHost: View {
     @ObservedObject var controller: KlineCardSwipeController
-    let content: Content
+    let current: AnyView
+    let prev: AnyView?
+    let next: AnyView?
 
-    init(controller: KlineCardSwipeController, @ViewBuilder content: () -> Content) {
-        self.controller = controller
-        self.content = content()
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let h = max(1, geo.size.height)
+            ZStack(alignment: .topLeading) {
+                if let prev {
+                    prev
+                        .frame(width: w, height: h, alignment: .topLeading)
+                        .offset(x: -w + controller.offset)
+                }
+                if let next {
+                    next
+                        .frame(width: w, height: h, alignment: .topLeading)
+                        .offset(x: w + controller.offset)
+                }
+                current
+                    .frame(width: w, height: h, alignment: .topLeading)
+                    .offset(x: controller.offset)
+            }
+            .frame(width: w, height: h, alignment: .topLeading)
+            .clipped()
+        }
+    }
+}
+
+// MARK: - 邻卡（上一个 / 下一个标的或组合）预渲染
+
+/// 一张邻卡的渲染描述（由当前显示模式与导航目标推导）
+private struct KlineCardPage {
+    let id: String
+    let meta: MetaItem
+    let views: [LinkedViewConfig]
+    let isLinked: Bool
+    /// 钻取单图：保持的周期
+    let drillPeriod: KlinePeriod?
+    /// 普通单图：当前设置周期
+    let singlePeriod: KlinePeriod?
+    /// 联动 tile 数据槽 owner（普通标的 = meta.id；组合 = 组合稳定负 ID）
+    let ownerID: Int
+}
+
+/// 邻卡单图加载缓存：邻卡预取的 series 供切换后的当前钻取页直接复用，避免卡片切换瞬间闪加载态。
+@MainActor
+private enum KlineNeighborSeriesCache {
+    private static var cache: [String: ChartSeries] = [:]
+
+    private static func key(_ metaID: Int, _ period: KlinePeriod) -> String {
+        "\(metaID)-\(period.rawValue)"
+    }
+
+    static func get(metaID: Int, period: KlinePeriod) -> ChartSeries? {
+        cache[key(metaID, period)]
+    }
+
+    static func set(metaID: Int, period: KlinePeriod, series: ChartSeries) {
+        if cache.count > 32 { cache.removeAll() }
+        cache[key(metaID, period)] = series
+    }
+}
+
+/// 邻卡：与当前页同构的只读图表卡片（联动多图 / 单图），滑入视野时呈现真实图表内容
+private struct KlineNeighborCard: View {
+    let page: KlineCardPage
+    let showsInfoBar: Bool
+    let tradeSignalsForMeta: (Int) -> [Int: SimTradeSignal]
+
+    @ObservedObject private var config = ChartConfigStore.shared
+    @State private var portals: [MainLegendPortal]
+    @State private var dummyLinkSync = DualLinkSync()
+    @State private var dummyToken = UUID()
+
+    init(page: KlineCardPage, showsInfoBar: Bool,
+         tradeSignalsForMeta: @escaping (Int) -> [Int: SimTradeSignal]) {
+        self.page = page
+        self.showsInfoBar = showsInfoBar
+        self.tradeSignalsForMeta = tradeSignalsForMeta
+        let count = max(1, page.views.count)
+        _portals = State(initialValue: (0..<count).map { _ in MainLegendPortal(hideInChart: true) })
     }
 
     var body: some View {
-        content.offset(x: controller.offset)
+        Group {
+            if page.isLinked {
+                linkedBody
+            } else {
+                singleBody
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppColors.pageBackground)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: 联动多图邻卡
+
+    private var linkedBody: some View {
+        VStack(spacing: 0) {
+            if showsInfoBar { infoBar }
+            linkedArea
+        }
+    }
+
+    private var infoBar: some View {
+        let views = page.views
+        let count = max(views.count, 1)
+        let dividers = config.dualDividers(for: count)
+        let bounds = [0.0] + dividers + [1.0]
+        return GeometryReader { geo in
+            let width = geo.size.width
+            HStack(spacing: 0) {
+                ForEach(Array(views.enumerated()), id: \.element.index) { i, v in
+                    let cellW = CGFloat(bounds[i + 1] - bounds[i]) * width
+                    let portal = portals[min(i, portals.count - 1)]
+                    LinkedInfoCell(portal: portal,
+                                   name: v.name,
+                                   code: v.displayCode,
+                                   isModified: false,
+                                   onReset: {},
+                                   resetID: "neighbor.reset.\(v.index)",
+                                   zoomID: "neighbor.zoom.\(v.index)",
+                                   onDrillIn: {},
+                                   onFitRange: nil,
+                                   fitID: "neighbor.fit.\(v.index)")
+                        .frame(width: cellW, height: 22, alignment: .leading)
+                }
+            }
+            .frame(width: width, height: 22, alignment: .leading)
+            .overlay(alignment: .topLeading) {
+                if count >= 2 {
+                    ForEach(1..<count, id: \.self) { i in
+                        Rectangle()
+                            .fill(AppColors.textTertiary.opacity(0.5))
+                            .frame(width: 1, height: 22)
+                            .position(x: CGFloat(bounds[i]) * width, y: 11)
+                    }
+                }
+            }
+            .clipped()
+        }
+        .frame(height: 22)
+        .background(AppColors.pageBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(AppColors.textTertiary.opacity(0.3))
+                .frame(height: 0.5)
+        }
+    }
+
+    private var linkedArea: some View {
+        GeometryReader { geo in
+            let views = page.views
+            let count = max(views.count, 1)
+            let dividers = config.dualDividers(for: count)
+            let bounds = [0.0] + dividers + [1.0]
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    ForEach(Array(views.enumerated()), id: \.element.index) { i, v in
+                        let cellW = CGFloat(bounds[i + 1] - bounds[i]) * geo.size.width
+                        let portal = portals[min(i, portals.count - 1)]
+                        LinkedKlineTile(view: v,
+                                        ownerMetaID: page.ownerID,
+                                        linkAutoCenter: false,
+                                        suppressCrosshair: true,
+                                        cursorLinkEnabled: false,
+                                        cursorClearToken: dummyToken,
+                                        mainLegendPortal: portal,
+                                        sharedLinkSync: dummyLinkSync,
+                                        trainingMaxDate: nil,
+                                        trainingSignalMarks: [:],
+                                        trainingStartDate: nil,
+                                        tradeSignals: tradeSignalsForMeta(v.metaID),
+                                        rangeLinkEnabled: false,
+                                        isRangeBaseTile: false,
+                                        allowsSearch: false,
+                                        cardSwipe: nil,
+                                        cardSwipePageWidth: 0,
+                                        onSelectMainMeta: nil,
+                                        showCustomEditor: .constant(false),
+                                        showSystemEditor: .constant(false),
+                                        editorOwnerIndex: .constant(nil),
+                                        onCursorChange: { _ in },
+                                        pinEnabled: .constant(false))
+                            .frame(width: cellW, height: geo.size.height, alignment: .topLeading)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ForEach(dividers.indices, id: \.self) { i in
+                    Rectangle()
+                        .fill(AppColors.textTertiary.opacity(0.5))
+                        .frame(width: 1, height: geo.size.height)
+                        .position(x: geo.size.width * CGFloat(dividers[i]),
+                                  y: geo.size.height / 2)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: 单图邻卡
+
+    private var singleBody: some View {
+        KlineNeighborSingleChart(meta: page.meta,
+                                 period: page.drillPeriod ?? page.singlePeriod ?? config.selectedPeriod,
+                                 tradeSignals: tradeSignalsForMeta(page.meta.id))
+    }
+}
+
+/// 单图邻卡：异步加载目标 (标的, 周期) 数据后渲染只读 KlineChartView，写入共享缓存供切换后复用
+private struct KlineNeighborSingleChart: View {
+    let meta: MetaItem
+    let period: KlinePeriod
+    let tradeSignals: [Int: SimTradeSignal]
+
+    @ObservedObject private var db = DatabaseManager.shared
+    @ObservedObject private var config = ChartConfigStore.shared
+    @State private var series: ChartSeries? = nil
+    @State private var loading = true
+    @State private var dummyLinkSync = DualLinkSync()
+
+    var body: some View {
+        ZStack {
+            AppColors.pageBackground
+            if loading {
+                ProgressView()
+                    .progressViewStyle(CircularProgressViewStyle(tint: AppColors.textTertiary))
+            } else if let series {
+                KlineChartView(series: series,
+                               chartStyle: $config.chartStyle,
+                               displaySettings: $config.displaySettings,
+                               metaId: meta.id,
+                               period: period,
+                               isolatedSubs: false,
+                               cursorLinkEnabled: false,
+                               pinEnabled: .constant(false),
+                               suppressCrosshair: true,
+                               showSubTwoSearchButton: false,
+                               linkSync: dummyLinkSync)
+                    .allowsHitTesting(false)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 36))
+                        .foregroundColor(AppColors.textTertiary.opacity(0.5))
+                    Text("暂无K线数据")
+                        .font(.system(size: 12))
+                        .foregroundColor(AppColors.textTertiary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { load() }
+        .onChange(of: period) { _ in load() }
+        .onChange(of: meta.id) { _ in load() }
+        .onChange(of: db.isLoaded) { loaded in
+            if loaded { load() }
+        }
+    }
+
+    private func load() {
+        guard db.isLoaded else {
+            loading = true
+            return
+        }
+        let metaID = meta.id
+        let targetPeriod = period
+        if let cached = KlineNeighborSeriesCache.get(metaID: metaID, period: targetPeriod) {
+            series = cached
+            loading = false
+            return
+        }
+        loading = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let rows = db.fetchBars(metaId: metaID, period: targetPeriod)
+            let loaded = rows.isEmpty ? nil : ChartSeries(data: rows)
+            DispatchQueue.main.async {
+                guard meta.id == metaID, self.period == targetPeriod else { return }
+                self.series = loaded
+                self.loading = false
+                if let loaded {
+                    KlineNeighborSeriesCache.set(metaID: metaID, period: targetPeriod, series: loaded)
+                }
+            }
+        }
     }
 }
 
@@ -339,8 +629,10 @@ struct KlineDetailView: View {
     /// 「边」边线调节模式：开启后才显示可拖动的 DualSplitDivider 分界线，且禁止十字光标
     @State private var edgeAdjust = false
     /// 副图整体手势切换标的：卡片跟手滑动的共享控制器（本视图不直接观察 offset，
-    /// 由 KlineCardOffsetHost 单独观察，避免拖动时整页图表重算）
+    /// 由 KlineCardCarouselHost 单独观察，避免拖动时整页图表重算）
     @State private var cardSwipe = KlineCardSwipeController()
+    /// 邻卡预渲染就绪（当前页首屏加载完成后稍等再挂左右邻卡，避免首屏抢算力）
+    @State private var neighborPagesReady = false
     /// 设置面板当前活动的底部选择器。
     /// ⚠️ 用单一状态驱动**唯一一个** confirmationDialog，而不是在同一视图上叠 3 个
     /// presentation modifier —— iPad（regular width）上它会以 popover 呈现，多 modifier
@@ -530,6 +822,9 @@ struct KlineDetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let prevPage = neighborPagesReady ? detailRouter.peekPage(-1).map(makeCardPage) : nil
+            let nextPage = neighborPagesReady ? detailRouter.peekPage(1).map(makeCardPage) : nil
+            let showsNeighborInfoBar = !showCustomEditor && !showSystemEditor
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
                     // 自定义/系统指标公式编辑器（真全屏）打开时隐藏顶部栏
@@ -547,18 +842,28 @@ struct KlineDetailView: View {
                             .frame(height: 0.5)
                     }
 
-                    // 图表卡片：信息栏 + 图表区域整体作为一张卡片，副图左右滑动时跟手平移
-                    KlineCardOffsetHost(controller: cardSwipe) {
-                        VStack(spacing: 0) {
-                            if !showCustomEditor && !showSystemEditor && effectiveDual {
-                                infoBarRow(width: geometry.size.width)
-                            }
-                            chartArea(pageWidth: geometry.size.width)
+                    // 卡片轮播：当前页 + 左右相邻页并排摆放，副图区域左右滑动时整排卡片跟手平移
+                    KlineCardCarouselHost(
+                        controller: cardSwipe,
+                        current: AnyView(currentCardContent(width: geometry.size.width)),
+                        prev: prevPage.map { page in
+                            AnyView(
+                                KlineNeighborCard(page: page,
+                                                  showsInfoBar: showsNeighborInfoBar,
+                                                  tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
+                                    .id(page.id)
+                            )
+                        },
+                        next: nextPage.map { page in
+                            AnyView(
+                                KlineNeighborCard(page: page,
+                                                  showsInfoBar: showsNeighborInfoBar,
+                                                  tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
+                                    .id(page.id)
+                            )
                         }
-                        .background(AppColors.pageBackground)
-                    }
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .clipped()
                 }
                 .frame(maxHeight: .infinity)
                 .background(AppColors.pageBackground.ignoresSafeArea())
@@ -660,6 +965,12 @@ struct KlineDetailView: View {
             didFinishInitialLoad = true
             // 悬浮按钮开关默认关闭：关闭时不调度按钮出现；训练态强制常驻开启，不受开关限制
             if config.showFloatingAccessory || isTraining { scheduleAccessoryAppear() }
+            // 首屏完成后稍等再挂左右邻卡（预加载相邻标的图表，保证首次滑动就有真实卡片）
+            if !neighborPagesReady {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    if !neighborPagesReady { neighborPagesReady = true }
+                }
+            }
         }
         // 悬浮按钮开关变化：关闭时立即复位「已加载可显示」并作废在途延迟任务；
         // 开启时（图表首屏已加载完）补一次延迟出现流程，恢复显示悬浮按钮；训练态忽略关闭
@@ -1391,21 +1702,28 @@ struct KlineDetailView: View {
             linkSync.rangeSelection = nil
             dualLink = true
             if let next = detailRouter.item { item = next }
-            loadData()
+            // 邻卡已预加载联动 tile，当前页直接无缝接管；静默刷新单图基础数据
+            loadData(showLoading: false)
         case .meta(let next):
             if inDrill && !wasCombo, let d = drillIn {
                 // 钻取单图：保持单图与当前钻取周期，切换同分组下一个标的
                 item = next
                 drillIn = (next.id, d.period, next.name, next.displayCode, next.type)
-                drillInLoading = true
-                drillInSeries = nil
-                if databaseManager.isLoaded {
-                    queryDrillInSeries(metaID: next.id, period: d.period)
+                if let cached = KlineNeighborSeriesCache.get(metaID: next.id, period: d.period) {
+                    drillInSeries = cached
+                    drillInLoading = false
+                } else {
+                    drillInLoading = true
+                    drillInSeries = nil
+                    if databaseManager.isLoaded {
+                        queryDrillInSeries(metaID: next.id, period: d.period)
+                    }
                 }
                 loadData(showLoading: false)
             } else {
                 item = next
-                loadData()
+                // 邻卡已预加载联动 tile：保持 isLoading 不重置，避免切换瞬间闪加载态
+                loadData(showLoading: false)
             }
         }
     }
@@ -1419,6 +1737,51 @@ struct KlineDetailView: View {
         linkSync.sourceID = nil
         linkedCursorTiles.removeAll()
         item = next
+    }
+
+    /// 当前页卡片内容（信息栏 + 图表区域）
+    private func currentCardContent(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if !showCustomEditor && !showSystemEditor && effectiveDual {
+                infoBarRow(width: width)
+            }
+            chartArea(pageWidth: width)
+        }
+        .background(AppColors.pageBackground)
+    }
+
+    /// 依据导航目标与当前显示模式，构造相邻卡片的渲染描述
+    private func makeCardPage(_ target: DetailRouter.Page) -> KlineCardPage {
+        switch target {
+        case .combo(let combo):
+            let views = combo.views.sorted { $0.index < $1.index }
+            let meta = views.first.map(DetailRouter.metaItem(for:)) ?? item
+            return KlineCardPage(id: "combo-\(combo.id.uuidString)",
+                                 meta: meta, views: views, isLinked: true,
+                                 drillPeriod: nil, singlePeriod: nil,
+                                 ownerID: combo.pageOwnerID)
+        case .meta(let meta):
+            if let d = drillIn {
+                return KlineCardPage(id: "drill-\(meta.id)-\(d.period.rawValue)",
+                                     meta: meta, views: [], isLinked: false,
+                                     drillPeriod: d.period, singlePeriod: nil,
+                                     ownerID: meta.id)
+            }
+            if effectiveDual {
+                let hint = (name: meta.name, code: meta.code, type: meta.type)
+                let views = linkedStore.configs(for: meta.id, nameHint: hint)
+                let periodsKey = views.map { $0.period.rawValue }.joined(separator: "-")
+                return KlineCardPage(id: "link-\(meta.id)-\(periodsKey)",
+                                     meta: meta, views: views, isLinked: true,
+                                     drillPeriod: nil, singlePeriod: nil,
+                                     ownerID: meta.id)
+            }
+            let p = config.selectedPeriod
+            return KlineCardPage(id: "single-\(meta.id)-\(p.rawValue)",
+                                 meta: meta, views: [], isLinked: false,
+                                 drillPeriod: nil, singlePeriod: p,
+                                 ownerID: meta.id)
+        }
     }
 
     private func chartArea(pageWidth: CGFloat) -> some View {
@@ -1980,6 +2343,11 @@ struct KlineDetailView: View {
         linkSync.rangeSelection = nil
         cursorClearToken = UUID()
 
+        if let cached = KlineNeighborSeriesCache.get(metaID: metaID, period: period) {
+            drillInSeries = cached
+            drillInLoading = false
+            return
+        }
         guard databaseManager.isLoaded else { return }   // DB 就绪后 onChange 会重试
         queryDrillInSeries(metaID: metaID, period: period)
     }
@@ -1996,8 +2364,12 @@ struct KlineDetailView: View {
             case .yearly:  data = self.databaseManager.fetchYearlyData(metaId: metaID)
             }
             DispatchQueue.main.async {
-                self.drillInSeries = data.isEmpty ? nil : ChartSeries(data: data)
+                let series = data.isEmpty ? nil : ChartSeries(data: data)
+                self.drillInSeries = series
                 self.drillInLoading = false
+                if let series {
+                    KlineNeighborSeriesCache.set(metaID: metaID, period: period, series: series)
+                }
             }
         }
     }
