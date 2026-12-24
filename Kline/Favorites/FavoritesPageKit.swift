@@ -32,6 +32,7 @@ final class FavoritesPageModel: ObservableObject {
     let rowCache = MarketRowCache.shared
     let colCfg = MarketConfigStore.shared
     let detailRouter = DetailRouter.shared
+    let comboStore = ChartComboStore.shared
 
     // MARK: UI 状态（跨布局共享）
     @Published var showEditingMode: Bool = false
@@ -57,6 +58,8 @@ final class FavoritesPageModel: ObservableObject {
     @Published var batchGroupPickerActive: Bool = false
     /// 搜索页面激活状态
     @Published var homeSearchActive: Bool = false
+    /// 标的组合新建 / 编辑弹窗请求
+    @Published var comboEditorRequest: ComboEditorRequest? = nil
     /// 布局自身常驻占据的横向宽度（B 档左侧分组侧栏 216pt；其余档 0），
     /// 由容器按当前布局写入：容器实测的是整页宽度，含侧栏时必须扣掉才是表格可视宽
     @Published var tableWidthInset: CGFloat = 0
@@ -91,6 +94,7 @@ final class FavoritesPageModel: ObservableObject {
         forward(fav.objectWillChange)
         forward(dbm.objectWillChange)
         forward(colCfg.objectWillChange)
+        forward(comboStore.objectWillChange)
 
         // 跨分组 / 跨档位的多选语义不清（"看不见的行"不应被批量动作命中）→ 一旦切换就清空。
         // 放在模型里订阅，避免在 GroupTabs / B 侧栏 / D 看板 / 容器等每个写入点各加一段守卫。
@@ -351,7 +355,20 @@ final class FavoritesPageModel: ObservableObject {
     }
 
     func countOfGroup(_ g: FavoritesGroup) -> Int {
-        items(groupID: g.id).count
+        if g.id == FavoritesStore.comboGroupID {
+            return comboStore.combos.count
+        }
+        return items(groupID: g.id).count
+    }
+
+    /// 打开「新增标的组合」弹窗
+    func openNewComboEditor() {
+        comboEditorRequest = ComboEditorRequest(editing: nil)
+    }
+
+    /// 打开「编辑标的组合」弹窗
+    func openEditComboEditor(_ combo: ChartCombo) {
+        comboEditorRequest = ComboEditorRequest(editing: combo)
     }
 
     // MARK: - 动作
@@ -652,6 +669,8 @@ final class FavoritesPageModel: ObservableObject {
 
     /// 进入 / 退出编辑态：退出时清空多选（避免残留选择在下次进入时命中"看不见的行"）
     func toggleEditingMode() {
+        // 标的组合组是自定义布局列表，不参与批量编辑
+        guard currentGroup.id != FavoritesStore.comboGroupID else { return }
         if showEditingMode {
             setBatchSelection([])
             showEditingMode = false
@@ -885,7 +904,9 @@ struct FavoritesTableBody: View {
     @ObservedObject var model: FavoritesPageModel
 
     var body: some View {
-        if !model.dbm.isLoaded {
+        if model.currentGroup.id == FavoritesStore.comboGroupID {
+            FavoritesComboListBody(model: model)
+        } else if !model.dbm.isLoaded {
             loadingView
         } else if model.currentItems.isEmpty {
             if model.currentGroup.kind == .formula {

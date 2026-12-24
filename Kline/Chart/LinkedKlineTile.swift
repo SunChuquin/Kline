@@ -3,8 +3,8 @@
 //  Kline
 //
 //  联动多视图中的单个视图块：标的统一跟随当前打开标的，周期由联动布局（全局配置）指定；
-//  自行加载该标的该周期的数据并渲染 KlineChartView。副图一滑动切周期（写入全局布局），
-//  副图二滑动/🔍搜索切换当前打开标的（所有视图跟随）。
+//  自行加载该标的该周期的数据并渲染 KlineChartView。副图整体手势由详情页统一接管切换标的；
+//  副图二 🔍 搜索切换当前打开标的（所有视图跟随；标的组合页禁用）。
 //
 //  Created by 孙楚昆 on 2026/8/31.
 //
@@ -45,8 +45,11 @@ struct LinkedKlineTile: View {
     var rangeLinkEnabled: Bool = false
     /// 是否最右侧视图（初始范围基准视图）：只有它负责发布初始范围
     var isRangeBaseTile: Bool = false
-    /// 副图二左右滑动切标的：上抛父层切换「当前打开标的」（所有联动视图统一跟随）
-    var onSwitchMainItem: ((Int) -> Void)? = nil
+    /// 是否允许副图二 🔍 搜索切换标的（标的组合页关闭，避免单个视图脱离组合配置）
+    var allowsSearch: Bool = true
+    /// 副图整体手势切换标的的共享控制器 + 整页宽度
+    var cardSwipe: KlineCardSwipeController? = nil
+    var cardSwipePageWidth: CGFloat = 0
     /// 副图二搜索选中标的：上抛父层切换「当前打开标的」（所有联动视图统一跟随）
     var onSelectMainMeta: ((MetaItem) -> Void)? = nil
 
@@ -147,7 +150,7 @@ struct LinkedKlineTile: View {
             // 结果 → 各 tile 一直停在 loading 占位（表现为切标的/滑动副图二后黑屏转圈）。
             // 联动视图的 owner 恒等于当前主标的 id，即 newValue.metaID，显式传入覆盖旧快照。
             loadData(targetMetaID: newValue.metaID, targetPeriod: newValue.period,
-                     initiator: "CONFIG_CHANGE", owner: newValue.metaID)
+                     initiator: "CONFIG_CHANGE", owner: ownerMetaID)
         }
         // 增量库热刷新（dataVersion 仅在内容确实变化时自增）：isLoaded 已为 true 时上面两条都不会触发，
         // 故此处补一条。先作废本格共享槽（否则 loadData 的「槽位已持有 series → SKIP」守卫会拦住重查），
@@ -337,35 +340,14 @@ struct LinkedKlineTile: View {
                        trainingStartDate: trainingStartDate,
                        // 行情页账户买卖点：本格按自身周期聚合后绘制 B/S
                        tradeSignals: tradeSignals,
-                       onPeriodSwitch: { newPeriod in
-                           // 副图一切周期（联动态）：写入全局联动布局（每格只存周期）
-                           pinReservedHelper()
-                           let idx = view.index
-                           let oldPeriod = view.period
-                           DebugLogger.shared.log("[LinkedTile#\(idx)] SWIPE_CALLBACK \(oldPeriod.rawValue) → \(newPeriod.rawValue)")
-                           guard newPeriod != oldPeriod else { return }
-                           linkedStore.setPeriod(newPeriod, forIndex: idx)
-                           // 写后立刻显式取一次（当前主标的 / 新周期）。tryBeginFlight 会防止
-                           // .id 重建后的新实例 onAppear 再重复发起一次查询。
-                           DebugLogger.shared.log("[LinkedTile#\(idx)] SWIPE_IMMEDIATE_LOAD meta=\(view.metaID) period=\(newPeriod.rawValue)（不依赖 onChange）")
-                           loadData(targetMetaID: view.metaID, targetPeriod: newPeriod,
-                                    initiator: "SWIPE_IMMEDIATE_LOAD")
-                       },
+                       cardSwipe: cardSwipe,
+                       cardSwipePageWidth: cardSwipePageWidth,
                        onPeriodPrefetched: { _ in },
-                       onSwitchItem: { dir in
-                           // 副图二切标的（联动态）：切换当前打开标的，所有联动视图统一跟随
-                           pinReservedHelper()
-                           onSwitchMainItem?(dir)
-                       },
-                       canSwitchItem: { dir in
-                           linkedStore.canSwitchItem(current: view, dir: dir)
-                       },
                        pinEnabled: pinEnabled,
                        onHasCursorChange: onCursorChange,
                        suppressCrosshair: suppressCrosshair,
-                       swapSubSwipeRoles: false,
-                       // 训练态：切换标的入口屏蔽，副图二 🔍 不显示
-                       showSubTwoSearchButton: trainingMaxDate == nil,
+                       // 训练态 / 标的组合页：搜索切换入口屏蔽，副图二 🔍 不显示
+                       showSubTwoSearchButton: trainingMaxDate == nil && allowsSearch,
                        onSubTwoSearch: {
                            showSearch = true
                            // 打开搜索栏时弹起系统键盘
@@ -399,14 +381,11 @@ struct LinkedKlineTile: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 图表身份：绑定(标的,周期)。配合 metaId=nil，周期/标的切换必定创建全新图表状态
+    /// 图表身份：绑定(owner, 标的, 周期)。配合 metaId=nil，周期/标的/组合页切换必定创建全新图表状态
     /// （全新隔离副图 @StateObject + 前台完整重算），避免折返复用残留或共享缓存串扰。
     private var chartIdentity: String {
-        "\(view.metaID)-\(view.period.rawValue)"
+        "\(ownerMetaID)-\(view.metaID)-\(view.period.rawValue)"
     }
-
-    /// 占位（原详情页在切周期/标的时会重置 pin；本 tile 已无全局 pin，保留空实现保证类型一致）
-    private func pinReservedHelper() {}
 
     // MARK: - 副图二搜索栏（覆盖式）
 

@@ -261,7 +261,7 @@ final class LinkedViewStore: ObservableObject {
         saveToDisk()
     }
 
-    /// 修改某一格的周期（联动副图一滑动切周期）：全局持久化
+    /// 修改某一格的周期（单视图重置等）：全局持久化
     func setPeriod(_ period: KlinePeriod, forIndex index: Int) {
         guard periods.indices.contains(index), periods[index] != period else { return }
         var next = periods
@@ -280,12 +280,4 @@ final class LinkedViewStore: ObservableObject {
     }
 
     // MARK: - 辅助
-
-    /// 当前视图的标的是否可以在候选列表里按 dir 切换到上/下一个标的
-    func canSwitchItem(current view: LinkedViewConfig, dir: Int) -> Bool {
-        let candidates = DetailRouter.shared.navItems
-        guard let cur = candidates.firstIndex(where: { $0.id == view.metaID }) else { return false }
-        let t = cur + dir
-        return t >= 0 && t < candidates.count
-    }
 }

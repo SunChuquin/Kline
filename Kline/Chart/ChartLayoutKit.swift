@@ -274,17 +274,6 @@ extension KlineChartView {
         }
         .frame(width: width, height: height)
         .clipped()
-        .overlay {
-            // 副图3 不挂滑动反馈层（面板手势整体禁用，预留给虚拟按钮）；副图1/2 保留左右滑动切换
-            if slot != .third {
-                // 副图一（上方副图）方向已调转：左=小级别/上一标的，右=大级别/下一标的；副图二保持原方向
-                SwipeOverlay(slot: slot, fb: swipeFeedback,
-                             canL: slot == .top ? canSwitchPeriod(-1) : (canSwitchItem?(1) ?? false),
-                             canR: slot == .top ? canSwitchPeriod(1) : (canSwitchItem?(-1) ?? false),
-                             width: width, height: height)
-                    .equatable()
-            }
-        }
     }
 
 

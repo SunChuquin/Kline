@@ -107,22 +107,18 @@ struct KlineChartView: View {
     /// 行情页所选账户的买卖点信号（key = 成交日 YYYYMMDD）：B 买 / S 卖，主图按当前周期聚合绘制；
     /// 「不看账户」时为空
     let tradeSignals: [Int: SimTradeSignal]
-    /// 第一副图左右滑动切换周期（传入更大/更小级别周期，由外层决定是否应用）
-    let onPeriodSwitch: ((KlinePeriod) -> Void)?
+    /// 副图整体手势切换标的的共享控制器（所有副图共用一个；nil = 不响应）
+    let cardSwipe: KlineCardSwipeController?
+    /// 整页宽度（卡片跟手位移的换算基准）
+    let cardSwipePageWidth: CGFloat
     /// 当前周期后台预计算全部完成后的回调（用于外层继续预计算其它未计算周期）
     let onPeriodPrefetched: ((KlinePeriod) -> Void)?
-    /// 第二副图左右滑动切换标的（dir = -1 上一个 / +1 下一个）
-    let onSwitchItem: ((Int) -> Void)?
-    /// 第二副图某方向是否可切换标的（dir = -1 上一个 / +1 下一个），用于滑动提示
-    let canSwitchItem: ((Int) -> Bool)?
     /// 📌 固定光标模式开关（由详情页顶部按钮持有；开启时固定第一个光标，点击切换第二个光标）
     @Binding var pinEnabled: Bool
     /// 是否有任意光标在屏幕上（供详情页控制 📌 按钮可点/高亮）
     let onHasCursorChange: ((Bool) -> Void)?
     /// 禁止产生十字光标（「边」调节分割线状态开启时置 true）：点击/拖动/联动都不生成光标
     let suppressCrosshair: Bool
-    /// 联动态交换副图滑动角色：副图一(上)切标的、副图二(下)切周期（常规模式相反）
-    let swapSubSwipeRoles: Bool
     /// 副图二指标栏最右侧是否显示 🔍 搜索按钮（点击由外层接管，用于覆盖式搜索栏）
     let showSubTwoSearchButton: Bool
     /// 副图二 🔍 按钮点击回调
@@ -198,23 +194,7 @@ struct KlineChartView: View {
     @State var drag = DragState()
     /// 亚像素平移偏移（px）：缓慢拖动时画面平滑跟手，累计满一根K线间距才进位移动可见窗口
     @State var panOffset: CGFloat = 0
-    /// 副图左右滑动切换的拖动反馈动画状态（nil = 未在拖动副图）
-    @State var swipeFeedback: SwipeFeedback? = nil
-    /// 「副图滑动回调外层 onPeriodSwitch / onSwitchItem」的一次性触发守卫。
-    ///
-    /// 解决联动态的致命双触发问题：用户在副图二上完成一次阈值滑动后，onEnded 回调会触发一次
-    /// 外层 onPeriodSwitch(newPeriod) → 外层把 view.period 从 A 改到 B → 本 tile 的
-    /// .id(chartIdentity = meta-period) 变值 → SwiftUI 立刻销毁本 KlineChartView 旧实例、
-    /// 创建新实例。销毁发生在同一个 runloop 的稍晚时刻，如果老实例的 swipeFeedback @State
-    /// 还没被 nil'd （或者 onEnded 又因手势状态机对已销毁 view 重入一次），老实例会再回调
-    /// 一次外层 onPeriodSwitch(old_period 的方向推算) → 把 B 拉回 A → 于是日志里出现：
-    /// 「loadData⤴️B ✅ rows=...」 → 0.x 秒后「loadData⤴️A ✅ rows=...」，最终屏幕显示
-    /// A 数据 + 信息栏周期 = B，经典"周线显示月线数据"观感。
-    ///
-    /// 修复：同一次 swipeFeedback 设置 → onEnded 结算 的手势生命周期内，外层回调（切换
-    /// 周期/切换标的）**最多执行一次**；执行完毕后把此锁置 true，直到下一次新的
-    /// swipeFeedback 被创建（nil→非nil）才解锁。
-    @State var swipeSubSlotTriggered = false
+
     @State var crosshairY: CGFloat? = nil
     /// 已消费的悬浮按钮转圈命令序号（第二层去重）：同一序号只施加一次；
     /// 订阅时那一发重放主要由订阅处的 dropFirst 挡掉，这里再防重复投递
@@ -274,14 +254,12 @@ struct KlineChartView: View {
          trainingSignalMarks: [Int: TrainSignalMark] = [:],
          trainingStartDate: Int? = nil,
          tradeSignals: [Int: SimTradeSignal] = [:],
-         onPeriodSwitch: ((KlinePeriod) -> Void)? = nil,
+         cardSwipe: KlineCardSwipeController? = nil,
+         cardSwipePageWidth: CGFloat = 0,
          onPeriodPrefetched: ((KlinePeriod) -> Void)? = nil,
-         onSwitchItem: ((Int) -> Void)? = nil,
-         canSwitchItem: ((Int) -> Bool)? = nil,
          pinEnabled: Binding<Bool> = .constant(false),
          onHasCursorChange: ((Bool) -> Void)? = nil,
          suppressCrosshair: Bool = false,
-         swapSubSwipeRoles: Bool = false,
          showSubTwoSearchButton: Bool = false,
          onSubTwoSearch: (() -> Void)? = nil,
          mainLegendPortal: MainLegendPortal? = nil,
@@ -308,14 +286,12 @@ struct KlineChartView: View {
         self.trainingSignalMarks = trainingSignalMarks
         self.trainingStartDate = trainingStartDate
         self.tradeSignals = tradeSignals
-        self.onPeriodSwitch = onPeriodSwitch
+        self.cardSwipe = cardSwipe
+        self.cardSwipePageWidth = cardSwipePageWidth
         self.onPeriodPrefetched = onPeriodPrefetched
-        self.onSwitchItem = onSwitchItem
-        self.canSwitchItem = canSwitchItem
         self._pinEnabled = pinEnabled
         self.onHasCursorChange = onHasCursorChange
         self.suppressCrosshair = suppressCrosshair
-        self.swapSubSwipeRoles = swapSubSwipeRoles
         self.showSubTwoSearchButton = showSubTwoSearchButton
         self.onSubTwoSearch = onSubTwoSearch
         self.mainLegendPortal = mainLegendPortal
@@ -692,6 +668,11 @@ struct KlineChartView: View {
             .gesture(chartDragGesture(width: width, candleSpacing: candleSpacing, mainTop: mainTop, mainBottom: mainBottom,
                                       s1Top: s1Top, s1Bottom: s1Bottom, s2Top: s2Top, s2Bottom: s2Bottom,
                                       s3Top: s3Top, s3Bottom: s3Bottom))
+            .simultaneousGesture(cardSwipeGesture(
+                chartOriginY: geometry.frame(in: .named(KlineCardSwipeController.coordinateName)).minY,
+                s1Top: s1Top, s1Bottom: s1Bottom,
+                s2Top: s2Top, s2Bottom: s2Bottom,
+                s3Top: s3Top, s3Bottom: s3Bottom))
             .overlay {
                 // 本层全部是纯装饰覆盖（范围框蓝轴/底纹、十字光标横竖线与标签、联动第二光标），
                 // 不含任何可点击控件；整体禁用命中测试，避免大面积 Rectangle（尤其范围框底纹）

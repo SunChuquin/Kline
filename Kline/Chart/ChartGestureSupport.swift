@@ -5,7 +5,7 @@
 //  图表手势基础设施：拖动状态、双指手势 UIKit 桥接。
 //  从 KlineChartView.swift 拆分而来（与联动复盘无关的通用手势组件）；
 //  KlineChartView 的手势处理逻辑仍在其原文件。
-//  副图滑动切换反馈的纯渲染组件（SwipeOverlay/SwipeDirectionArrow）在 ChartOverlayKit.swift。
+//  副图区域的卡片跟手切换由 KlineDetailView / KlineCardSwipeController 统一接管。
 //
 
 import SwiftUI
@@ -58,6 +58,10 @@ final class DragState {
     var edgeAutoScroller: ChartMomentumAnimator? = nil
     /// 调试用：本次手势是否已记录起点日志（onEnded 复位）
     var beginLogged = false
+    /// 本次单指手势起点是否落在副图区域（该区域交给 KlineCardSwipeController 处理，主图手势状态机全程忽略）
+    var startedInSubchart = false
+    /// 副图卡片手势路由判定缓存（nil = 尚未判定；true = 起点在副图；false = 不在副图）
+    var cardGestureRouted: Bool? = nil
 
     // MARK: 惯性判定参数（四个条件同时满足才惯性）
 
@@ -180,7 +184,7 @@ final class DragState {
 /// （location(in:)）与缩放（scale），固定距离平移时质心移动也会持续触发。
 /// 该视图按面板分片放置（主图/各副图各一块），不覆盖 legend 行的按钮；
 /// 面板上的单指触摸沿 UIKit 响应链同时派发给祖先上的 SwiftUI 手势（chartDragGesture），
-/// 因此单指平移/缩放/光标/副图切换不受影响。
+/// 因此单指主图缩放/光标/副图卡片手势不受影响。
 struct TwoFingerGestureHook: UIViewRepresentable {
     let onBegin: (CGFloat) -> Void       // 手势起始：双指质心 x
     let onChange: (CGFloat, CGFloat) -> Void // 手势中：缩放 scale、质心横向位移增量 dx
@@ -237,13 +241,5 @@ final class TwoFingerHookView: UIView, UIGestureRecognizerDelegate {
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         true
     }
-}
-
-/// 副图左右滑动切换的拖动反馈动画状态
-struct SwipeFeedback: Equatable {
-    let slot: SubSlot
-    var offset: CGFloat      // 当前横向位移（右正左负）
-    let canLeft: Bool        // 左滑方向是否可切换
-    let canRight: Bool       // 右滑方向是否可切换
 }
 

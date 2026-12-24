@@ -112,7 +112,7 @@ struct ContentView: View {
                                 onOpenQuickPanel: {
                                     withAnimation(.easeOut(duration: 0.2)) { isAccessoryPanelPresented = true }
                                 }) {
-                    DetailRouter.shared.item = nil
+                    DetailRouter.shared.close()
                 }
                 .transition(.opacity.animation(.easeInOut(duration: 0.2)))
             }
@@ -165,7 +165,7 @@ struct ContentView: View {
         }
         // 训练激活即清掉普通详情页，避免两个全屏页叠加
         .onChange(of: trainer.meta) { newValue in
-            if newValue != nil { DetailRouter.shared.item = nil }
+            if newValue != nil { DetailRouter.shared.close() }
         }
         // 全局禁用键盘避让：键盘弹出/缩小/收起全程不参与本页布局，
         // 导航栏与页面位置恒定；搜索栏均锚定在页面顶部无需腾空间；

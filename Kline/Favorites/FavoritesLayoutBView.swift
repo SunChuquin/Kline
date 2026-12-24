@@ -121,26 +121,42 @@ struct FavoritesLayoutBView: View {
                     .font(.system(size: 16, weight: .bold))
                     .lineLimit(1)
             }
-            Text("\(model.currentItems.count) 只")
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textSecondary)
-                .fixedSize()
+            if model.currentGroup.id == FavoritesStore.comboGroupID {
+                Text("\(model.comboStore.combos.count) 个")
+                    .font(.system(size: 12))
+                    .foregroundColor(AppColors.textSecondary)
+                    .fixedSize()
+            } else {
+                Text("\(model.currentItems.count) 只")
+                    .font(.system(size: 12))
+                    .foregroundColor(AppColors.textSecondary)
+                    .fixedSize()
+            }
             Spacer(minLength: isCompact ? 4 : 8)
-            // 刷新监控标的列表（全局刷新按钮）
-            refreshButton
-            // 搜索按钮（统一 IconButton）
-            iconToolButton("magnifyingglass", label: "搜索") {
-                model.homeSearchActive = true
+            if model.currentGroup.id == FavoritesStore.comboGroupID {
+                ToolbarIconButton(icon: "plus",
+                                  label: "新增标的组合",
+                                  style: .accent,
+                                  accessibilityIdentifier: "favorites.combo.add") {
+                    model.openNewComboEditor()
+                }
+            } else {
+                // 刷新监控标的列表（全局刷新按钮）
+                refreshButton
+                // 搜索按钮（统一 IconButton）
+                iconToolButton("magnifyingglass", label: "搜索") {
+                    model.homeSearchActive = true
+                }
+                if model.currentGroup.kind == .formula {
+                    formulaRefreshButton(group: model.currentGroup)
+                }
+                // 表头设置（统一 IconButton）
+                iconToolButton("slider.horizontal.3", label: "表头设置") {
+                    model.showColumnPanel = true
+                }
+                // 编辑态开关：与 A/C/D 档同一按钮（文案「编辑」→「完成」，退出时清空多选）
+                FavoritesEditToggleButton(model: model)
             }
-            if model.currentGroup.kind == .formula {
-                formulaRefreshButton(group: model.currentGroup)
-            }
-            // 表头设置（统一 IconButton）
-            iconToolButton("slider.horizontal.3", label: "表头设置") {
-                model.showColumnPanel = true
-            }
-            // 编辑态开关：与 A/C/D 档同一按钮（文案「编辑」→「完成」，退出时清空多选）
-            FavoritesEditToggleButton(model: model)
         }
         .padding(.horizontal, isCompact ? 12 : 16)
         .frame(height: 46)
@@ -227,6 +243,7 @@ private struct FavoritesGroupRow: View {
         if group.id == FavoritesStore.myIndicesGroupID { return "chart.line.uptrend.xyaxis" }
         if group.id == FavoritesStore.currentPositionsGroupID { return "briefcase.fill" }
         if group.id == FavoritesStore.historicalPositionsGroupID { return "clock.arrow.circlepath" }
+        if group.id == FavoritesStore.comboGroupID { return "square.grid.2x2.fill" }
         if group.id == model.fav.allGroup.id { return "tray.full.fill" }
         return group.kind == .manual ? "folder.fill" : "function"
     }

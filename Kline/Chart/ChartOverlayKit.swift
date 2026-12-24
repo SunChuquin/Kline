@@ -3,7 +3,7 @@
 //  Kline
 //
 //  图表覆盖层的纯渲染叶子组件（props 驱动 + Equatable）：
-//  光标横线标签、副图光标竖线、副图滑动切换反馈。
+//  光标横线标签、副图光标竖线。
 //  从 KlineChartView.swift / ChartGestureSupport.swift 的构建方法 struct 化而来，
 //  全部组件不持有任何状态、不访问视图成员，配合调用点 .equatable() 跳过无效重绘。
 //
@@ -148,97 +148,5 @@ struct SubCursorVLine: View, Equatable {
                 .frame(width: 0.5, height: height)
                 .position(x: xPosition, y: height / 2)
         }
-    }
-}
-
-// MARK: - 副图滑动切换反馈
-
-/// 副图左右滑动切换反馈：拖动时才显示方向箭头 + 滑轨/滑块/阈值动画。
-/// 仅副图1/2 挂载（调用点保证）；副图三面板手势整体禁用（虚拟按钮预留区），不会进入本组件，
-/// 此处 `slot != .third` 为双保险。滑动状态与两个方向的可用性由调用点计算传入（保持本组件纯渲染）。
-struct SwipeOverlay: View, Equatable {
-    let slot: SubSlot
-    let fb: SwipeFeedback?
-    let canL: Bool
-    let canR: Bool
-    let width: CGFloat
-    let height: CGFloat
-
-    var body: some View {
-        if slot != .third {
-            let isDragging = fb?.slot == slot && (fb?.offset ?? 0).magnitude > 1
-            let off = isDragging ? (fb?.offset ?? 0) : 0
-            let threshold: CGFloat = 70
-            ZStack {
-            // 方向箭头提示：仅拖动中显示（滑动条出现前不显示），可切换方向高亮，边界方向灰显
-            if isDragging {
-                HStack {
-                    SwipeDirectionArrow(system: "chevron.left", can: canL,
-                                        active: off < 0)
-                    Spacer()
-                    SwipeDirectionArrow(system: "chevron.right", can: canR,
-                                        active: off > 0)
-                }
-                .padding(.horizontal, 8)
-            }
-
-            // 拖动中的滑轨动画
-            if isDragging {
-                let dir: CGFloat = off > 0 ? 1 : -1
-                let reachable = off > 0 ? canR : canL
-                let dist = min(abs(off), threshold)
-                let cx = width / 2
-                let ready = abs(off) > threshold
-                let color: Color = reachable ? (ready ? AppColors.statusSuccess : Color.white.opacity(0.9)) : AppColors.statusError
-                // 轨道（从中心向拖动方向延伸）
-                Capsule()
-                    .fill(AppColors.textPrimary.opacity(0.35))
-                    .frame(width: dist, height: 6)
-                    .position(x: cx + dir * dist / 2, y: height / 2)
-                // 阈值刻度线
-                if reachable {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.7))
-                        .frame(width: 1.5, height: 12)
-                        .position(x: cx + dir * threshold, y: height / 2)
-                }
-                // 滑块
-                Circle()
-                    .fill(color)
-                    .frame(width: 16, height: 16)
-                    .overlay(Circle().stroke(Color.white, lineWidth: 1))
-                    .shadow(radius: 1)
-                    .position(x: cx + dir * dist, y: height / 2)
-                // 状态文字：超过阈值提示松手切换，未到阈值提示继续拖动，不可切换方向提示边界
-                let text = reachable ? (ready ? "松开切换" : "继续拖动") : "无法切换"
-                let textColor: Color = (reachable && !ready) ? Color.black : Color.white
-                Text(text)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(textColor)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(color)
-                    .cornerRadius(3)
-                    .position(x: cx + dir * dist, y: height / 2 - 16)
-            }
-            }
-            .allowsHitTesting(false)
-        }
-    }
-}
-
-/// 副图滑动方向提示箭头
-struct SwipeDirectionArrow: View, Equatable {
-    let system: String
-    let can: Bool
-    let active: Bool
-
-    var body: some View {
-        Image(systemName: can ? system : (system + ".circle"))
-            .font(.system(size: 13, weight: .bold))
-            .foregroundColor(can ? (active ? Color.white : AppColors.textPrimary.opacity(0.35)) : AppColors.textTertiary.opacity(0.25))
-            .frame(width: 22, height: 22)
-            .background(can ? (active ? Color.black.opacity(0.5) : AppColors.textPrimary.opacity(0.08)) : Color.clear)
-            .clipShape(Circle())
     }
 }

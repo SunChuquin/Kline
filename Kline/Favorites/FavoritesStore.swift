@@ -147,15 +147,18 @@ final class FavoritesStore: ObservableObject {
     static let currentPositionsGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000F3")!
     /// 「历史持仓」虚拟组 id：曾有买入成交、但当前已清仓的标的（按成交记录 fills 推导）
     static let historicalPositionsGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000F4")!
+    /// 「标的组合」虚拟组 id：自定义联动多图布局（各视图独立标的与周期，见 ChartComboStore）
+    static let comboGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000F5")!
 
     /// 指数类型 meta.type 集合（我的指数口径，与行情页「ETF指数」一致）
     static let indexMetaTypes: Set<String> = ["沪深京指数", "扩展行情指数"]
 
-    /// 是否内置虚拟分组（全部 / 我的自选 / 我的指数 / 当前持仓 / 历史持仓）：
+    /// 是否内置虚拟分组（全部 / 我的自选 / 我的指数 / 当前持仓 / 历史持仓 / 标的组合）：
     /// 虚拟分组不在持久化的 `groups` 数组中，不能手动增删 / 固顶 / 组内重排。
     static func isVirtualGroupID(_ id: UUID) -> Bool {
         id == allGroupID || id == myStocksGroupID || id == myIndicesGroupID
             || id == currentPositionsGroupID || id == historicalPositionsGroupID
+            || id == comboGroupID
     }
 
     /// 是否持仓类虚拟分组（当前持仓 / 历史持仓：成员由模拟交易自动衍生，不可手动增删）
@@ -201,7 +204,14 @@ final class FavoritesStore: ObservableObject {
                        cachedMatches: nil, updatedAt: nil, isHidden: false)
     }
 
-    /// 侧栏「自选」分区展示的分组列表：固定四项（我的自选 / 我的指数 / 当前持仓 / 历史持仓）
+    /// 「标的组合」虚拟分组兜底壳（成员是 ChartCombo，不是 MetaItem）
+    var comboGroup: FavoritesGroup {
+        FavoritesGroup(id: Self.comboGroupID, name: "标的组合", kind: .manual,
+                       manualMetaIDs: [], formula: nil, formulaID: nil,
+                       cachedMatches: nil, updatedAt: nil, isHidden: false)
+    }
+
+    /// 侧栏「自选」分区展示的分组列表：固定五项（我的自选 / 我的指数 / 当前持仓 / 历史持仓 / 标的组合）
     /// 置顶 + 其余非隐藏自建 / 公式分组（旧默认手工分组「我的自选」已由虚拟归类替代，不重复展示）。
     var sidebarGroups: [FavoritesGroup] {
         let all = DatabaseManager.shared.metaList
@@ -220,6 +230,9 @@ final class FavoritesStore: ObservableObject {
                            cachedMatches: nil, updatedAt: nil, isHidden: false),
             FavoritesGroup(id: Self.historicalPositionsGroupID, name: "历史持仓", kind: .manual,
                            manualMetaIDs: historicalHoldingMetaIDs(), formula: nil, formulaID: nil,
+                           cachedMatches: nil, updatedAt: nil, isHidden: false),
+            FavoritesGroup(id: Self.comboGroupID, name: "标的组合", kind: .manual,
+                           manualMetaIDs: [], formula: nil, formulaID: nil,
                            cachedMatches: nil, updatedAt: nil, isHidden: false)
         ]
         out.append(contentsOf: visibleGroups.filter { g in
@@ -866,6 +879,8 @@ final class FavoritesStore: ObservableObject {
     // MARK: - Manual 分组：一键获取 metaID -> MetaItem 列表（从 DatabaseManager metaList 查找）
 
     func resolveMetaItems(groupID: UUID, allMeta: [MetaItem]) -> [MetaItem] {
+        // 「标的组合」虚拟分组成员是 ChartCombo，不用 MetaItem 表示
+        if groupID == Self.comboGroupID { return [] }
         // 内置自选虚拟分组：成员实时推导，不落盘
         if groupID == Self.myStocksGroupID || groupID == Self.myIndicesGroupID
             || groupID == Self.currentPositionsGroupID || groupID == Self.historicalPositionsGroupID {

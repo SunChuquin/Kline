@@ -570,8 +570,15 @@ private struct MarketWorkspaceBar: View {
     }
 
     private var countText: String {
+        if isFavoritesMode, favoritesModel.currentGroup.id == FavoritesStore.comboGroupID {
+            return "\(favoritesModel.comboStore.combos.count) 个"
+        }
         let count = isFavoritesMode ? favoritesModel.currentItems.count : model.displayRows.count
         return "\(count) 只"
+    }
+
+    private var isComboGroup: Bool {
+        isFavoritesMode && favoritesModel.currentGroup.id == FavoritesStore.comboGroupID
     }
 
     /// 紧凑宽且自选公式分组（工具条按钮最多）时隐藏数量，给账户筛选按钮让位；其余形态保持原样
@@ -610,24 +617,36 @@ private struct MarketWorkspaceBar: View {
 
     /// 自选分组工具条（与自选页 B 档工具条同口径，搜索改走行情页搜索覆盖层）
     private var favoritesToolbar: some View {
-        HStack(spacing: 0) {
-            FavoritesRefreshButton(model: favoritesModel)
-            ToolbarIconButton(icon: "magnifyingglass", label: "搜索") {
-                model.homeSearchActive = true
-            }
-            if favoritesModel.currentGroup.kind == .formula {
-                ToolbarIconButton(icon: "arrow.clockwise",
-                                  label: "刷新选股",
+        Group {
+            if isComboGroup {
+                // 标的组合分组：右上角只保留「新增」入口
+                ToolbarIconButton(icon: "plus",
+                                  label: "新增标的组合",
                                   style: .accent,
-                                  isBusy: favoritesModel.refreshProgress?.groupID == favoritesModel.currentGroup.id,
-                                  accessibilityIdentifier: "favorites.formula.refresh") {
-                    favoritesModel.refreshFormulaGroup(id: favoritesModel.currentGroup.id)
+                                  accessibilityIdentifier: "favorites.combo.add") {
+                    favoritesModel.openNewComboEditor()
+                }
+            } else {
+                HStack(spacing: 0) {
+                    FavoritesRefreshButton(model: favoritesModel)
+                    ToolbarIconButton(icon: "magnifyingglass", label: "搜索") {
+                        model.homeSearchActive = true
+                    }
+                    if favoritesModel.currentGroup.kind == .formula {
+                        ToolbarIconButton(icon: "arrow.clockwise",
+                                          label: "刷新选股",
+                                          style: .accent,
+                                          isBusy: favoritesModel.refreshProgress?.groupID == favoritesModel.currentGroup.id,
+                                          accessibilityIdentifier: "favorites.formula.refresh") {
+                            favoritesModel.refreshFormulaGroup(id: favoritesModel.currentGroup.id)
+                        }
+                    }
+                    ToolbarIconButton(icon: "slider.horizontal.3", label: "表头设置") {
+                        favoritesModel.showColumnPanel = true
+                    }
+                    FavoritesEditToggleButton(model: favoritesModel)
                 }
             }
-            ToolbarIconButton(icon: "slider.horizontal.3", label: "表头设置") {
-                favoritesModel.showColumnPanel = true
-            }
-            FavoritesEditToggleButton(model: favoritesModel)
         }
     }
 

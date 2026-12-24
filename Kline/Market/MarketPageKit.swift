@@ -221,6 +221,8 @@ final class MarketPageModel: ObservableObject {
                     icon = "briefcase.fill"
                 } else if g.id == FavoritesStore.historicalPositionsGroupID {
                     icon = "clock.arrow.circlepath"
+                } else if g.id == FavoritesStore.comboGroupID {
+                    icon = "square.grid.2x2.fill"
                 } else {
                     icon = g.kind == .manual ? "folder.fill" : "function"
                 }

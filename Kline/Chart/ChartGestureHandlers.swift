@@ -2,8 +2,8 @@
 //  ChartGestureHandlers.swift
 //  Kline
 //
-//  图表手势处理：单指拖动状态机（光标/第二光标/副图滑动/平移缩放）、双指手势回调、
-//  周期切换与退出窗口推算。从 KlineChartView.swift 拆分（方法平移，private 放宽 internal）。
+//  图表手势处理：单指拖动状态机（主图光标/第二光标/平移缩放）、副图整体卡片切换手势、
+//  双指手势回调与退出窗口推算。从 KlineChartView.swift 拆分（方法平移，private 放宽 internal）。
 //
 
 import SwiftUI
@@ -25,21 +25,26 @@ extension KlineChartView {
                 guard !menuIsOpen else { return }
                 // 双指手势进行中：平移/缩放由双指手势统一处理，单指手势跳过，避免重复平移/误触发
                 if drag.twoFingerActive { return }
-                // 手势作用域固定为起点所在区域：主图/副图1/副图2；滑出起点区域后仍以起点区域处理。
-                // 副图3（最下方副图）面板触摸手势**整体禁用**（单指点击/拖动/平移都不响应）：
-                // 该区域预留给后续类手游虚拟按钮使用。副图三仍正常显示指标曲线与贯穿光标竖线，
-                // 其指标名称/参数按钮在面板外的 legend 行，不受影响（单图/联动多图均走同一图表，同时生效）。
+                // 手势作用域固定为起点所在区域：主图由图表手势状态机处理；
+                // 所有副图面板整体视作一个手势区域，由独立的 cardSwipeGesture 统一接管
+                // （整页图表卡片跟手切换上一个 / 下一个标的），主图状态机对副图起点全程忽略。
                 let sy = value.startLocation.y
                 let startInMain = isInPanel(sy, mainTop, mainBottom)
                 let startInS1 = isInPanel(sy, s1Top, s1Bottom)
                 let startInS2 = isInPanel(sy, s2Top, s2Bottom)
-                guard startInMain || startInS1 || startInS2 else { return }
+                let startInS3 = isInPanel(sy, s3Top, s3Bottom)
+                if !startInMain && (startInS1 || startInS2 || startInS3) {
+                    drag.startedInSubchart = true
+                    return
+                }
+                drag.startedInSubchart = false
+                guard startInMain else { return }
                 if !drag.beginLogged {
                     drag.beginLogged = true
                     DebugLogger.shared.log("[惯性手势] 开始 起点y=\(String(format: "%.0f", sy)) 面板=\(startInMain ? "主图" : (startInS1 ? "副图1" : "副图2")) twoFinger=\(drag.twoFingerActive) frozen=\(isLinkedFrozenView) 光标=\(selectedIndex != nil)")
                 }
                 // 多周期联动范围框：起点命中竖轴 → 本次手势只编辑该侧边界。
-                // 命中后全程 return，绝不进入光标/平移/缩放/副图滑动分支（与主图视口严格隔离）。
+                // 命中后全程 return，绝不进入光标/平移/缩放分支（与主图视口严格隔离）。
                 if rangeLinkEnabled {
                     if !drag.rangeDragDecided {
                         drag.rangeDragDecided = true
@@ -72,7 +77,7 @@ extension KlineChartView {
                 if isLinkedFrozenView { return }
                 // 联动会话中非来源的小周期范围框 / 大周期复盘视图：
                 // - 本地第二光标**已存在** → 单指拖动只移动第二光标（不接管来源、不平移缩放）；
-                // - 第二光标**不存在** → 不拦截，单指照常走下方 pan/zoom 与副图滑动逻辑（双指缩放在独立手势层，始终可用）。
+                // - 第二光标**不存在** → 不拦截，单指照常走下方 pan/zoom 逻辑（双指缩放在独立手势层，始终可用）。
                 if isLinkedSecondCursorView && secondCursorIndex != nil {
                     drag.isDragging = true
                     drag.lastTouchX = value.location.x
@@ -90,22 +95,6 @@ extension KlineChartView {
                 drag.isDragging = true
                 // 记录最近触摸位置，作为双指缩放时的锚点（双指质心）
                 drag.lastTouchX = value.location.x
-
-                // 副图左右滑动切换：起点在副图且无光标时实时更新拖动反馈动画（显示方向提示/滑轨/阈值）
-                if (startInS1 || startInS2) && selectedIndex == nil {
-                    let slot: SubSlot = startInS1 ? .top : .bottom
-                    let (canL, canR) = subSwipeCanLeftRight(slot: slot)
-                    let wasNil = swipeFeedback == nil
-                    swipeFeedback = SwipeFeedback(slot: slot, offset: value.translation.width,
-                                                  canLeft: canL, canRight: canR)
-                    // 一次新手势开始（nil → 非 nil）解锁「一次切换只允许回调外层一次」的锁。
-                    // 见 swipeSubSlotTriggered 注释。
-                    if wasNil {
-                        swipeSubSlotTriggered = false
-                        DebugLogger.shared.log("[惯性手势] 进入副图滑动分支（该手势不产生横向平移惯性）slot=\(slot)")
-                    }
-                    return
-                }
 
                 if selectedIndex != nil {
                     // 仅当真正拖动（移动超过阈值）时光标跟随手指；纯点击不移动光标，
@@ -196,6 +185,20 @@ extension KlineChartView {
                 // 松开后 startPrefetch 会因 token 仍在（任务在跑）而直接跳过，不会重复启动
             }
             .onEnded { value in
+                // 副图起点手势由 cardSwipeGesture 负责，这里直接复位防御性状态并返回
+                if drag.startedInSubchart {
+                    drag.startedInSubchart = false
+                    drag.isDragging = false
+                    drag.cursorDragging = false
+                    drag.secondCursorDragging = false
+                    drag.dragMode = .none
+                    drag.lastPanWidth = 0
+                    drag.lastPanHeight = 0
+                    drag.twoFingerActive = false
+                    drag.beginLogged = false
+                    linkUserDragging = false
+                    return
+                }
                 // 多周期联动范围框：本次手势若命中竖轴，抬手只复位手势状态；
                 // 不触发轻点放/清光标、不启动惯性、不重算窗口（视口没有变化）
                 let wasRangeDrag = drag.rangeDragEdge != nil
@@ -221,11 +224,11 @@ extension KlineChartView {
                     return
                 }
                 // 惯性判定：仅「主图区平移拖动」抬手时触发；四条件（停顿/距离/末段同向/末段未明显减速）见 releaseDirection。
-                // 光标拖动（dragMode == .none）、副图滑动切换、垂直缩放均不产生惯性。
+                // 光标拖动（dragMode == .none）、垂直缩放均不产生惯性。
                 let wasPan = drag.dragMode == .pan
                 let flingDir: CGFloat = drag.releaseDirection(isPanGesture: wasPan, width: width, source: "单指")
                 let endStartMain = isInPanel(value.startLocation.y, mainTop, mainBottom)
-                DebugLogger.shared.log("[惯性手势] 抬手 pan=\(wasPan) 方向=\(flingDir) 起点主图=\(endStartMain) menu=\(menuIsOpen) frozen=\(isLinkedFrozenView) 光标=\(selectedIndex != nil) 副图滑动=\(swipeFeedback != nil) endOffset=\(endOffset) maxOffset=\(max(0, sortedData.count - count)) panOffset=\(String(format: "%.1f", panOffset)) count=\(count) data=\(sortedData.count)")
+                DebugLogger.shared.log("[惯性手势] 抬手 pan=\(wasPan) 方向=\(flingDir) 起点主图=\(endStartMain) menu=\(menuIsOpen) frozen=\(isLinkedFrozenView) 光标=\(selectedIndex != nil) endOffset=\(endOffset) maxOffset=\(max(0, sortedData.count - count)) panOffset=\(String(format: "%.1f", panOffset)) count=\(count) data=\(sortedData.count)")
                 drag.beginLogged = false
                 drag.lastPanWidth = 0; drag.lastPanHeight = 0; drag.dragMode = .none
                 // 兜底：无论手势如何结束（含双指手势被中断），都清除双指状态，避免残留拦截后续单指拖动
@@ -284,55 +287,6 @@ extension KlineChartView {
                 // 拖动结束，恢复后台历史预计算（从当前已覆盖区间继续向历史扩展）
                 startPrefetch()
                 guard !menuIsOpen else { drag.cursorDragging = false; return }
-                // 副图滑动切换结算：超过阈值触发切换，否则回弹取消（动画由 overlay 呈现）
-                if let fb = swipeFeedback {
-                    // 非来源复盘/范围框视图在副图区的**轻点**（第二光标不存在时手势才会走到这里）：
-                    // 第二光标只允许在主图区域放置，副图一/副图二区域轻点仅回弹滑动反馈，
-                    // 不放置第二光标、不触发切周期/标的（副图三面板手势本就整体禁用）
-                    if isLinkedSecondCursorView,
-                       abs(value.translation.width) < 6, abs(value.translation.height) < 6 {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { swipeFeedback = nil }
-                        return
-                    }
-                    let threshold: CGFloat = 70
-                    let dir = fb.offset > 0 ? -1 : 1   // 右滑=更小周期/上一个标的，左滑=更大周期/下一个标的
-                    // 副图一（上方副图）作用调转：往左=切换小级别/上一个标的，往右=切换大级别/下一个标的
-                    let topDir = -dir
-                    let triggeredSwitch: Bool
-                    if abs(fb.offset) > threshold {
-                        // 一次性锁：同一次 swipeFeedback 手势生命周期，外层回调只许一次
-                        if !swipeSubSlotTriggered {
-                            swipeSubSlotTriggered = true
-                            selectedIndex = nil; crosshairY = nil
-                            clearSecondCursor()
-                            // 联动态：副图一切标的、副图二切周期（与常规模式交换角色的作用域）
-                            if swapSubSwipeRoles {
-                                if fb.slot == .top {
-                                    // 训练态：切换标的入口全部屏蔽（各格保留训练开始时标的）
-                                    if trainingMaxDate == nil { onSwitchItem?(topDir) }
-                                } else {
-                                    switchPeriod(direction: dir)
-                                }
-                            } else if fb.slot == .top {
-                                switchPeriod(direction: topDir)
-                            } else {
-                                if trainingMaxDate == nil { onSwitchItem?(dir) }
-                            }
-                            triggeredSwitch = true
-                        } else {
-                            DebugLogger.shared.log("[副图滑动] 一次性锁生效，屏蔽重复回调 slot=\(fb.slot) dir=\(dir) offset=\(fb.offset) period=\(self.period.rawValue)")
-                            triggeredSwitch = false
-                        }
-                    } else {
-                        triggeredSwitch = false
-                    }
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { swipeFeedback = nil }
-                    // 若发生了真正的周期/标的切换，外层会立刻改 view.period → chartIdentity 变化 →
-                    // 本 SwiftUI KlineChartView 实例即将被销毁。此时再清锁已经没有意义。
-                    // 如果没有触发切换，仍然解锁下一次"新的 swipeFeedback 创建"时再清（见 onChanged）。
-                    _ = triggeredSwitch
-                    return
-                }
                 if drag.cursorDragging { drag.cursorDragging = false; return }
                 let y = value.location.y
                 // 轻点放置/取消光标的作用域同样不含副图3（面板手势已禁用，预留给虚拟按钮）
@@ -367,16 +321,6 @@ extension KlineChartView {
             }
     }
 
-    /// 第一副图横向滑动切换周期：direction = 1 更大级别（右滑）/ -1 更小级别（左滑）；无对应周期时忽略
-    func switchPeriod(direction: Int) {
-        guard let onPeriodSwitch else { return }
-        let cases = KlinePeriod.allCases
-        guard let cur = cases.firstIndex(of: period) else { return }
-        let target = cur + direction
-        guard target >= 0, target < cases.count else { return }
-        onPeriodSwitch(cases[target])
-    }
-
     /// 记录当前图表的周期与指标配置状态到沙盒 debug_log.txt（供外部自动化校验）
     func logChartState() {
         let mains = config.mainIndicators(for: self.period).sorted().joined(separator: ",")
@@ -388,32 +332,49 @@ extension KlineChartView {
         DebugLogger.shared.log("图表出现 标的:\(metaId.map(String.init) ?? "无") 周期:\(self.period.rawValue) 主图:[\(mains)] 副图:[\(subs)] 自定义:\(custom)")
     }
 
-    /// 某方向是否存在可切换的周期（-1 更小 / +1 更大），用于副图滑动方向提示
-    func canSwitchPeriod(_ dir: Int) -> Bool {
-        let cases = KlinePeriod.allCases
-        guard let cur = cases.firstIndex(of: period) else { return false }
-        let target = cur + dir
-        return target >= 0 && target < cases.count
-    }
+    // MARK: - 副图整体卡片手势（稳定外层坐标系，避免卡片位移反噬平移量）
 
-    /// 副图滑动方向可切换提示：尊重 swapSubSwipeRoles（联动态副图一切标的、副图二切周期）
-    func subSwipeCanLeftRight(slot: SubSlot) -> (Bool, Bool) {
-        if swapSubSwipeRoles {
-            // 副图一(上)切标的，副图二(下)切周期
-            if slot == .top {
-                // 训练态：切标的不可用，也不显示「可滑动」提示
-                return trainingMaxDate != nil ? (false, false) : (canSwitchItem?(-1) ?? false, canSwitchItem?(1) ?? false)
-            } else {
-                return (canSwitchPeriod(-1), canSwitchPeriod(1))
+    /// 副图整体手势：起点落在任意副图面板（副图1/2/3 统一）时交给 KlineCardSwipeController；
+    /// 使用 KlineDetailView 根部的稳定命名坐标系换算位移，卡片跟手 offset 不会反过来改变手势 translation。
+    func cardSwipeGesture(chartOriginY: CGFloat,
+                          s1Top: CGFloat, s1Bottom: CGFloat,
+                          s2Top: CGFloat, s2Bottom: CGFloat,
+                          s3Top: CGFloat, s3Bottom: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0,
+                    coordinateSpace: .named(KlineCardSwipeController.coordinateName))
+            .onChanged { value in
+                // 双指缩放进行中：卡片跟手手势让位给双指缩放，不误触切换
+                if drag.twoFingerActive {
+                    if drag.cardGestureRouted == true {
+                        drag.cardGestureRouted = false
+                        cardSwipe?.handleEnded(predictedEndTranslation: 0,
+                                               pageWidth: cardSwipePageWidth)
+                    }
+                    return
+                }
+                if drag.cardGestureRouted == nil {
+                    guard cardSwipe != nil, cardSwipePageWidth > 1, !menuIsOpen,
+                          trainingMaxDate == nil else {
+                        drag.cardGestureRouted = false
+                        return
+                    }
+                    let localY = value.startLocation.y - chartOriginY
+                    let inSub = isInPanel(localY, s1Top, s1Bottom)
+                        || isInPanel(localY, s2Top, s2Bottom)
+                        || isInPanel(localY, s3Top, s3Bottom)
+                    drag.cardGestureRouted = inSub
+                }
+                guard drag.cardGestureRouted == true, let controller = cardSwipe else { return }
+                controller.handleChanged(translation: value.translation,
+                                         pageWidth: cardSwipePageWidth)
             }
-        } else {
-            if slot == .top {
-                return (canSwitchPeriod(-1), canSwitchPeriod(1))
-            } else {
-                // 训练态：切标的不可用，也不显示「可滑动」提示
-                return trainingMaxDate != nil ? (false, false) : (canSwitchItem?(-1) ?? false, canSwitchItem?(1) ?? false)
+            .onEnded { value in
+                let routed = drag.cardGestureRouted == true
+                drag.cardGestureRouted = nil
+                guard routed else { return }
+                cardSwipe?.handleEnded(predictedEndTranslation: value.predictedEndTranslation.width,
+                                       pageWidth: cardSwipePageWidth)
             }
-        }
     }
 
     // MARK: - 双指手势（由 TwoFingerGestureHook 回调驱动）

@@ -21,39 +21,192 @@ struct TopBarHeightPreferenceKey: PreferenceKey {
 final class DetailRouter: ObservableObject {
     static let shared = DetailRouter()
     @Published var item: MetaItem? = nil
-    /// 打开详情时的候选标的列表与当前位置（用于第二副图左右滑动切换标的）
+    /// 普通标的列表导航上下文（来源分组快照，滑动不跨分组）
     @Published var navItems: [MetaItem] = []
     @Published var navIndex: Int = 0
+    /// 标的组合导航上下文（来源「标的组合」分组快照，滑动不跨分组）
+    @Published var activeCombo: ChartCombo? = nil
+    @Published var navCombos: [ChartCombo] = []
+    @Published var comboIndex: Int = 0
 
-    /// 从列表打开：记录候选列表与当前位置，便于第二副图左右滑动切换标的
+    /// 滑动切换的页面目标
+    enum Page {
+        case meta(MetaItem)
+        case combo(ChartCombo)
+    }
+
+    /// 从列表打开普通标的：记录候选列表与当前位置（滑动限定在该列表内，不跨分组）
     func open(_ item: MetaItem, in list: [MetaItem]) {
+        activeCombo = nil
+        navCombos = []
+        comboIndex = 0
         navItems = list
         navIndex = list.firstIndex(where: { $0.id == item.id }) ?? 0
         self.item = item
     }
 
-    /// 切换标的：dir = -1 上一个 / +1 下一个；越界返回 nil（不切换）
-    func neighbor(_ dir: Int) -> MetaItem? {
-        let i = navIndex + dir
-        guard i >= 0, i < navItems.count else { return nil }
-        navIndex = i
-        let next = navItems[i]
-        item = next
-        return next
+    /// 从「标的组合」列表打开组合：记录组合列表与当前位置
+    func openCombo(_ combo: ChartCombo, in list: [ChartCombo]) {
+        navItems = []
+        navIndex = 0
+        navCombos = list
+        comboIndex = list.firstIndex(where: { $0.id == combo.id }) ?? 0
+        activeCombo = combo
+        item = combo.views.first.map(Self.metaItem(for:))
     }
 
-    /// 直接选中某标的（搜索切换）：同步 item，若在候选列表中则同步 navIndex
+    /// 直接选中某标的（搜索切换）：退出组合模式，同步 item 与 navIndex
     func select(_ next: MetaItem) {
+        activeCombo = nil
+        navCombos = []
         item = next
         if let i = navItems.firstIndex(where: { $0.id == next.id }) {
             navIndex = i
         }
     }
 
-    /// 查询某方向是否可切换（-1 上一个 / +1 下一个），用于副图滑动提示
-    func canSwitch(_ dir: Int) -> Bool {
-        let i = navIndex + dir
-        return i >= 0 && i < navItems.count
+    /// 某方向是否还有同分组内的上一个 / 下一个页面
+    func canMovePage(_ dir: Int) -> Bool {
+        if !navCombos.isEmpty {
+            let t = comboIndex + dir
+            return t >= 0 && t < navCombos.count
+        }
+        let t = navIndex + dir
+        return t >= 0 && t < navItems.count
+    }
+
+    /// 同分组内切换页面（dir = -1 上一个 / +1 下一个）；越界返回 nil（不跨分组）
+    @discardableResult
+    func movePage(_ dir: Int) -> Page? {
+        if !navCombos.isEmpty {
+            let t = comboIndex + dir
+            guard t >= 0, t < navCombos.count else { return nil }
+            comboIndex = t
+            let combo = navCombos[t]
+            activeCombo = combo
+            item = combo.views.first.map(Self.metaItem(for:))
+            return .combo(combo)
+        }
+        let t = navIndex + dir
+        guard t >= 0, t < navItems.count else { return nil }
+        navIndex = t
+        activeCombo = nil
+        let next = navItems[t]
+        item = next
+        return .meta(next)
+    }
+
+    /// 关闭详情页并清除导航上下文
+    func close() {
+        item = nil
+        activeCombo = nil
+        navCombos = []
+        navItems = []
+        navIndex = 0
+        comboIndex = 0
+    }
+
+    /// 由组合视图配置解析对应 MetaItem（优先主库，缺失时用组合保存的字段构造兜底）
+    static func metaItem(for view: LinkedViewConfig) -> MetaItem {
+        if let hit = DatabaseManager.shared.metaList.first(where: { $0.id == view.metaID }) {
+            return hit
+        }
+        return MetaItem(id: view.metaID, file: "", code: view.code,
+                        name: view.name, type: view.type, firstDate: nil, lastDate: nil)
+    }
+}
+
+// MARK: - 副图整体手势：整页图表卡片跟手切换
+
+/// 副图区域整体手势控制器：所有副图（含联动多图各列、钻取单图）共用同一个实例，
+/// 左右滑动时整页图表作为一张卡片跟手平移，抬手按惯性预测落点吸附切换上一个 / 下一个标的。
+/// 只负责位移与手势判定，实际切换由 KlineDetailView 注入的 onSwitch 完成（不跨分组由 canMove 约束）。
+final class KlineCardSwipeController: ObservableObject {
+    /// 稳定坐标系名：挂在 KlineDetailView 顶层，卡片位移不会反过来影响手势位移换算
+    static let coordinateName = "klineDetailCardSpace"
+
+    /// 当前卡片横向位移（pt）；拖动中实时更新，抬手吸附到 0 / ±pageWidth
+    @Published var offset: CGFloat = 0
+
+    /// 方向是否允许切换（dir: -1 上一个 / +1 下一个）
+    var canMove: ((Int) -> Bool)?
+    /// 吸附切换时回调（由 KlineDetailView 执行实际换页）
+    var onSwitch: ((Int) -> Void)?
+
+    private var dragAxisHorizontal: Bool? = nil
+    private var isSwitching = false
+    /// 切换判定阈值（页宽占比；配合惯性预测落点）
+    private let thresholdRatio: CGFloat = 0.25
+
+    /// 手势移动：主轴锁定为横向后实时跟随手指；分组边界方向加阻尼
+    func handleChanged(translation: CGSize, pageWidth: CGFloat) {
+        guard !isSwitching, pageWidth > 1 else { return }
+        if dragAxisHorizontal == nil {
+            guard abs(translation.width) > 4 || abs(translation.height) > 4 else { return }
+            dragAxisHorizontal = abs(translation.width) > abs(translation.height)
+        }
+        guard dragAxisHorizontal == true else { return }
+        let w = translation.width
+        let dir: Int = w < 0 ? 1 : -1
+        let allowed = canMove?(dir) ?? false
+        let next = allowed ? w : w * 0.18
+        if abs(offset - next) > 0.01 {
+            offset = next
+        }
+    }
+
+    /// 手势结束：按惯性预测落点决定吸附到下一个 / 上一个页面，或弹回原位
+    func handleEnded(predictedEndTranslation: CGFloat, pageWidth: CGFloat) {
+        let wasHorizontal = dragAxisHorizontal == true
+        dragAxisHorizontal = nil
+        guard !isSwitching, pageWidth > 1 else { return }
+        guard wasHorizontal else {
+            if offset != 0 { offset = 0 }
+            return
+        }
+        let dir: Int = predictedEndTranslation < 0 ? 1 : -1
+        let allowed = canMove?(dir) ?? false
+        let shouldSwitch = allowed && abs(predictedEndTranslation) > pageWidth * thresholdRatio
+        if shouldSwitch {
+            isSwitching = true
+            let target: CGFloat = dir > 0 ? -pageWidth : pageWidth
+            withAnimation(.easeOut(duration: 0.18)) { offset = target }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                guard let self else { return }
+                self.onSwitch?(dir)
+                // 新页面从另一侧滑入
+                self.offset = -target
+                DispatchQueue.main.async {
+                    withAnimation(.easeOut(duration: 0.22)) { self.offset = 0 }
+                    self.isSwitching = false
+                }
+            }
+        } else {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { offset = 0 }
+        }
+    }
+
+    /// 页面关闭时复位（无动画）
+    func reset() {
+        dragAxisHorizontal = nil
+        isSwitching = false
+        if offset != 0 { offset = 0 }
+    }
+}
+
+/// 卡片位移宿主：单独观察 controller.offset，拖动期间只刷新本包装层位移，
+/// 不触发 KlineDetailView 整页（含各 KlineChartView）重新求值
+private struct KlineCardOffsetHost<Content: View>: View {
+    @ObservedObject var controller: KlineCardSwipeController
+    let content: Content
+
+    init(controller: KlineCardSwipeController, @ViewBuilder content: () -> Content) {
+        self.controller = controller
+        self.content = content()
+    }
+
+    var body: some View {
+        content.offset(x: controller.offset)
     }
 }
 
@@ -132,7 +285,7 @@ struct KlineDetailView: View {
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var detailRouter = DetailRouter.shared
 
-    /// 当前展示的标的（第二副图左右滑动时可在候选列表中切换）
+    /// 当前展示的标的（副图整体左右滑动时可在当前分组候选列表中切换）
     @State private var item: MetaItem
     var onClose: () -> Void
     /// 「快捷交易」入口：由根呈现层注入，打开现有 FloatingAccessoryPanel（快捷交易面板）
@@ -185,6 +338,9 @@ struct KlineDetailView: View {
     @State private var cursorClearToken = UUID()
     /// 「边」边线调节模式：开启后才显示可拖动的 DualSplitDivider 分界线，且禁止十字光标
     @State private var edgeAdjust = false
+    /// 副图整体手势切换标的：卡片跟手滑动的共享控制器（本视图不直接观察 offset，
+    /// 由 KlineCardOffsetHost 单独观察，避免拖动时整页图表重算）
+    @State private var cardSwipe = KlineCardSwipeController()
     /// 设置面板当前活动的底部选择器。
     /// ⚠️ 用单一状态驱动**唯一一个** confirmationDialog，而不是在同一视图上叠 3 个
     /// presentation modifier —— iPad（regular width）上它会以 popover 呈现，多 modifier
@@ -313,10 +469,10 @@ struct KlineDetailView: View {
     private var isDetailViewLoaded: Bool {
         guard !isLoading, !drillInLoading else { return false }
         guard effectiveDual else { return true }
-        let views = linkedStore.configs(for: item.id, nameHint: (item.name, item.code, item.type))
+        let views = linkedViews
         guard !views.isEmpty else { return false }
         return views.allSatisfy { v in
-            linkedStore.tileData[LinkedTileDataKey(ownerMetaID: item.id, tileIndex: v.index)]?.isLoading == false
+            linkedStore.tileData[LinkedTileDataKey(ownerMetaID: pageOwnerID, tileIndex: v.index)]?.isLoading == false
         }
     }
 
@@ -334,16 +490,25 @@ struct KlineDetailView: View {
         }
     }
 
-    /// 当前标的的联动视图数量（全局联动布局；无记录时默认 2 视图）
+    /// 当前联动页的视图数量（组合页按组合配置；普通页按全局联动布局）
     private var linkedViewCount: LinkedViewCount {
-        let hint = (name: item.name, code: item.code, type: item.type)
-        return LinkedViewCount(rawValue: linkedStore.configs(for: item.id, nameHint: hint).count) ?? .two
+        LinkedViewCount(rawValue: linkedViews.count) ?? .two
     }
 
-    /// 当前标的的联动视图配置（全局周期布局 + 当前主标的填充，用于信息栏列出各视图代码+周期）
+    /// 当前联动页的视图配置：
+    /// - 标的组合页：每个视图各自使用组合里保存的标的与周期；
+    /// - 普通标的页：全局周期布局 + 当前主标的填充。
     private var linkedViews: [LinkedViewConfig] {
+        if let combo = detailRouter.activeCombo, !combo.views.isEmpty {
+            return combo.views.sorted { $0.index < $1.index }
+        }
         let hint = (name: item.name, code: item.code, type: item.type)
         return linkedStore.configs(for: item.id, nameHint: hint)
+    }
+
+    /// 当前页面联动 tile 数据槽 owner：普通标的页用 item.id，标的组合页用组合稳定负 ID
+    private var pageOwnerID: Int {
+        detailRouter.activeCombo?.pageOwnerID ?? item.id
     }
 
     // MARK: 钻取单图：effective* 覆盖计算属性
@@ -380,14 +545,20 @@ struct KlineDetailView: View {
                         Rectangle()
                             .fill(AppColors.textTertiary.opacity(0.3))
                             .frame(height: 0.5)
-                        // 第二行：信息栏仅联动（非钻取）时显示；单图/钻取信息已并入工具栏行，此处省略
-                        if effectiveDual {
-                            infoBarRow(width: geometry.size.width)
-                        }
                     }
 
-                    // 图表区域：始终占满剩余空间，内部显示加载/空/图表
-                    chartArea
+                    // 图表卡片：信息栏 + 图表区域整体作为一张卡片，副图左右滑动时跟手平移
+                    KlineCardOffsetHost(controller: cardSwipe) {
+                        VStack(spacing: 0) {
+                            if !showCustomEditor && !showSystemEditor && effectiveDual {
+                                infoBarRow(width: geometry.size.width)
+                            }
+                            chartArea(pageWidth: geometry.size.width)
+                        }
+                        .background(AppColors.pageBackground)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .clipped()
                 }
                 .frame(maxHeight: .infinity)
                 .background(AppColors.pageBackground.ignoresSafeArea())
@@ -405,6 +576,7 @@ struct KlineDetailView: View {
                 }
 
             }
+            .coordinateSpace(name: KlineCardSwipeController.coordinateName)
             .overlay {
                 if showSettings {
                     settingsOverlay(geometry: geometry)
@@ -432,6 +604,13 @@ struct KlineDetailView: View {
         // 分隔线覆盖层/设置面板/图表内部布局均按新高度自适应
         .ignoresSafeArea(.container, edges: .bottom)
         .onAppear {
+            // 副图整体手势：卡片切换仅限当前分组导航列表内
+            cardSwipe.canMove = { dir in
+                !trainingActive && detailRouter.canMovePage(dir)
+            }
+            cardSwipe.onSwitch = { dir in
+                applyPageMove(dir)
+            }
             if databaseManager.isLoaded {
                 loadData()
             } else {
@@ -474,6 +653,7 @@ struct KlineDetailView: View {
         .onDisappear {
             accessoryShowToken += 1   // 作废在途的「1 秒后显示」，否则返回列表页后按钮会自己冒出来
             FloatingAccessoryCoordinator.shared.setDetailViewLoaded(false)
+            cardSwipe.reset()
         }
         .onChange(of: isDetailViewLoaded) { loaded in
             guard loaded, !didFinishInitialLoad else { return }
@@ -693,10 +873,9 @@ struct KlineDetailView: View {
     /// 兜底初始范围：从右往左找第一个「已加载、周期匹配且非空」的联动视图，
     /// 用其最后三根 K 线覆盖的时间区间。仅用于覆盖加载/发布的时序空窗，不替代图表侧的正常发布。
     private func fallbackInitialRangeSelection() -> LinkedRangeSelection? {
-        let hint = (name: item.name, code: item.code, type: item.type)
-        let views = linkedStore.configs(for: item.id, nameHint: hint)
+        let views = linkedViews
         for v in views.reversed() {
-            let key = LinkedTileDataKey(ownerMetaID: item.id, tileIndex: v.index)
+            let key = LinkedTileDataKey(ownerMetaID: pageOwnerID, tileIndex: v.index)
             guard let slot = linkedStore.tileData[key],
                   slot.loadedMetaID == v.metaID,
                   slot.loadedPeriod == v.period,
@@ -776,17 +955,30 @@ struct KlineDetailView: View {
                     .foregroundColor(AppColors.textTertiary)
                     .lineLimit(1)
             } else {
-                // 联动多图：返回按钮右侧显示「联动模式 - 主标的名称 + 标的代码」，样式对齐单图态（名称黑色加粗、代码灰色小字）
-                (Text("联动模式 - ")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AppColors.textPrimary)
-                + Text(item.name)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(AppColors.textPrimary)
-                + Text("  \(item.code)")
-                    .font(.system(size: 10))
-                    .foregroundColor(AppColors.textTertiary))
-                    .lineLimit(1)
+                // 联动多图：返回按钮右侧显示「联动模式 - 组合名/主标的名称 + 代码/视图数」
+                if let combo = detailRouter.activeCombo {
+                    (Text("联动模式 - ")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppColors.textPrimary)
+                    + Text(combo.name)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(AppColors.textPrimary)
+                    + Text("  \(combo.views.count)视图")
+                        .font(.system(size: 10))
+                        .foregroundColor(AppColors.textTertiary))
+                        .lineLimit(1)
+                } else {
+                    (Text("联动模式 - ")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppColors.textPrimary)
+                    + Text(item.name)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(AppColors.textPrimary)
+                    + Text("  \(item.code)")
+                        .font(.system(size: 10))
+                        .foregroundColor(AppColors.textTertiary))
+                        .lineLimit(1)
+                }
             }
 
             // 训练态徽标（仅宽屏——横屏 848/iPad 徽标 ~310pt 与名称代码、按钮组同排放得下）：
@@ -1094,7 +1286,7 @@ struct KlineDetailView: View {
                                onReset: {
                                     // 重置按钮：先把该视图被拖动的信息行内容恢复默认对齐（行情数据行居中、指标数据栏左对齐），清拖动标记，再重置视图配置
                                     NotificationCenter.default.post(name: .klineInfoRowReset, object: nil, userInfo: ["idx": v.index])
-                                    linkedStore.clearInfoRowPanned(owner: item.id, index: v.index)
+                                    linkedStore.clearInfoRowPanned(owner: pageOwnerID, index: v.index)
                                     resetLinkedView(v)
                                },
                                resetID: "linked.resetButton.\(v.index)",
@@ -1149,27 +1341,73 @@ struct KlineDetailView: View {
     /// 标的统一跟随当前主标的，不再参与判定；**按配置计算而非脏标记**：
     /// 设置页整组重置/改视图数量后各视图回到默认 → 自动变灰；手动改回默认也会自动变灰
     private func isLinkedViewModified(_ v: LinkedViewConfig) -> Bool {
-        v.period != defaultLinkedPeriod(slot: v.index)
-            || linkedStore.isInfoRowPanned(owner: item.id, index: v.index)
+        // 标的组合页的周期来自组合配置，不由全局联动布局管理 → 重置按钮不可用
+        guard detailRouter.activeCombo == nil else { return false }
+        return v.period != defaultLinkedPeriod(slot: v.index)
+            || linkedStore.isInfoRowPanned(owner: pageOwnerID, index: v.index)
     }
 
     /// 单视图重置：恢复该视图默认周期（写回全局联动布局），tile 检测到 period 变化自动走加载流程
     /// （loading 转圈 = 重置过程反馈），完成后按钮自动变灰
     private func resetLinkedView(_ v: LinkedViewConfig) {
-        guard isLinkedViewModified(v) else { return }
+        guard detailRouter.activeCombo == nil, isLinkedViewModified(v) else { return }
         LinkedViewStore.shared.setPeriod(defaultLinkedPeriod(slot: v.index), forIndex: v.index)
     }
 
-    /// 联动 tile 副图二左右滑动切标的：切换当前打开标的（所有联动视图统一跟随）
-    private func switchLinkedMainItem(_ dir: Int) {
-        guard let next = detailRouter.neighbor(dir) else { return }
-        applyLinkedMainItemChange(next)
-    }
-
-    /// 联动 tile 副图二搜索选中标的：切换当前打开标的（所有联动视图统一跟随）
+    /// 联动 tile 搜索选中标的（普通标的页）：切换当前打开标的（所有联动视图统一跟随）
     private func selectLinkedMainItem(_ meta: MetaItem) {
         detailRouter.select(meta)
         applyLinkedMainItemChange(meta)
+    }
+
+    /// 卡片切换页面前的光标 / 联动残留清理（与旧切标逻辑同口径）
+    private func clearPageSwitchStates() {
+        pinEnabled = false
+        cursorClearToken = UUID()
+        linkSync.cursorDate = nil
+        linkSync.sourceRange = nil
+        linkSync.sourceID = nil
+        linkedCursorTiles.removeAll()
+        chartHasCursor = false
+    }
+
+    /// 副图整体手势卡片切换：同分组内上一个 / 下一个标的或标的组合
+    private func applyPageMove(_ dir: Int) {
+        guard !trainingActive else { return }
+        let wasCombo = detailRouter.activeCombo != nil
+        let inDrill = drillIn != nil
+        guard let page = detailRouter.movePage(dir) else { return }
+        clearPageSwitchStates()
+        switch page {
+        case .combo:
+            // 组合分组：整页切到下一个组合的联动多图（钻取态先退出钻取）
+            drillIn = nil
+            drillInSeries = nil
+            drillInLoading = false
+            drillInSnapshot = nil
+            edgeAdjust = false
+            rangeFallbackToken += 1
+            rangeLinkEnabled = false
+            linkSync.rangeSelection = nil
+            dualLink = true
+            if let next = detailRouter.item { item = next }
+            loadData()
+        case .meta(let next):
+            if inDrill && !wasCombo, let d = drillIn {
+                // 钻取单图：保持单图与当前钻取周期，切换同分组下一个标的
+                item = next
+                drillIn = (next.id, d.period, next.name, next.displayCode, next.type)
+                drillInLoading = true
+                drillInSeries = nil
+                if databaseManager.isLoaded {
+                    queryDrillInSeries(metaID: next.id, period: d.period)
+                }
+                loadData(showLoading: false)
+            } else {
+                item = next
+                loadData()
+            }
+        }
     }
 
     /// 联动模式下切换主标的：清掉旧标的的光标残留 + 切 item（各 tile 按新标的重新建槽加载）
@@ -1183,7 +1421,7 @@ struct KlineDetailView: View {
         item = next
     }
 
-    private var chartArea: some View {
+    private func chartArea(pageWidth: CGFloat) -> some View {
         ZStack {
             AppColors.pageBackground
 
@@ -1204,7 +1442,9 @@ struct KlineDetailView: View {
                               period: effectivePeriod,
                               linked: false,
                               metaID: effectiveMetaID,
-                              mainLegendPortal: mainLegendPortal)
+                              mainLegendPortal: mainLegendPortal,
+                              cardSwipe: cardSwipe,
+                              cardSwipePageWidth: pageWidth)
                 }
             }
         }
@@ -1222,8 +1462,7 @@ struct KlineDetailView: View {
     private func dualLinkArea() -> some View {
         GeometryReader { geo in
             let totalWidth = geo.size.width
-            let hint = (name: item.name, code: item.code, type: item.type)
-            let views = linkedStore.configs(for: item.id, nameHint: hint)
+            let views = linkedViews
             let count = views.count
             // 各分隔线位置（归一化）；2视图=[x]，3=[x1,x2]，4=[x1,x2,x3]
             let dividers = config.dualDividers(for: count)
@@ -1236,7 +1475,7 @@ struct KlineDetailView: View {
                         let right = CGFloat(bounds[i + 1]) * totalWidth
                         // 最右侧视图 = 初始范围基准视图（用已取到的 views 判断，body 期不再读 store）
                         let cellW = right - left
-                        tile(v, isRangeBaseTile: i == views.count - 1)
+                        tile(v, isRangeBaseTile: i == views.count - 1, pageWidth: totalWidth)
                             .frame(width: cellW, height: geo.size.height, alignment: .topLeading)
                     }
                 }
@@ -1268,9 +1507,9 @@ struct KlineDetailView: View {
 
     /// 单个联动视图块
     @ViewBuilder
-    private func tile(_ v: LinkedViewConfig, isRangeBaseTile: Bool) -> some View {
+    private func tile(_ v: LinkedViewConfig, isRangeBaseTile: Bool, pageWidth: CGFloat) -> some View {
         LinkedKlineTile(view: v,
-                        ownerMetaID: item.id,
+                        ownerMetaID: pageOwnerID,
                         linkAutoCenter: v.index == 0,
                         suppressCrosshair: edgeAdjust,
                         // 所有 tile 共享同一个 cursorLinkEnabled / cursorClearToken / linkSync：
@@ -1285,14 +1524,17 @@ struct KlineDetailView: View {
                         trainingSignalMarks: trainingActive ? trainer.signalMarks : [:],
                         // 训练态：各格主图同样画出训练起始日竖轴（图表内部按本格周期聚合）
                         trainingStartDate: trainingActive ? trainer.startDate : nil,
-                        // 行情页所选账户买卖点（模拟成交 + 交割单，按本格周期聚合）
-                        tradeSignals: tradeSignals(for: item.id),
+                        // 行情页所选账户买卖点（按本格实际标的与周期聚合）
+                        tradeSignals: tradeSignals(for: v.metaID),
                         // 多周期联动范围框：所有 tile 共享开关；只有最右侧视图发布初始范围
                         rangeLinkEnabled: rangeLinkEnabled,
                         isRangeBaseTile: isRangeBaseTile,
-                        // 副图二切标的/搜索：切换当前打开标的（所有联动视图统一跟随）
-                        onSwitchMainItem: { dir in switchLinkedMainItem(dir) },
-                        onSelectMainMeta: { meta in selectLinkedMainItem(meta) },
+                        // 组合页禁用搜索切换（避免单个视图脱离组合配置）
+                        allowsSearch: detailRouter.activeCombo == nil,
+                        cardSwipe: cardSwipe,
+                        cardSwipePageWidth: pageWidth,
+                        onSelectMainMeta: detailRouter.activeCombo == nil
+                            ? { meta in selectLinkedMainItem(meta) } : nil,
                         showCustomEditor: $showCustomEditor,
                         showSystemEditor: $showSystemEditor,
                         editorOwnerIndex: $editorOwnerIndex,
@@ -1591,7 +1833,9 @@ struct KlineDetailView: View {
     private func chartView(series: ChartSeries, period: KlinePeriod, linked: Bool, isolated: Bool = false,
                            linkAutoCenter: Bool = false, suppressCrosshair: Bool = false,
                            metaID: Int? = nil,   // nil = 用默认 item.id；钻取时传目标 metaID
-                           mainLegendPortal: MainLegendPortal? = nil) -> some View {
+                           mainLegendPortal: MainLegendPortal? = nil,
+                           cardSwipe: KlineCardSwipeController? = nil,
+                           cardSwipePageWidth: CGFloat = 0) -> some View {
         KlineChartView(series: series, chartStyle: $config.chartStyle, displaySettings: $config.displaySettings,
                        showCustomEditor: $showCustomEditor, showSystemEditor: $showSystemEditor,
                        metaId: metaID ?? item.id, period: period,
@@ -1610,26 +1854,11 @@ struct KlineDetailView: View {
                        trainingStartDate: trainingActive ? trainer.startDate : nil,
                        // 行情页所选账户买卖点（模拟成交 + 交割单）
                        tradeSignals: tradeSignals(for: metaID ?? item.id),
-                       onPeriodSwitch: linked ? { _ in } : { newPeriod in
-                           // 切换周期后图表重建，固定光标随之失效，重置 pin
-                           DebugLogger.shared.log("图表滑动切换周期: \(newPeriod.rawValue)")
-                           pinEnabled = false
-                           withAnimation { config.selectedPeriod = newPeriod }
-                       },
+                       cardSwipe: cardSwipe,
+                       cardSwipePageWidth: cardSwipePageWidth,
                        onPeriodPrefetched: { finished in
                            // 当前周期已全部算完：后台继续预计算其它未计算周期（不切换可见周期）
                            prefetchOtherPeriods(excluding: finished)
-                       },
-                       onSwitchItem: { dir in
-                           // 第二副图左右滑动切换标的：dir = -1 上一个 / +1 下一个
-                           if let next = detailRouter.neighbor(dir) {
-                               pinEnabled = false
-                               item = next
-                               loadData()
-                           }
-                       },
-                       canSwitchItem: { dir in
-                           detailRouter.canSwitch(dir)
                        },
                        pinEnabled: $pinEnabled,
                        onHasCursorChange: { has in
@@ -1637,8 +1866,8 @@ struct KlineDetailView: View {
                        },
                        suppressCrosshair: suppressCrosshair,
                        // 单图：副图二指标栏右侧也显示 🔍（与联动多图一致），点击打开覆盖式搜索栏切换标的；
-                       // 训练态屏蔽切标的入口 → 不显示 🔍
-                       showSubTwoSearchButton: trainingMaxDateValue == nil,
+                       // 训练态 / 组合页屏蔽搜索
+                       showSubTwoSearchButton: trainingMaxDateValue == nil && detailRouter.activeCombo == nil,
                        onSubTwoSearch: {
                            showSearch = true
                            // 打开搜索栏时弹起系统键盘
