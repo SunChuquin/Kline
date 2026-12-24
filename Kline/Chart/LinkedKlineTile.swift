@@ -319,10 +319,10 @@ struct LinkedKlineTile: View {
     private func kline(series: ChartSeries) -> some View {
         KlineChartView(series: series, chartStyle: $config.chartStyle, displaySettings: $config.displaySettings,
                        showCustomEditor: $showCustomEditor, showSystemEditor: $showSystemEditor,
-                       // metaId 传 nil：联动多视图不使用共享 ChartCacheStore，
-                       // 避免多个 tile 用相同 metaID 并行预计算互相污染缓存（方向相关的副图空白根因）。
-                       // 每次周期/标的切换，.id 变化触发全新图表状态，前台完整重算主图+副图。
-                       metaId: nil, period: view.period,
+                       // 接入共享 ChartCacheStore，按 (metaID, period) 读写全量落盘指标缓存：
+                       // 各格周期不同、key 相互隔离；副图仍使用本格独立的隔离模型（isolatedSubs），
+                       // 卡片切换后新图表首帧即可从内存/磁盘缓存恢复主图+副图，不再重跑 Python 引擎。
+                       metaId: view.metaID, period: view.period,
                        // 主图放大按钮：联动多图每格主图指标栏右侧与单图一致显示「放大/退出放大」，
                        // 仅作用于本格（放大 = 隐藏本格三个副图、主图裸K占满本格并全显本格数据）
                        isolatedSubs: true, isLinkedTile: true, linkAutoCenter: linkAutoCenter,
@@ -381,8 +381,8 @@ struct LinkedKlineTile: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 图表身份：绑定(owner, 标的, 周期)。配合 metaId=nil，周期/标的/组合页切换必定创建全新图表状态
-    /// （全新隔离副图 @StateObject + 前台完整重算），避免折返复用残留或共享缓存串扰。
+    /// 图表身份：绑定(owner, 标的, 周期)。周期/标的/组合页切换必定创建全新图表状态
+    /// （全新隔离副图 @StateObject，曲线由 (metaID, period) 指标缓存首帧恢复），避免折返复用残留或串扰。
     private var chartIdentity: String {
         "\(ownerMetaID)-\(view.metaID)-\(view.period.rawValue)"
     }

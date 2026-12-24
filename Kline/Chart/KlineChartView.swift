@@ -326,11 +326,21 @@ struct KlineChartView: View {
         // 避免左右周线/月线先后 init 时互相覆盖选择，保证右月线副图也按自身周期记忆显示）
         if isolatedSubs {
             let sels = store.subSelections(for: period)
+            let cachedMetaId = metaId
+            let cachedPeriod = period
             // 用 @StateObject 保存隔离模型：@StateObject 只取首次创建的值并跨 re-init 稳定保留，
-            // 避免双联动视图被反复 init 时 @ObservedObject 采纳新建空模型导致副图曲线清空
-            self._subTop = StateObject(wrappedValue: subModel(from: sels[0]))
-            self._subBottom = StateObject(wrappedValue: subModel(from: sels[1]))
-            self._subThird = StateObject(wrappedValue: subModel(from: sels[2]))
+            // 避免双联动视图被反复 init 时 @ObservedObject 采纳新建空模型导致副图曲线清空。
+            // 缓存预填放在 wrappedValue 的惰性表达式里：只在首次安装 StateObject 时读一次缓存，
+            // 不在 KlineChartView 被 SwiftUI 反复 init 时重复查缓存/读盘。
+            self._subTop = StateObject(wrappedValue: Self.makeIsolatedSubModel(
+                selection: sels[0], slot: 0, metaId: cachedMetaId,
+                period: cachedPeriod, all: all))
+            self._subBottom = StateObject(wrappedValue: Self.makeIsolatedSubModel(
+                selection: sels[1], slot: 1, metaId: cachedMetaId,
+                period: cachedPeriod, all: all))
+            self._subThird = StateObject(wrappedValue: Self.makeIsolatedSubModel(
+                selection: sels[2], slot: 2, metaId: cachedMetaId,
+                period: cachedPeriod, all: all))
         } else {
             // 非隔离：应用该周期记忆到共享模型并持有同一实例（保持跨页面/切周期指标不重置）
             store.applySubKinds(for: period)
@@ -339,14 +349,35 @@ struct KlineChartView: View {
             self._subThird = StateObject(wrappedValue: store.subThird)
         }
         // 注：指标/预计算域（主图曲线/覆盖/缺口）的缓存恢复已移入 IndicatorComputationStore.init。
-        // 注：副图曲线（subTop/subBottom/subThird）的恢复/清空不在此 init 做。
-        // 这些是跨页面共享的 @ObservedObject 模型，而 KlineChartView 会因 body 重算被
-        // SwiftUI 反复 init；若在 init 里按缓存清空/覆盖共享模型，会在光标变化等重算
-        // 时把未切换副图的现有曲线清空（切指标后后台未完成时尤其明显）。
-        // 副图曲线的正确性由 recomputeSub（其内部已含 bgCovered 时的缓存恢复路径）统一负责。
+        // 注：非隔离（单图）副图使用跨页面共享模型，不在 init 里按缓存清空/覆盖：
+        // KlineChartView 会因 body 重算被 SwiftUI 反复 init，若在 init 里动共享模型，会在光标变化等
+        // 重算时把未切换副图的现有曲线清空（切指标后后台未完成时尤其明显）。
+        // 其副图曲线的正确性由 recomputeSub（内部含 bgCovered 时的缓存恢复路径）统一负责。
+        // 隔离视图（联动多图 tile）的副图模型是本格私有的，已在上面惰性创建时首帧预填缓存。
         // 周期签名校验（声明周期 vs K 线尾部日期间距推断周期）放在 onAppear 执行，
         // 不在 init 阶段跑：避免 Xcode Debug 模式在 init 阶段执行 Calendar/日期相关代码
         // 或 Main Thread Checker / Swift Concurrency 检查时触发断言，出现详情页崩溃。
+    }
+
+    /// 创建联动隔离副图模型；若 (标的, 周期) 指标缓存完整且配置一致，首帧直接预填缓存曲线。
+    /// 仅在 @StateObject 首次安装（wrappedValue 惰性求值）时执行，不影响后续 body 重算。
+    private static func makeIsolatedSubModel(selection: SubChartSelection,
+                                             slot: Int,
+                                             metaId: Int?,
+                                             period: KlinePeriod,
+                                             all: [KlineItem]) -> SubChartModel {
+        let m = subModel(from: selection)
+        guard let metaId, !all.isEmpty else { return m }
+        let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
+        let fp = currentConfigFingerprint(period: period)
+        guard entry.configFingerprint == fp, entry.bgCoverageEnd >= all.count - 1,
+              let curves = entry.subCurves[slot], !curves.isEmpty,
+              curves.allSatisfy({ $0.values.count == all.count }) else { return m }
+        m.curves = curves
+        let customInd = CustomIndicatorStore.shared.indicators.first { $0.id == m.activeCustomID }
+        m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
+        m.color = customInd?.color ?? Color(hex: "0050FF")!
+        return m
     }
 
     /// 当前主图自定义指标（从共享仓库中按当前周期激活的 ID 派生）
@@ -846,10 +877,11 @@ struct KlineChartView: View {
             refreshCurves(force: isolatedSubs)
             // 先显示当前可见窗口（不卡），随后后台全量预计算更久远历史指标。
             // 单图：此处立即发起（有 (标的,周期) 缓存短路，一次性）。
-            // 联动态（多图 tile，metaId=nil）：**不**在此立即发起——立即发起会抢在预热波次之前占住
+            // 联动多图 tile：**不**在此立即发起——缓存未命中时立即发起会抢在预热波次之前占住
             // 共享引擎队列，把前台近似顶成全量（用户实证"多图都是全量"）；改为预热波次落盘后触发，
             // 见 kickPrefetchAfterWarmup()（保证「先预热 → 再全量」的顺序与每格只跑一次）。
-            if metaId != nil { startPrefetch() }
+            // 缓存命中时 startPrefetch 本身会被完成标记短路，跳过调用无副作用。
+            if metaId != nil && !isLinkedTile { startPrefetch() }
             notifyHasCursor()
             // 多周期联动范围框：模式已开启且本格是最右侧基准视图时补发初始范围
             // （模式开启瞬间由 onChange 触发；本处覆盖「tile 数据晚到、KlineChartView 后创建」的时序）

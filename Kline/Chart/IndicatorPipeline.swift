@@ -979,13 +979,13 @@ extension KlineChartView {
         }
     }
 
-    /// 前台预热波次落盘后再启动后台全量预取（仅联动态 metaId=nil 需要）：
+    /// 前台预热波次落盘后再启动后台全量预取（联动多图 tile 需要，无论是否带 metaId）：
     /// 保证顺序「先预热（可见+预热近似，快速上屏）→ 再全量（精确历史曲线）」，
     /// 且让预热波次的引擎调用先入队，避免全量抢跑把队列占满（用户实证"多图都是全量"）。
     /// 去重交给 startPrefetch 的配置指纹守卫（同一配置全量一次）；预热波次落盘是
     /// 「引擎已空出来」的可靠时点，比定时器稳，且天然对该格的所有并发提交幂等。
     private func kickPrefetchAfterWarmup() {
-        guard metaId == nil else { return }
+        guard metaId == nil || isLinkedTile else { return }
         // 由 startPrefetch 内部指纹守卫兜底：同一配置已全量 → 直接返回；换指标后指纹变 → 再跑一次
         startPrefetch()
     }
