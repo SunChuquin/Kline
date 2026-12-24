@@ -497,6 +497,24 @@ final class IndicatorDiskCache {
         if !fm.fileExists(atPath: dirURL.path) {
             try? fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
         }
+        excludeDirFromBackupIfNeeded()
+    }
+
+    /// 缓存目录排除 iCloud / iTunes 备份：沙盒 Documents 默认会随整机备份上传，
+    /// 本缓存完全可再生（约 1GB），显式标记排除，避免占用用户 iCloud 备份空间
+    private func excludeDirFromBackupIfNeeded() {
+        guard fm.fileExists(atPath: dirURL.path) else { return }
+        if let values = try? dirURL.resourceValues(forKeys: [.isExcludedFromBackupKey]),
+           values.isExcludedFromBackup == true { return }
+        var url = dirURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        do {
+            try url.setResourceValues(values)
+            DebugLogger.shared.log("[IndicatorDiskCache] 已标记缓存目录排除 iCloud 备份")
+        } catch {
+            DebugLogger.shared.log("[IndicatorDiskCache] 标记排除 iCloud 备份失败：\(error.localizedDescription)")
+        }
     }
 
     // MARK: 指纹
@@ -539,6 +557,7 @@ final class IndicatorDiskCache {
         prepared = true
         cacheValid = false
         guard !writing else { return false }
+        excludeDirFromBackupIfNeeded()
 
         guard fm.fileExists(atPath: manifestURL.path), fm.fileExists(atPath: packURL.path) else {
             return false
