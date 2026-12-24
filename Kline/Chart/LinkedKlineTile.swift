@@ -39,6 +39,8 @@ struct LinkedKlineTile: View {
     var trainingSignalMarks: [Int: TrainSignalMark] = [:]
     /// 训练起始日（YYYYMMDD；nil = 非训练态）：透传给内部 K 线图，在本格画出训练区间左端竖轴
     var trainingStartDate: Int? = nil
+    /// 行情页所选账户的买卖点信号（key = 成交日 YYYYMMDD）：透传给内部 K 线图按本格周期聚合绘制
+    var tradeSignals: [Int: SimTradeSignal] = [:]
     /// 多周期联动范围框模式总开关：透传给内部 K 线图
     var rangeLinkEnabled: Bool = false
     /// 是否最右侧视图（初始范围基准视图）：只有它负责发布初始范围
@@ -333,6 +335,8 @@ struct LinkedKlineTile: View {
                        trainingSignalMarks: trainingSignalMarks,
                        // 训练起始日：本格按自身周期聚合到包含起始日的那根 K 线上画竖轴
                        trainingStartDate: trainingStartDate,
+                       // 行情页账户买卖点：本格按自身周期聚合后绘制 B/S
+                       tradeSignals: tradeSignals,
                        onPeriodSwitch: { newPeriod in
                            // 副图一切周期（联动态）：写入全局联动布局（每格只存周期）
                            pinReservedHelper()

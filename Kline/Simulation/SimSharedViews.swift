@@ -975,6 +975,21 @@ struct SimTrainingRecordEntryButton: View {
     }
 }
 
+// MARK: - 交割单入口
+
+/// 工具栏「交割单」入口按钮：手动填写 / 导入历史交割单，统一 IconButton。
+struct SimStatementEntryButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        ToolbarIconButton(icon: "doc.text",
+                          label: "交割单",
+                          style: .accent,
+                          accessibilityIdentifier: "sim.statement.entry",
+                          action: action)
+    }
+}
+
 extension View {
     /// 训练记录入口的呈现辅助：单个 `fullScreenCover` 承载训练记录管理页，
     /// 与同视图的条件单 / 下单页各用独立宿主，避免 iOS 15 上多 cover 相互压制。

@@ -31,6 +31,8 @@ struct SimulationLayoutBView: View {
     @State private var showStrategyFormulas = false
     /// 「训练记录」管理页开合：由顶部条「训练记录」入口触发
     @State private var showTrainingRecords = false
+    /// 「交割单」管理页开合（手动填写 / 导入历史成交记录）
+    @State private var showStatementFills = false
     /// 新建账户
     @State private var showCreateAccount = false
     @State private var newAccountName = ""
@@ -113,6 +115,9 @@ struct SimulationLayoutBView: View {
                 }
                 // 「训练记录」管理页：独立宿主，与全屏下单页 / 明细页分开挂，避免同视图多 cover 压制
                 .simTrainingRecordPresentation($showTrainingRecords)
+                .fullScreenCover(isPresented: $showStatementFills) {
+                    StatementFillsView(onClose: { showStatementFills = false })
+                }
                 .onAppear { Task { await SimStore.shared.prepareQuotes() } }
             }
         }
@@ -175,6 +180,7 @@ struct SimulationLayoutBView: View {
                     HStack(spacing: 8) {
                         Spacer(minLength: 0)
                         condEntryButton
+                        SimStatementEntryButton { showStatementFills = true }
                         SimStrategyFormulaEntryButton { showStrategyFormulas = true }
                         SimTrainingRecordEntryButton { showTrainingRecords = true }
                         ToolbarIconButton(icon: "wallet.pass", label: "资金管理", style: .accent) { showWalletAlert = true }
@@ -194,6 +200,8 @@ struct SimulationLayoutBView: View {
                         .minimumScaleFactor(0.8)
                     Spacer(minLength: 8)
                     condEntryButton
+                    // 「交割单」入口：手动填写 / 导入历史交割单
+                    SimStatementEntryButton { showStatementFills = true }
                     // 「策略公式」入口：与「条件单」入口同为 44pt 命中区、同为 12.5pt 蓝字，不改变本行 52pt 行高
                     SimStrategyFormulaEntryButton { showStrategyFormulas = true }
                     // 「训练记录」入口：与上述入口同令牌，打开单人训练记录管理页

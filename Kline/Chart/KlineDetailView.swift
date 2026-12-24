@@ -261,11 +261,22 @@ struct KlineDetailView: View {
     private let isTraining: Bool
     /// 训练会话状态：观察训练日推进 / 交易笔数 / 完成态，驱动训练指示条与各 K 线图的右边界
     @ObservedObject private var trainer = TrainingSessionController.shared
+    /// 行情页 K 线买卖点账户筛选 / 模拟成交 / 交割单（任一变化即时刷新主图买卖点）
+    @ObservedObject private var chartAccountStore = MarketChartAccountStore.shared
+    @ObservedObject private var simStore = SimStore.shared
+    @ObservedObject private var statementStore = StatementStore.shared
 
     /// 是否处于训练态：入口参数开启且控制器确有会话（数据始终以控制器为准）
     private var trainingActive: Bool { isTraining && trainer.isActive }
     /// 透传给各 K 线图的右边界训练日（非训练态为 nil）
     private var trainingMaxDateValue: Int? { trainingActive ? trainer.trainingDate : nil }
+
+    /// 某标的在行情页所选账户下的买卖点信号（模拟成交 + 交割单合并；不看账户/训练态为空）
+    private func tradeSignals(for metaID: Int) -> [Int: SimTradeSignal] {
+        guard !trainingActive else { return [:] }
+        return SimTradeMarkBuilder.dailySignals(metaID: metaID,
+                                                selection: chartAccountStore.selection)
+    }
 
     init(item: MetaItem, isTraining: Bool = false,
          onOpenQuickPanel: @escaping () -> Void = {},
@@ -1274,6 +1285,8 @@ struct KlineDetailView: View {
                         trainingSignalMarks: trainingActive ? trainer.signalMarks : [:],
                         // 训练态：各格主图同样画出训练起始日竖轴（图表内部按本格周期聚合）
                         trainingStartDate: trainingActive ? trainer.startDate : nil,
+                        // 行情页所选账户买卖点（模拟成交 + 交割单，按本格周期聚合）
+                        tradeSignals: tradeSignals(for: item.id),
                         // 多周期联动范围框：所有 tile 共享开关；只有最右侧视图发布初始范围
                         rangeLinkEnabled: rangeLinkEnabled,
                         isRangeBaseTile: isRangeBaseTile,
@@ -1595,6 +1608,8 @@ struct KlineDetailView: View {
                        trainingSignalMarks: trainingActive ? trainer.signalMarks : [:],
                        // 训练态主图：训练起始日竖轴 + 顶部「起始 YYYYMMDD」标签（nil = 非训练态）
                        trainingStartDate: trainingActive ? trainer.startDate : nil,
+                       // 行情页所选账户买卖点（模拟成交 + 交割单）
+                       tradeSignals: tradeSignals(for: metaID ?? item.id),
                        onPeriodSwitch: linked ? { _ in } : { newPeriod in
                            // 切换周期后图表重建，固定光标随之失效，重置 pin
                            DebugLogger.shared.log("图表滑动切换周期: \(newPeriod.rawValue)")

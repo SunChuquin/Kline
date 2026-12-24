@@ -36,6 +36,9 @@ struct MarketLayoutBView: View {
     /// 形态渲染，保证 iPad 首帧与既有 UITest 场景完全一致（与自选 B 同一范式）
     @State private var availableWidth: CGFloat = 0
 
+    /// K 线买卖点账户单选弹窗
+    @ObservedObject private var chartAccountRouter = MarketChartAccountRouter.shared
+
     /// 紧凑宽度形态（可用宽 < 600，iPhone 竖屏 414 命中）：侧栏展开为全屏页面，工作区占满整页
     private var isCompact: Bool {
         CompactWidth.isCompact(availableWidth)
@@ -65,6 +68,12 @@ struct MarketLayoutBView: View {
             // 页面级稳定坐标系：侧栏跟手拖动期间工作区随侧栏宽变化而移动，
             // 手势位移必须基于页面坐标换算，避免列表局部坐标系位移造成反馈抖动
             .coordinateSpace(name: MarketPageCoordinate.name)
+            .overlay {
+                if chartAccountRouter.isPickerPresented {
+                    MarketChartAccountPickerOverlay(onClose: { chartAccountRouter.close() })
+                        .transition(.opacity)
+                }
+            }
             .onChange(of: isCompact) { compact in
                 // 旋转跨过 600 阈值（竖屏 ↔ 横屏）：紧凑全屏侧栏随紧凑态消失，
                 // 复位开关避免转回窄屏时残留展开
@@ -78,6 +87,7 @@ struct MarketLayoutBView: View {
                     favoritesModel.toggleEditingMode()
                 }
             }
+            .onDisappear { chartAccountRouter.close() }
         }
     }
 
@@ -564,6 +574,12 @@ private struct MarketWorkspaceBar: View {
         return "\(count) 只"
     }
 
+    /// 紧凑宽且自选公式分组（工具条按钮最多）时隐藏数量，给账户筛选按钮让位；其余形态保持原样
+    private var showsCount: Bool {
+        if isCompact && isFavoritesMode && favoritesModel.currentGroup.kind == .formula { return false }
+        return true
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             if isCompact {
@@ -573,11 +589,14 @@ private struct MarketWorkspaceBar: View {
                     .font(.system(size: 16, weight: .bold))
                     .lineLimit(1)
             }
-            Text(countText)
-                .font(.system(size: 11.5))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
+            if showsCount {
+                Text(countText)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(AppColors.textSecondary)
+                    .lineLimit(1)
+            }
             Spacer(minLength: 8)
+            MarketChartAccountButton()
             if isFavoritesMode {
                 favoritesToolbar
             } else {

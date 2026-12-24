@@ -269,6 +269,8 @@ struct SimTopBarWidget: View {
                 }
             }
         }
+        // 交割单入口不依赖布局 JSON 配置，所有已有配置都会直接显示
+        SimStatementEntryButton { model.showStatementFills = true }
     }
 
     /// 账户下拉 chip（C 顶部条同款：列出「全部账户汇总」+ 各可用账户）
@@ -502,6 +504,7 @@ struct SimModuleToolbarWidget: View {
     @ViewBuilder
     private var entryGroup: some View {
         SimCondEntryWidget(model: model)
+        SimStatementEntryButton { model.showStatementFills = true }
         SimStrategyFormulaEntryButton { model.showStrategyFormulas = true }
         SimTrainingRecordEntryButton { model.showTrainingRecords = true }
     }

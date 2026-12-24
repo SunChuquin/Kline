@@ -123,8 +123,28 @@ extension KlineChartView {
                         gaps: mainMirrored ? mirroredGaps : computation.gaps, sliceStart: startIndex,
                         latest: mirroredLatest,
                         syntheticBar: syntheticBar, dimFromIndex: dimFromLocal,
-                        signalMarks: periodSignalMarks, trainingStartDate: periodTrainingStartDate)
+                        signalMarks: periodSignalMarks,
+                        trainingStartDate: periodTrainingStartDate,
+                        tradeSignals: periodTradeSignals)
             .equatable()
+    }
+
+    /// 行情页账户买卖点按「当前周期」聚合后的信号表（key = 本周期 K 线的 date）。
+    /// 日频成交日（YYYYMMDD）落入某根 K 线周期范围即合并到该 K 线上；同一天/同一根既有买又有卖时两者都保留。
+    private var periodTradeSignals: [Int: SimTradeSignal] {
+        guard !tradeSignals.isEmpty else { return [:] }
+        var result: [Int: SimTradeSignal] = [:]
+        for bar in slice {
+            let (start, end) = KlinePeriod.periodDateRange(period, date: bar.date)
+            var signal = SimTradeSignal()
+            for (day, s) in tradeSignals where day >= start && day <= end {
+                if s.hasBuy { signal.hasBuy = true }
+                if s.hasSell { signal.hasSell = true }
+                if signal.hasBuy && signal.hasSell { break }
+            }
+            if !signal.isEmpty { result[bar.date] = signal }
+        }
+        return result
     }
 
     /// 训练信号按「当前周期」聚合后的标记表（key = 本周期 K 线的 date）。

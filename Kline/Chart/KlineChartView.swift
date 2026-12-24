@@ -104,6 +104,9 @@ struct KlineChartView: View {
     /// 训练起始日（YYYYMMDD；nil = 非训练态）：主图上画一条固定虚线竖轴 + 顶部日期标签，
     /// 标出本次训练区间的左端（右端即图表右缘的训练当前日），周/月等周期会聚合到包含该日的那根 K 线
     let trainingStartDate: Int?
+    /// 行情页所选账户的买卖点信号（key = 成交日 YYYYMMDD）：B 买 / S 卖，主图按当前周期聚合绘制；
+    /// 「不看账户」时为空
+    let tradeSignals: [Int: SimTradeSignal]
     /// 第一副图左右滑动切换周期（传入更大/更小级别周期，由外层决定是否应用）
     let onPeriodSwitch: ((KlinePeriod) -> Void)?
     /// 当前周期后台预计算全部完成后的回调（用于外层继续预计算其它未计算周期）
@@ -270,6 +273,7 @@ struct KlineChartView: View {
          trainingMaxDate: Int? = nil,
          trainingSignalMarks: [Int: TrainSignalMark] = [:],
          trainingStartDate: Int? = nil,
+         tradeSignals: [Int: SimTradeSignal] = [:],
          onPeriodSwitch: ((KlinePeriod) -> Void)? = nil,
          onPeriodPrefetched: ((KlinePeriod) -> Void)? = nil,
          onSwitchItem: ((Int) -> Void)? = nil,
@@ -303,6 +307,7 @@ struct KlineChartView: View {
         self.trainingMaxDate = trainingMaxDate
         self.trainingSignalMarks = trainingSignalMarks
         self.trainingStartDate = trainingStartDate
+        self.tradeSignals = tradeSignals
         self.onPeriodSwitch = onPeriodSwitch
         self.onPeriodPrefetched = onPeriodPrefetched
         self.onSwitchItem = onSwitchItem
@@ -1414,6 +1419,8 @@ struct MainChartCanvas: View, Equatable {
     var signalMarks: [Int: TrainSignalMark] = [:]
     /// 训练起始日（YYYYMMDD）：命中可见切片时画一条虚线竖轴 + 顶部日期标签，标出训练区间左端
     var trainingStartDate: Int? = nil
+    /// 行情页所选账户的买卖点信号（key = 成交日 YYYYMMDD）：买 B 红、卖 S 绿，画在 K 线上下方
+    var tradeSignals: [Int: SimTradeSignal] = [:]
 
     var body: some View {
         Canvas { ctx, size in
@@ -1461,6 +1468,9 @@ struct MainChartCanvas: View, Equatable {
                 ctx.stroke(p, with: .color(lineColor),
                            style: StrokeStyle(lineWidth: 0.5, dash: [12, 6]))
             }
+
+            // 账户买卖点（B 买红 / S 卖绿）：画在 K 线上下方
+            drawTradeSignals(ctx, w: w, h: h)
 
             // 训练态买卖信号（B/S/T）画在最上层，避免被 K 线 / 指标曲线遮挡
             drawSignalMarks(ctx, w: w, h: h)
@@ -1529,6 +1539,42 @@ struct MainChartCanvas: View, Equatable {
     /// 手动下单信号色（蓝）/ 条件单触发信号色（橙）：均避开 K 线红绿，深浅色主题下都可读
     static let signalManualColor = Color(red: 0.20, green: 0.45, blue: 0.90)
     static let signalCondColor = Color(red: 0.95, green: 0.55, blue: 0.10)
+
+    /// 行情页账户买卖点：买 B 画在 K 线下方（红），卖 S 画在 K 线上方（绿）
+    private func drawTradeSignals(_ ctx: GraphicsContext, w: CGFloat, h: CGFloat) {
+        guard !tradeSignals.isEmpty else { return }
+        let radius: CGFloat = 6.5
+        let minCenterY = radius
+        let maxCenterY = max(h - radius, radius)
+        for (index, bar) in slice.enumerated() {
+            guard let signal = tradeSignals[bar.date] else { continue }
+            let x = (CGFloat(index) + 0.5) * candleSpacing
+            guard x >= -radius, x <= w + radius else { continue }
+            if signal.hasBuy {
+                let edgeY = yPos(bar.low, h: h)
+                let centerY = min(max(edgeY + radius + 2, minCenterY), maxCenterY)
+                drawTradeBadge(ctx, text: "B", color: AppColors.marketUp,
+                               center: CGPoint(x: x, y: centerY), radius: radius)
+            }
+            if signal.hasSell {
+                let edgeY = yPos(bar.high, h: h)
+                let centerY = min(max(edgeY - radius - 2, minCenterY), maxCenterY)
+                drawTradeBadge(ctx, text: "S", color: AppColors.marketDown,
+                               center: CGPoint(x: x, y: centerY), radius: radius)
+            }
+        }
+    }
+
+    private func drawTradeBadge(_ ctx: GraphicsContext, text: String, color: Color,
+                                center: CGPoint, radius: CGFloat) {
+        let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                            width: radius * 2, height: radius * 2))
+        ctx.fill(circle, with: .color(color))
+        let resolved = ctx.resolve(Text(text)
+            .font(.system(size: 9, weight: .heavy))
+            .foregroundColor(.white))
+        ctx.draw(resolved, at: center, anchor: .center)
+    }
 
     /// 跳空缺口：使用预计算的缺口列表，仅绘制位于当前可见区间内的缺口。
     /// - 关闭"缺口回补后消失"（默认）：已回补的缺口延长到回补K线位置即截止，保留形成到截止区域

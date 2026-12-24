@@ -59,6 +59,8 @@ final class SimulationPageModel: ObservableObject {
     @Published var showStrategyFormulas = false
     /// 「训练记录」管理页开合
     @Published var showTrainingRecords = false
+    /// 「交割单」管理页开合（手动填写 / 导入历史成交记录）
+    @Published var showStatementFills = false
     /// 新建账户弹窗
     @Published var showCreateAccount = false
     @Published var newAccountName = ""

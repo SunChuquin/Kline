@@ -52,6 +52,9 @@ struct SimulationView: View {
         // 内容延伸到物理屏幕底边 + 背景铺满（避免底部露出下层导航栏）
         .background(AppColors.pageBackground.ignoresSafeArea())
         .ignoresSafeArea(.container, edges: .bottom)
+        .fullScreenCover(isPresented: $model.showStatementFills) {
+            StatementFillsView(onClose: { model.showStatementFills = false })
+        }
         .onAppear {
             // 注册内置默认（幂等）后按需重载：沙盒 Documents/Layouts/simulation.json 变化即时生效
             PageLayoutConfigStore.shared.registerBuiltInDefaults(
