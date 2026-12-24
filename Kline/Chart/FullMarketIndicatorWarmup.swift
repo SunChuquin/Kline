@@ -89,6 +89,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         let totalTasks = metas.count * periods.count
         total = totalTasks
         completed = 0
+        Self.resetMetricsFile()
 
         guard totalTasks > 0 else {
             trace("[FullWarmup] 跳过：全市场标的为空")
@@ -96,19 +97,36 @@ final class FullMarketIndicatorWarmup: ObservableObject {
             return
         }
 
+        let startDataVersion = db.dataVersion
+        let datasetFP = IndicatorDiskCache.computeDatasetFingerprint()
+        let configFPs = IndicatorDiskCache.currentConfigFingerprints(periods: periods)
+
+        // 1) 沙盒磁盘缓存命中（每周主库更新 / 增量库变化 / 指标配置变化会因指纹不匹配自动失效）
+        if cache.hasCompleteDiskCache(for: metas, periods: periods, configFingerprints: configFPs) {
+            trace(String(
+                format: "[FullWarmup] 命中沙盒磁盘缓存：跳过全量计算（%d 只 × %d 周期 = %d 条，dataset=%@）",
+                metas.count, periods.count, totalTasks, datasetFP))
+            finishEmpty()
+            return
+        }
+
+        // 2) 未命中：逐条计算并落盘；本轮不把曲线留在内存（内存只保留 LRU 少量）
+        let diskEnabled = cache.beginDiskWarmup(datasetFingerprint: datasetFP, configFingerprints: configFPs)
         let tStart = CFAbsoluteTimeGetCurrent()
         let memStart = Self.residentMemoryMB()
-        let fpSummary = periods.map {
-            "\($0.rawValue)=\(KlineChartView.currentConfigFingerprint(period: $0).hashValue & 0xFFFF)"
+        let fpSummary = periods.map { p -> String in
+            let h = (configFPs[p.rawValue]?.hashValue ?? 0) & 0xFFFF
+            return "\(p.rawValue)=\(h)"
         }.joined(separator: " ")
-        Self.resetMetricsFile()
         trace(String(
-            format: "[FullWarmup] 开始：标的=%@ 只 × 周期=%d = %d 任务；内存=%.1fMB；配置指纹[%@]",
-            "\(metas.count)", periods.count, totalTasks, memStart, fpSummary))
+            format: "[FullWarmup] 开始：标的=%@ 只 × 周期=%d = %d 任务；内存=%.1fMB；写盘=%@；配置[%@]",
+            "\(metas.count)", periods.count, totalTasks, memStart,
+            diskEnabled ? "是" : "否（失败，仅本次内存无持久化）", fpSummary))
 
         var failures = 0
         var skippedEmpty = 0
         var aborted = false
+        var diskWriteFailed = false
         var lastLogAt = tStart
         // 分周期统计
         var periodCount: [KlinePeriod: Int] = [:]
@@ -116,14 +134,21 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         var periodFetchMs: [KlinePeriod: Double] = [:]
         var periodCommitMs: [KlinePeriod: Double] = [:]
 
-        outerLoop: for (index, meta) in metas.enumerated() {
+        outerLoop: for meta in metas {
             for period in periods {
                 if Task.isCancelled {
                     aborted = true
                     break outerLoop
                 }
+                // 数据版本变化（增量库热重载 / 主库替换）→ 立即中止，避免写入混合新旧数据的缓存
+                if DatabaseManager.shared.dataVersion != startDataVersion {
+                    trace("[FullWarmup] 数据版本变化(\(startDataVersion)→\(DatabaseManager.shared.dataVersion))，中止本轮预热")
+                    aborted = true
+                    break outerLoop
+                }
                 let fp = KlineChartView.currentConfigFingerprint(period: period)
-                let entry = cache.warmupEntry(for: meta.id, period: period)
+                // 独立 Entry：落盘后即释放，不常驻内存
+                let entry = ChartCacheStore.Entry()
 
                 // 取数（后台线程；dbQueue 串行执行 SQLite 查询）
                 let tFetch0 = CFAbsoluteTimeGetCurrent()
@@ -132,47 +157,54 @@ final class FullMarketIndicatorWarmup: ObservableObject {
 
                 var evalMs = 0.0
                 var commitMs = 0.0
+                var computedOK = false
 
                 if data.isEmpty {
                     skippedEmpty += 1
-                    entry.isPrefetching = false
+                    entry.configFingerprint = fp
+                    entry.prefetchDone = false
+                    computedOK = true
                 } else {
-                    cache.invalidateIfConfigChanged(metaId: meta.id, period: period,
-                                                    currentFingerprint: fp)
-                    let alreadyDone = entry.prefetchDone
-                        && entry.configFingerprint == fp
-                        && entry.bgCoverageEnd >= data.count - 1
-                    if !alreadyDone {
-                        entry.isPrefetching = true
-                        if let req = KlineChartView.makeFullRequest(data: data, period: period) {
-                            let tEval0 = CFAbsoluteTimeGetCurrent()
-                            let result = await Self.evaluateAsync(req)
-                            evalMs = (CFAbsoluteTimeGetCurrent() - tEval0) * 1000
-                            let failed = Self.looksFailed(req: req, result: result)
-                            if failed {
-                                failures += 1
-                                if failures <= 5 {
-                                    trace("[FullWarmup] 求值失败示例 meta=\(meta.code) \(meta.name) period=\(period.rawValue) bars=\(data.count)")
-                                }
-                                entry.isPrefetching = false
-                            } else {
-                                let tCommit0 = CFAbsoluteTimeGetCurrent()
-                                KlineChartView.commitToCache(req, result, entry: entry,
-                                                             data: data, fingerprint: fp, period: period)
-                                entry.prefetchDone = true
-                                entry.isPrefetching = false
-                                commitMs = (CFAbsoluteTimeGetCurrent() - tCommit0) * 1000
-                            }
-                        } else {
+                    entry.configFingerprint = fp
+                    entry.isPrefetching = true
+                    if let req = KlineChartView.makeFullRequest(data: data, period: period) {
+                        let tEval0 = CFAbsoluteTimeGetCurrent()
+                        let result = await Self.evaluateAsync(req)
+                        evalMs = (CFAbsoluteTimeGetCurrent() - tEval0) * 1000
+                        let failed = Self.looksFailed(req: req, result: result)
+                        if failed {
                             failures += 1
+                            if failures <= 5 {
+                                trace("[FullWarmup] 求值失败示例 meta=\(meta.code) \(meta.name) period=\(period.rawValue) bars=\(data.count)")
+                            }
                             entry.isPrefetching = false
+                        } else {
+                            let tCommit0 = CFAbsoluteTimeGetCurrent()
+                            KlineChartView.commitToCache(req, result, entry: entry,
+                                                         data: data, fingerprint: fp, period: period)
+                            entry.prefetchDone = true
+                            entry.isPrefetching = false
+                            commitMs = (CFAbsoluteTimeGetCurrent() - tCommit0) * 1000
+                            computedOK = true
                         }
+                    } else {
+                        failures += 1
+                        entry.isPrefetching = false
+                    }
+                }
+
+                if computedOK && diskEnabled {
+                    if !cache.appendDiskWarmupEntry(entry, metaId: meta.id, period: period) {
+                        diskWriteFailed = true
+                        trace("[FullWarmup] 落盘失败，中止预热：meta=\(meta.code) period=\(period.rawValue)")
+                        aborted = true
+                        break outerLoop
                     }
                 }
 
                 completed += 1
                 let ratio = Double(completed) / Double(totalTasks)
-                if progress != ratio { progress = ratio}
+                progress = ratio
 
                 periodCount[period, default: 0] += 1
                 periodFetchMs[period, default: 0] += fetchMs
@@ -192,11 +224,11 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                     let mem = Self.residentMemoryMB()
                     let eta = max(0, elapsed / Double(completed) * Double(totalTasks - completed))
                     trace(String(
-                        format: "[FullWarmup] 进度 %d/%d (%.1f%%) meta=%@/%@ period=%@ bars=%d | 用时 %.1fs 平均 %.0fms/任务 %.2f任务/s ETA %.0fs | 内存 %.0fMB (+%.0f) 缓存条目 %d 失败 %d 空 %d",
+                        format: "[FullWarmup] 进度 %d/%d (%.1f%%) meta=%@/%@ period=%@ bars=%d | 用时 %.1fs 平均 %.0fms/任务 %.2f任务/s ETA %.0fs | 内存 %.0fMB (+%.0f) 已落盘 %d 失败 %d 空 %d",
                         completed, totalTasks, ratio * 100,
                         meta.code, meta.name, period.rawValue, data.count,
                         elapsed, avgMs, rate, eta,
-                        mem, mem - memStart, cache.entryCount,
+                        mem, mem - memStart, cache.totalEntryCount,
                         failures, skippedEmpty))
                 }
 
@@ -213,7 +245,24 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                     }
                 }
                 await Task.yield()
-                _ = index
+            }
+        }
+
+        // 落盘前最后复核：数据/指标配置未发生变化，且无失败才写 manifest 生效
+        let finalDataVersion = DatabaseManager.shared.dataVersion
+        let finalDatasetFP = IndicatorDiskCache.computeDatasetFingerprint()
+        let finalConfigFPs = IndicatorDiskCache.currentConfigFingerprints(periods: periods)
+        let cacheStillValid = finalDataVersion == startDataVersion
+            && finalDatasetFP == datasetFP
+            && finalConfigFPs == configFPs
+        var diskPersisted = false
+        if !aborted && failures == 0 && cacheStillValid && diskEnabled {
+            diskPersisted = cache.finishDiskWarmup()
+            if !diskPersisted { diskWriteFailed = true }
+        } else {
+            cache.cancelDiskWarmup()
+            if !aborted && failures == 0 && !cacheStillValid {
+                trace("[FullWarmup] 预热期间数据或指标配置变化，放弃写入磁盘缓存")
             }
         }
 
@@ -230,13 +279,15 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                                      p.rawValue, c, fetchAvg, evalAvg, commitAvg))
         }
         trace(String(
-            format: "[FullWarmup] %@：%d/%d 完成（%.1f%%）用时 %.1fs 平均 %.0fms/任务 %.2f任务/s | 内存 %.1f→%.1fMB (+%.1f) 缓存条目 %d 失败 %d 空 %d | %@",
+            format: "[FullWarmup] %@：%d/%d 完成（%.1f%%）用时 %.1fs 平均 %.0fms/任务 %.2f任务/s | 内存 %.1f→%.1fMB (+%.1f) 落盘=%@ 磁盘条目 %d 失败 %d 空 %d 写盘失败=%@ | %@",
             aborted ? "中止" : "完成",
             completed, totalTasks, Double(completed) / Double(totalTasks) * 100,
             elapsed, elapsed / Double(max(completed, 1)) * 1000,
             Double(completed) / max(elapsed, 0.001),
             memStart, memEnd, memEnd - memStart,
-            cache.entryCount, failures, skippedEmpty,
+            diskPersisted ? "成功" : "未写入",
+            cache.totalEntryCount, failures, skippedEmpty,
+            diskWriteFailed ? "是" : "否",
             statsLines.joined(separator: " ; ")))
 
         // 进度条先停在 100% 一小段时间再隐藏

@@ -43,15 +43,20 @@ final class ChartCacheStore {
     private var entries: [CacheKey: Entry] = [:]
     /// 标的 LRU 顺序（最近使用的在末尾）
     private var metaOrder: [Int] = []
-    /// 全市场缓存实验：LRU 上限放大到可容纳全市场标的（避免启动全量预热时互相淘汰）
-    private let maxMetaCount = 10_000
+    /// 内存 LRU 上限：全量结果落盘后按需读盘，内存只保留少量最近使用的标的
+    private let maxMetaCount = 12
 
-    /// 获取 (标的, 周期) 的缓存条目（不存在则创建），并更新标的 LRU
+    /// 获取 (标的, 周期) 的缓存条目（不存在则先尝试沙盒磁盘缓存，再创建空条目），并更新标的 LRU
     func entry(for metaId: Int, period: KlinePeriod) -> Entry {
         let key = CacheKey(metaId: metaId, period: period)
         let e: Entry
         if let existing = entries[key] {
             e = existing
+        } else if let diskEntry = IndicatorDiskCache.shared.loadEntry(
+            metaId: metaId, period: period,
+            currentFingerprint: KlineChartView.currentConfigFingerprint(period: period)) {
+            entries[key] = diskEntry
+            e = diskEntry
         } else {
             e = Entry()
             entries[key] = e
@@ -60,7 +65,7 @@ final class ChartCacheStore {
         return e
     }
 
-    /// 预热专用：获取/创建缓存条目但不更新 LRU（避免全市场预热时反复 O(n) 调整顺序）
+    /// 预热专用：获取/创建缓存条目但不更新 LRU（保留兼容）
     func warmupEntry(for metaId: Int, period: KlinePeriod) -> Entry {
         let key = CacheKey(metaId: metaId, period: period)
         if let existing = entries[key] { return existing }
@@ -69,8 +74,11 @@ final class ChartCacheStore {
         return e
     }
 
-    /// 当前已缓存条目数（性能日志用）
+    /// 当前内存缓存条目数（性能日志用）
     var entryCount: Int { entries.count }
+
+    /// 内存 + 磁盘缓存条目数（性能日志用）
+    var totalEntryCount: Int { entries.count + IndicatorDiskCache.shared.storedEntryCount }
 
     /// 指标配置变化时，使该 (标的, 周期) 缓存失效：
     /// 若缓存所用指纹与当前配置不一致（旧配置残留），清掉「完成标记 / 覆盖末端 / 曲线」，
@@ -100,8 +108,46 @@ final class ChartCacheStore {
     }
 
     /// 清空全部缓存（数据源切换 / 底层行情数据整体更新时调用，防止旧配置曲线残留）
+    /// 同步清掉沙盒磁盘缓存，避免下次启动读到旧数据算出的曲线。
     func clearAll() {
         entries.removeAll()
         metaOrder.removeAll()
+        IndicatorDiskCache.shared.clearAll()
+    }
+
+    // MARK: - 全市场磁盘预热委托（供 FullMarketIndicatorWarmup 使用）
+
+    /// 校验磁盘 manifest 是否匹配当前数据/配置指纹
+    @discardableResult
+    func prepareDiskCache() -> Bool {
+        IndicatorDiskCache.shared.ensurePrepared()
+    }
+
+    /// 是否已有覆盖全市场 × 全周期的完整磁盘缓存
+    func hasCompleteDiskCache(for metas: [MetaItem], periods: [KlinePeriod],
+                              configFingerprints: [String: String]) -> Bool {
+        IndicatorDiskCache.shared.hasCompleteCache(for: metas, periods: periods,
+                                                   expectedConfigFingerprints: configFingerprints)
+    }
+
+    @discardableResult
+    func beginDiskWarmup(datasetFingerprint: String,
+                         configFingerprints: [String: String]) -> Bool {
+        IndicatorDiskCache.shared.beginWarmup(datasetFingerprint: datasetFingerprint,
+                                              configFingerprints: configFingerprints)
+    }
+
+    @discardableResult
+    func appendDiskWarmupEntry(_ entry: Entry, metaId: Int, period: KlinePeriod) -> Bool {
+        IndicatorDiskCache.shared.appendEntry(entry, metaId: metaId, period: period)
+    }
+
+    @discardableResult
+    func finishDiskWarmup() -> Bool {
+        IndicatorDiskCache.shared.finishWarmup()
+    }
+
+    func cancelDiskWarmup() {
+        IndicatorDiskCache.shared.cancelWarmup()
     }
 }
