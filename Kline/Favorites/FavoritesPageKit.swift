@@ -140,11 +140,9 @@ final class FavoritesPageModel: ObservableObject {
 
     // MARK: - 派生数据（与改造前 FavoritesView 的计算属性等价）
 
-    /// Tab 列表（0 = "全部"虚拟分组，其后 = 各非隐藏真实分组）
+    /// Tab 列表：内置四项（我的自选 / 我的指数 / 当前持仓 / 历史持仓）+ 其余非隐藏自建 / 公式分组
     var tabs: [FavoritesGroup] {
-        var out: [FavoritesGroup] = [fav.allGroup]
-        out.append(contentsOf: fav.visibleGroups)
-        return out
+        fav.sidebarGroups
     }
 
     /// 表格冻结列数（「行情表设置」面板可配置：第 1 列恒冻结，第 2/3 列可开关；范围 1~3）
@@ -156,7 +154,7 @@ final class FavoritesPageModel: ObservableObject {
     var currentGroup: FavoritesGroup {
         let gid = fav.selectedGroupID
         if let g = tabs.first(where: { $0.id == gid }) { return g }
-        return tabs.first ?? fav.allGroup
+        return tabs.first ?? fav.myStocksGroup
     }
 
     /// 当前分组内的标的
@@ -501,7 +499,8 @@ final class FavoritesPageModel: ObservableObject {
 
     /// 当前是否处于「手动分组编辑态列表」语境（该语境的面板额外给「从该分组移除」）
     var isManualEditingList: Bool {
-        showEditingMode && currentGroup.kind == .manual && currentGroup.id != fav.allGroup.id
+        showEditingMode && currentGroup.kind == .manual
+            && !FavoritesStore.isVirtualGroupID(currentGroup.id)
     }
 
     /// 自选页上下文：当前分组 + 非行情页
@@ -525,11 +524,11 @@ final class FavoritesPageModel: ObservableObject {
         let meta = target.meta
         guard let gid = target.groupID else { return [] }
         let group = fav.groups.first(where: { $0.id == gid })
-        let isAllGroup = gid == fav.allGroup.id
+        let isVirtual = FavoritesStore.isVirtualGroupID(gid)
         var items: [FavoritesRowMenuItem] = []
 
-        // 固顶：手动分组与公式分组都可固顶（纯显示层，与公式刷新结果无关）；「全部」虚拟组无实体 → 不出现
-        if !isAllGroup, group != nil {
+        // 固顶：手动分组与公式分组都可固顶（纯显示层，与公式刷新结果无关）；虚拟分组无实体 → 不出现
+        if !isVirtual, group != nil {
             let pinned = fav.isPinned(groupID: gid, metaID: meta.id)
             items.append(FavoritesRowMenuItem(action: .togglePin,
                                               title: pinned ? "取消固顶" : "固顶",
@@ -537,7 +536,7 @@ final class FavoritesPageModel: ObservableObject {
         }
 
         // 移到最前 / 最后：仅手动实体分组且当前无页面级排序规则才可用
-        if !isAllGroup, let group = group {
+        if !isVirtual, let group = group {
             let sortRule = colCfg.sortRule(for: .favorites)
             var blockReason: String?
             if group.kind == .formula {
@@ -594,15 +593,22 @@ final class FavoritesPageModel: ObservableObject {
                                           reason: canAlert ? nil : "请先在模拟页创建账户"))
 
         // 编辑态：仅从该分组移除（保留其它分组里的自选）
-        if includeRemoveFromGroup, !isAllGroup, group?.kind == .manual {
+        if includeRemoveFromGroup, !isVirtual, group?.kind == .manual {
             items.append(FavoritesRowMenuItem(action: .removeFromGroup, title: "从该分组移除",
                                               icon: "trash", destructive: true))
         }
 
-        // 取消自选：公式分组成员由公式决定，故不出现；手动分组与「全部」组都有
-        if isAllGroup || group?.kind == .manual {
-            items.append(FavoritesRowMenuItem(action: .toggleFavorite, title: "取消自选",
-                                              icon: "star.slash", destructive: true))
+        // 取消自选 / 加自选：公式分组成员由公式决定，故不出现；
+        // 手动分组与虚拟自选分组（我的自选 / 我的指数 / 持仓）都有（持仓组内未自选的显示「加自选」）
+        if isVirtual || group?.kind == .manual {
+            let favorited = fav.isFavorited(meta.id)
+            if FavoritesStore.isHoldingsGroupID(gid), !favorited {
+                items.append(FavoritesRowMenuItem(action: .toggleFavorite, title: "加自选",
+                                                  icon: "star"))
+            } else {
+                items.append(FavoritesRowMenuItem(action: .toggleFavorite, title: "取消自选",
+                                                  icon: "star.slash", destructive: true))
+            }
         }
         return items
     }
@@ -639,8 +645,10 @@ final class FavoritesPageModel: ObservableObject {
 
     // MARK: - 批量编辑（多选 + 底部批量条）
 
-    /// 当前分组是否「全部」虚拟组（无实体：固顶 / 移到分组不适用，移出即「取消自选」）
-    private var isAllGroupSelected: Bool { currentGroup.id == fav.allGroup.id }
+    /// 当前分组是否内置虚拟组（无实体：固顶 / 移到分组不适用，移出即取消自选）
+    private var isVirtualGroupSelected: Bool {
+        FavoritesStore.isVirtualGroupID(currentGroup.id)
+    }
 
     /// 进入 / 退出编辑态：退出时清空多选（避免残留选择在下次进入时命中"看不见的行"）
     func toggleEditingMode() {
@@ -675,25 +683,27 @@ final class FavoritesPageModel: ObservableObject {
     ///
     /// - 手动分组：10 项全可用
     /// - 公式分组：移出 / 移到分组 置灰（原因「顺序由公式计算得到」，拖拽排序同样不提供）
-    /// - 「全部」虚拟组：只保留 取消自选 / 备注 / 预警 / 全选 / 取消全选（固顶与移到分组不出现）
+    /// - 虚拟自选分组（我的自选 / 我的指数）：只保留 取消自选 / 备注 / 预警 / 全选 / 取消全选
+    /// - 虚拟持仓分组（当前持仓 / 历史持仓）：移出置灰（成员由模拟交易自动生成）
     func batchBarItems() -> [FavoritesBatchItem] {
-        let isAll = isAllGroupSelected
+        let isVirtual = isVirtualGroupSelected
+        let isHoldings = FavoritesStore.isHoldingsGroupID(currentGroup.id)
         let isFormula = currentGroup.kind == .formula
         let hasSelection = !batchSelection.isEmpty
-        let formulaReason = isFormula ? "顺序由公式计算得到" : nil
+        let removeReason = isFormula ? "顺序由公式计算得到" : (isHoldings ? "持仓由模拟交易自动生成" : nil)
         let hasAccount = FavoritesAlertKit.accountID != nil
         var items: [FavoritesBatchItem] = []
 
         items.append(FavoritesBatchItem(action: .removeFromGroup,
-                                        title: isAll ? "取消自选" : "移出",
+                                        title: isVirtual ? "取消自选" : "移出",
                                         icon: "folder.badge.minus",
-                                        enabled: hasSelection && !isFormula,
-                                        reason: formulaReason))
-        if !isAll {
+                                        enabled: hasSelection && !isFormula && !isHoldings,
+                                        reason: removeReason))
+        if !isVirtual {
             items.append(FavoritesBatchItem(action: .moveToGroup, title: "移到分组",
                                             icon: "folder.badge.plus",
                                             enabled: hasSelection && !isFormula,
-                                            reason: formulaReason))
+                                            reason: isFormula ? "顺序由公式计算得到" : nil))
             items.append(FavoritesBatchItem(action: .pin, title: "固顶",
                                             icon: "pin", enabled: hasSelection))
             items.append(FavoritesBatchItem(action: .unpin, title: "取消固顶",
@@ -729,11 +739,15 @@ final class FavoritesPageModel: ObservableObject {
 
         case .removeFromGroup:
             let gid = currentGroup.id
-            for meta in batchSelectedMetas() {
-                if gid == fav.allGroup.id {
-                    // 「全部」虚拟组：取消自选 = 从所有手动分组移除
-                    fav.toggleFavorite(meta.id)
-                } else {
+            if FavoritesStore.isVirtualGroupID(gid) {
+                // 虚拟分组无实体可移出：我的自选 / 我的指数 = 取消自选；持仓分组不支持移出（按钮已禁用）
+                if !FavoritesStore.isHoldingsGroupID(gid) {
+                    for meta in batchSelectedMetas() where fav.isFavorited(meta.id) {
+                        fav.toggleFavorite(meta.id)
+                    }
+                }
+            } else {
+                for meta in batchSelectedMetas() {
                     fav.removeFromGroup(id: gid, metaID: meta.id)
                 }
             }
@@ -769,8 +783,8 @@ final class FavoritesPageModel: ObservableObject {
         let gid = currentGroup.id
         for meta in batchSelectedMetas() {
             fav.addToGroup(id: target.id, metaID: meta.id)
-            // 当前组为「全部」虚拟组时没有实体可移除，只做加入
-            if gid != fav.allGroup.id { fav.removeFromGroup(id: gid, metaID: meta.id) }
+            // 当前组为虚拟组（含「全部」/ 自选四项）时没有实体可移除，只做加入
+            if !FavoritesStore.isVirtualGroupID(gid) { fav.removeFromGroup(id: gid, metaID: meta.id) }
         }
         finishBatch()
     }
@@ -795,7 +809,7 @@ final class FavoritesPageModel: ObservableObject {
     /// 用 `isPinned` 先判方向，保证「固顶」不会把已固顶项反向取消（反之亦然）
     private func setBatchPinned(_ pinned: Bool) {
         let gid = currentGroup.id
-        guard gid != fav.allGroup.id else { return }
+        guard !FavoritesStore.isVirtualGroupID(gid) else { return }
         let selected = batchSelection
         for row in sortedRows where selected.contains(row.metaID) {
             if fav.isPinned(groupID: gid, metaID: row.metaID) != pinned {
@@ -877,11 +891,7 @@ struct FavoritesTableBody: View {
             if model.currentGroup.kind == .formula {
                 formulaGroupEmptyState
             } else {
-                MarketEmptyStateView(icon: "star.slash",
-                                     message: model.currentGroup.name == "全部"
-                                            ? "还没有自选股"
-                                            : "此分组暂无股票",
-                                     subtitle: "在行情页面长按股票行即可加自选，或点击右上角 + 新建分组")
+                emptyStateView
             }
         } else {
             VStack(spacing: 0) {
@@ -946,6 +956,36 @@ struct FavoritesTableBody: View {
         .accessibilityIdentifier("favorites.rowCard")
     }
 
+    /// 空态：按当前分组给对应文案（内置虚拟分组各有专属提示）
+    private var emptyStateView: some View {
+        let gid = model.currentGroup.id
+        let icon: String
+        let message: String
+        let subtitle: String
+        if gid == FavoritesStore.myIndicesGroupID {
+            icon = "chart.line.uptrend.xyaxis"
+            message = "还没有指数自选"
+            subtitle = "在行情页长按指数行即可加自选"
+        } else if gid == FavoritesStore.currentPositionsGroupID {
+            icon = "briefcase"
+            message = "当前没有持仓"
+            subtitle = "在模拟页买入后，持仓标的会自动出现在这里"
+        } else if gid == FavoritesStore.historicalPositionsGroupID {
+            icon = "clock.arrow.circlepath"
+            message = "暂无历史持仓"
+            subtitle = "清仓后的标的会自动归档到这里"
+        } else if gid == FavoritesStore.myStocksGroupID {
+            icon = "star.slash"
+            message = "还没有自选股"
+            subtitle = "在行情页面长按股票行即可加自选，或点击右上角 + 新建分组"
+        } else {
+            icon = "star.slash"
+            message = "此分组暂无股票"
+            subtitle = "在行情页面长按股票行即可加自选，或点击右上角 + 新建分组"
+        }
+        return MarketEmptyStateView(icon: icon, message: message, subtitle: subtitle)
+    }
+
     private var formulaGroupEmptyState: some View {
         let hasMatches = model.currentGroup.cachedMatches != nil
         return EmptyStateView(icon: "function",
@@ -987,9 +1027,9 @@ struct FavoritesManualEditingList: View {
 
     private var gid: UUID { model.currentGroup.id }
 
-    /// 拖拽排序可用性：仅手动实体分组
+    /// 拖拽排序可用性：仅手动实体分组（虚拟分组无实体）
     private var canReorder: Bool {
-        model.currentGroup.kind == .manual && gid != model.fav.allGroup.id
+        model.currentGroup.kind == .manual && !FavoritesStore.isVirtualGroupID(gid)
     }
 
     /// 编辑态行数据：分组原始顺序

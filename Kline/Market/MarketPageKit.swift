@@ -181,20 +181,19 @@ final class MarketPageModel: ObservableObject {
         }
     }
 
-    /// 侧栏「自选」分组列表：「全部」虚拟组 + 各非隐藏真实分组（与自选页分组口径一致）
+    /// 侧栏「自选」分组列表：内置四项（我的自选 / 我的指数 / 当前持仓 / 历史持仓）
+    /// 置顶 + 其余非隐藏自建 / 公式分组（与自选页分组口径一致）
     var favoriteGroups: [FavoritesGroup] {
-        var out: [FavoritesGroup] = [fav.allGroup]
-        out.append(contentsOf: fav.visibleGroups)
-        return out
+        fav.sidebarGroups
     }
 
-    /// 当前选中的自选分组（选中 id 失效 / 被隐藏时回退到「全部」）
+    /// 当前选中的自选分组（选中 id 失效 / 被隐藏时回退到首个分组，即「我的自选」）
     var currentFavoritesGroup: FavoritesGroup {
         let groups = favoriteGroups
         if let gid = fav.selectedGroupID, let g = groups.first(where: { $0.id == gid }) {
             return g
         }
-        return groups.first ?? fav.allGroup
+        return groups.first ?? fav.myStocksGroup
     }
 
     /// 某个一级分区下的二级条目（B 档侧栏用）
@@ -211,12 +210,18 @@ final class MarketPageModel: ObservableObject {
                 MarketTopMenuItem(field: .picker, title: p.rawValue, key: p.rawValue, badge: nil)
             }
         case .fav:
-            // 自选已并入行情页：分组列表直接复用 FavoritesStore（全部 + 非隐藏分组）
+            // 自选已并入行情页：侧栏固定四项（我的自选 / 我的指数 / 当前持仓 / 历史持仓）+ 其余非隐藏分组
             return favoriteGroups.map { g in
                 let count = fav.resolveMetaItems(groupID: g.id, allMeta: databaseManager.metaList).count
                 let icon: String
-                if g.id == fav.allGroup.id {
-                    icon = "tray.full.fill"
+                if g.id == FavoritesStore.myStocksGroupID {
+                    icon = "star.fill"
+                } else if g.id == FavoritesStore.myIndicesGroupID {
+                    icon = "chart.line.uptrend.xyaxis"
+                } else if g.id == FavoritesStore.currentPositionsGroupID {
+                    icon = "briefcase.fill"
+                } else if g.id == FavoritesStore.historicalPositionsGroupID {
+                    icon = "clock.arrow.circlepath"
                 } else {
                     icon = g.kind == .manual ? "folder.fill" : "function"
                 }

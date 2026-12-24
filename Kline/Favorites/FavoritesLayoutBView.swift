@@ -221,8 +221,12 @@ private struct FavoritesGroupRow: View {
             .fill(active ? AppColors.accent.opacity(0.12) : Color.clear))
     }
 
-    /// 分组图标：「全部」用托盘，自定义组用文件夹，公式组用函数符
+    /// 分组图标：内置虚拟分组各有专属图标，自定义组用文件夹，公式组用函数符
     private var iconName: String {
+        if group.id == FavoritesStore.myStocksGroupID { return "star.fill" }
+        if group.id == FavoritesStore.myIndicesGroupID { return "chart.line.uptrend.xyaxis" }
+        if group.id == FavoritesStore.currentPositionsGroupID { return "briefcase.fill" }
+        if group.id == FavoritesStore.historicalPositionsGroupID { return "clock.arrow.circlepath" }
         if group.id == model.fav.allGroup.id { return "tray.full.fill" }
         return group.kind == .manual ? "folder.fill" : "function"
     }

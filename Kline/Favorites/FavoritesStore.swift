@@ -139,19 +139,138 @@ final class FavoritesStore: ObservableObject {
     /// 内容恒为空、选中态与重启后的选中都会失配
     static let allGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000FF")!
 
+    /// 「我的自选」虚拟组 id：手工自选并集中的非指数标的
+    static let myStocksGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000F1")!
+    /// 「我的指数」虚拟组 id：手工自选并集中的指数标的（沪深京指数 / 扩展行情指数）
+    static let myIndicesGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000F2")!
+    /// 「当前持仓」虚拟组 id：模拟交易全部账户当前有持仓（qty > 0）的标的
+    static let currentPositionsGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000F3")!
+    /// 「历史持仓」虚拟组 id：曾有买入成交、但当前已清仓的标的（按成交记录 fills 推导）
+    static let historicalPositionsGroupID = UUID(uuidString: "00000000-0000-0000-0000-0000000000F4")!
+
+    /// 指数类型 meta.type 集合（我的指数口径，与行情页「ETF指数」一致）
+    static let indexMetaTypes: Set<String> = ["沪深京指数", "扩展行情指数"]
+
+    /// 是否内置虚拟分组（全部 / 我的自选 / 我的指数 / 当前持仓 / 历史持仓）：
+    /// 虚拟分组不在持久化的 `groups` 数组中，不能手动增删 / 固顶 / 组内重排。
+    static func isVirtualGroupID(_ id: UUID) -> Bool {
+        id == allGroupID || id == myStocksGroupID || id == myIndicesGroupID
+            || id == currentPositionsGroupID || id == historicalPositionsGroupID
+    }
+
+    /// 是否持仓类虚拟分组（当前持仓 / 历史持仓：成员由模拟交易自动衍生，不可手动增删）
+    static func isHoldingsGroupID(_ id: UUID) -> Bool {
+        id == currentPositionsGroupID || id == historicalPositionsGroupID
+    }
+
+    /// 旧默认手工分组名：侧栏由虚拟「我的自选 / 我的指数」替代，不再作为普通分组重复展示
+    static let legacyDefaultManualGroupName = "我的自选"
+
     /// 「全部」虚拟分组：所有 manual 分组的去重并集（不持久化，动态计算）
     var allGroup: FavoritesGroup {
-        var ids: [Int] = []
+        FavoritesGroup(id: Self.allGroupID, name: "全部", kind: .manual,
+                       manualMetaIDs: manualFavoriteIDsUnion(), formula: nil, formulaID: nil,
+                       cachedMatches: nil, updatedAt: nil, isHidden: false)
+    }
+
+    /// 「我的自选」虚拟分组兜底壳（成员请用 `resolveMetaItems` 取）
+    var myStocksGroup: FavoritesGroup {
+        FavoritesGroup(id: Self.myStocksGroupID, name: "我的自选", kind: .manual,
+                       manualMetaIDs: [], formula: nil, formulaID: nil,
+                       cachedMatches: nil, updatedAt: nil, isHidden: false)
+    }
+
+    /// 「我的指数」虚拟分组兜底壳
+    var myIndicesGroup: FavoritesGroup {
+        FavoritesGroup(id: Self.myIndicesGroupID, name: "我的指数", kind: .manual,
+                       manualMetaIDs: [], formula: nil, formulaID: nil,
+                       cachedMatches: nil, updatedAt: nil, isHidden: false)
+    }
+
+    /// 「当前持仓」虚拟分组兜底壳
+    var currentPositionsGroup: FavoritesGroup {
+        FavoritesGroup(id: Self.currentPositionsGroupID, name: "当前持仓", kind: .manual,
+                       manualMetaIDs: [], formula: nil, formulaID: nil,
+                       cachedMatches: nil, updatedAt: nil, isHidden: false)
+    }
+
+    /// 「历史持仓」虚拟分组兜底壳
+    var historicalPositionsGroup: FavoritesGroup {
+        FavoritesGroup(id: Self.historicalPositionsGroupID, name: "历史持仓", kind: .manual,
+                       manualMetaIDs: [], formula: nil, formulaID: nil,
+                       cachedMatches: nil, updatedAt: nil, isHidden: false)
+    }
+
+    /// 侧栏「自选」分区展示的分组列表：固定四项（我的自选 / 我的指数 / 当前持仓 / 历史持仓）
+    /// 置顶 + 其余非隐藏自建 / 公式分组（旧默认手工分组「我的自选」已由虚拟归类替代，不重复展示）。
+    var sidebarGroups: [FavoritesGroup] {
+        let all = DatabaseManager.shared.metaList
+        let unionIDs = manualFavoriteIDsUnion()
+        let stockIDs = myFavoriteIDs(unionIDs: unionIDs, indexType: false, allMeta: all)
+        let indexIDs = myFavoriteIDs(unionIDs: unionIDs, indexType: true, allMeta: all)
+        var out: [FavoritesGroup] = [
+            FavoritesGroup(id: Self.myStocksGroupID, name: "我的自选", kind: .manual,
+                           manualMetaIDs: stockIDs, formula: nil, formulaID: nil,
+                           cachedMatches: nil, updatedAt: nil, isHidden: false),
+            FavoritesGroup(id: Self.myIndicesGroupID, name: "我的指数", kind: .manual,
+                           manualMetaIDs: indexIDs, formula: nil, formulaID: nil,
+                           cachedMatches: nil, updatedAt: nil, isHidden: false),
+            FavoritesGroup(id: Self.currentPositionsGroupID, name: "当前持仓", kind: .manual,
+                           manualMetaIDs: currentHoldingMetaIDs(), formula: nil, formulaID: nil,
+                           cachedMatches: nil, updatedAt: nil, isHidden: false),
+            FavoritesGroup(id: Self.historicalPositionsGroupID, name: "历史持仓", kind: .manual,
+                           manualMetaIDs: historicalHoldingMetaIDs(), formula: nil, formulaID: nil,
+                           cachedMatches: nil, updatedAt: nil, isHidden: false)
+        ]
+        out.append(contentsOf: visibleGroups.filter { g in
+            !(g.kind == .manual && g.name == Self.legacyDefaultManualGroupName)
+        })
+        return out
+    }
+
+    /// 所有手工分组的自选并集（按分组顺序、组内顺序去重），即原「全部」虚拟组口径
+    func manualFavoriteIDsUnion() -> [Int] {
         var seen: Set<Int> = []
+        var ids: [Int] = []
         for g in groups where g.kind == .manual {
-            for m in g.manualMetaIDs where !seen.contains(m) {
-                seen.insert(m)
+            for m in g.manualMetaIDs where seen.insert(m).inserted {
                 ids.append(m)
             }
         }
-        return FavoritesGroup(id: Self.allGroupID, name: "全部", kind: .manual,
-                              manualMetaIDs: ids, formula: nil, formulaID: nil,
-                              cachedMatches: nil, updatedAt: nil, isHidden: false)
+        return ids
+    }
+
+    /// 手工自选按类型拆分（indexType == true → 我的指数；false → 我的自选）
+    private func myFavoriteIDs(unionIDs: [Int], indexType: Bool, allMeta: [MetaItem]) -> [Int] {
+        var typeByID: [Int: String] = [:]
+        typeByID.reserveCapacity(allMeta.count)
+        for m in allMeta { typeByID[m.id] = m.type }
+        return unionIDs.filter { id in
+            let isIndex = typeByID[id].map { Self.indexMetaTypes.contains($0) } ?? false
+            return isIndex == indexType
+        }
+    }
+
+    /// 当前持仓标的 id（模拟交易全部账户去重，qty > 0）
+    func currentHoldingMetaIDs() -> [Int] {
+        var seen = Set<Int>()
+        var out: [Int] = []
+        for p in SimStore.shared.positions where p.qty > 0 {
+            if seen.insert(p.metaID).inserted { out.append(p.metaID) }
+        }
+        return out
+    }
+
+    /// 历史持仓标的 id：曾有买入成交、但当前已清仓（按最近买入成交时间倒序）
+    func historicalHoldingMetaIDs() -> [Int] {
+        let current = Set(currentHoldingMetaIDs())
+        var lastBuyAt: [Int: Date] = [:]
+        for f in SimStore.shared.fills where f.direction == .buy {
+            guard !current.contains(f.metaID) else { continue }
+            if let prev = lastBuyAt[f.metaID], prev >= f.tradedAt { continue }
+            lastBuyAt[f.metaID] = f.tradedAt
+        }
+        return lastBuyAt.sorted { $0.value > $1.value }.map(\.key)
     }
 
     private let fm = FileManager.default
@@ -173,6 +292,8 @@ final class FavoritesStore: ObservableObject {
     private var pendingV5Root: FavoritesRootV5?
     /// 主库就绪订阅（仅在翻译表为空时挂一次）
     private var dbReadyCancellable: AnyCancellable?
+    /// 持仓 / 成交变化订阅（当前持仓 / 历史持仓分组实时刷新）
+    private var cancellables = Set<AnyCancellable>()
 
     // MARK: - Lifecycle
 
@@ -195,7 +316,8 @@ final class FavoritesStore: ObservableObject {
         } else {
             let def = FavoritesGroup.manual(name: "我的自选")
             groups = [def]
-            selectedGroupID = def.id
+            // 默认选中虚拟「我的自选」分组（侧栏固定四项之一）
+            selectedGroupID = Self.myStocksGroupID
             saveToDisk()
         }
         // 翻译表为空（主库未就绪）→ 挂一次就绪订阅：就绪后重建翻译表并翻译暂存的 v5 档
@@ -203,6 +325,22 @@ final class FavoritesStore: ObservableObject {
 
         // 初始化持仓状态
         updatePositionedMetaIDs()
+
+        // 持仓 / 成交变化 → 更新持仓高亮并通知：当前持仓 / 历史持仓分组与行情页持仓高亮实时刷新
+        SimStore.shared.$positions
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updatePositionedMetaIDs()
+                self.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+        SimStore.shared.$fills
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     // MARK: - 主库就绪后补翻译（§11.44 冷启动竞态）
@@ -387,12 +525,7 @@ final class FavoritesStore: ObservableObject {
                                   cachedMatches: nil, updatedAt: g.updatedAt,
                                   isHidden: g.isHidden, pinnedMetaIDs: pinned)
         }
-        if let sel = root.selectedGroupID,
-           sel == Self.allGroupID || groups.contains(where: { $0.id == sel }) {
-            selectedGroupID = sel
-        } else {
-            selectedGroupID = groups.first?.id
-        }
+        selectedGroupID = restoredSelectedGroupID(from: root.selectedGroupID)
         var notesOut: [String: String] = [:]
         for (f, text) in root.notesByFile ?? [:] {
             if let id = metaIdByFile[f] { notesOut[String(id)] = text } else { droppedFiles += 1 }
@@ -409,12 +542,7 @@ final class FavoritesStore: ObservableObject {
     /// needsSchemaRewrite 已置位，init 会在首次写档时经 saveToDisk 转成 v5 的 file 键）
     private func applyLegacyRoot(_ root: FavoritesRoot) {
         groups = root.groups
-        if let sel = root.selectedGroupID,
-           sel == Self.allGroupID || groups.contains(where: { $0.id == sel }) {
-            selectedGroupID = sel
-        } else {
-            selectedGroupID = groups.first?.id
-        }
+        selectedGroupID = restoredSelectedGroupID(from: root.selectedGroupID)
         // schema 3 全局备注（旧档无该字段 → 空）
         let loadedNotes = root.notes ?? [:]
         if notes != loadedNotes { notes = loadedNotes }
@@ -480,10 +608,25 @@ final class FavoritesStore: ObservableObject {
         return group
     }
 
+    /// 读档后的选中分组校正：虚拟组 id 直接可用；旧「全部」与旧默认手工分组「我的自选」选中
+    /// 迁移到虚拟「我的自选」；失效 id 回落「我的自选」
+    private func restoredSelectedGroupID(from saved: UUID?) -> UUID {
+        guard let saved else { return Self.myStocksGroupID }
+        if saved == Self.allGroupID { return Self.myStocksGroupID }
+        if Self.isVirtualGroupID(saved) { return saved }
+        if let g = groups.first(where: { $0.id == saved }) {
+            if g.kind == .manual && g.name == Self.legacyDefaultManualGroupName {
+                return Self.myStocksGroupID
+            }
+            return saved
+        }
+        return Self.myStocksGroupID
+    }
+
     func removeGroup(id: UUID) {
         guard let idx = groups.firstIndex(where: { $0.id == id }) else { return }
         groups.remove(at: idx)
-        if selectedGroupID == id { selectedGroupID = groups.first?.id }
+        if selectedGroupID == id { selectedGroupID = Self.myStocksGroupID }
         saveToDisk()
     }
 
@@ -603,16 +746,16 @@ final class FavoritesStore: ObservableObject {
     // MARK: - 分组内固顶（纯显示层：手动分组与公式分组都可固顶）
 
     /// 是否已在该分组固顶。
-    /// 「全部」是虚拟分组（没有实体、`groups` 里查不到），因此恒为 false。
+    /// 虚拟分组（含「全部」及自选四项，`groups` 里查不到）恒为 false。
     func isPinned(groupID: UUID, metaID: Int) -> Bool {
-        guard groupID != Self.allGroupID,
+        guard !Self.isVirtualGroupID(groupID),
               let g = groups.first(where: { $0.id == groupID }) else { return false }
         return (g.pinnedMetaIDs ?? []).contains(metaID)
     }
 
     /// 该分组的固顶顺序（数组顺序 = 展示顺序，可多只）；无固顶 / 虚拟分组返回空
     func pinnedIDs(groupID: UUID) -> [Int] {
-        guard groupID != Self.allGroupID,
+        guard !Self.isVirtualGroupID(groupID),
               let g = groups.first(where: { $0.id == groupID }) else { return [] }
         return g.pinnedMetaIDs ?? []
     }
@@ -623,7 +766,7 @@ final class FavoritesStore: ObservableObject {
     /// 语义：固顶是纯显示层，与 `cachedMatches` 无关 —— 公式分组刷新选股后固顶依然保持；
     /// 「全部」虚拟分组没有实体，直接 no-op（与 addToGroup / removeFromGroup 的 guard 风格一致）。
     func togglePin(groupID: UUID, metaID: Int) {
-        guard groupID != Self.allGroupID,
+        guard !Self.isVirtualGroupID(groupID),
               let idx = groups.firstIndex(where: { $0.id == groupID }) else { return }
         var pinned = groups[idx].pinnedMetaIDs ?? []
         if let at = pinned.firstIndex(of: metaID) {
@@ -661,7 +804,7 @@ final class FavoritesStore: ObservableObject {
     /// 不在 `groups` 里）、且在 `groups` 中的实体分组必须是 `kind == .manual`
     /// （公式分组的顺序由公式结果决定，不接受手动定位）。
     private func reorderMember(groupID: UUID, metaID: Int, toFront: Bool) {
-        guard groupID != Self.allGroupID else { return }
+        guard !Self.isVirtualGroupID(groupID) else { return }
         guard let idx = groups.firstIndex(where: { $0.id == groupID }) else { return }
         guard groups[idx].kind == .manual else { return }
 
@@ -705,6 +848,24 @@ final class FavoritesStore: ObservableObject {
     // MARK: - Manual 分组：一键获取 metaID -> MetaItem 列表（从 DatabaseManager metaList 查找）
 
     func resolveMetaItems(groupID: UUID, allMeta: [MetaItem]) -> [MetaItem] {
+        // 内置自选虚拟分组：成员实时推导，不落盘
+        if groupID == Self.myStocksGroupID || groupID == Self.myIndicesGroupID
+            || groupID == Self.currentPositionsGroupID || groupID == Self.historicalPositionsGroupID {
+            var lookup: [Int: MetaItem] = [:]
+            for m in allMeta { lookup[m.id] = m }
+            if groupID == Self.myStocksGroupID {
+                return manualFavoriteIDsUnion().compactMap { lookup[$0] }
+                    .filter { !Self.indexMetaTypes.contains($0.type) }
+            }
+            if groupID == Self.myIndicesGroupID {
+                return manualFavoriteIDsUnion().compactMap { lookup[$0] }
+                    .filter { Self.indexMetaTypes.contains($0.type) }
+            }
+            if groupID == Self.currentPositionsGroupID {
+                return currentHoldingMetaIDs().compactMap { lookup[$0] }
+            }
+            return historicalHoldingMetaIDs().compactMap { lookup[$0] }
+        }
         // 「全部」虚拟分组不在 groups 里：直接取所有 manual 分组的去重并集
         let g = groupID == Self.allGroupID ? allGroup : groups.first(where: { $0.id == groupID })
         guard let g = g else { return [] }
