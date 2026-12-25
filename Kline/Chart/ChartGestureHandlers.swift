@@ -372,6 +372,14 @@ extension KlineChartView {
                 let routed = drag.cardGestureRouted == true
                 drag.cardGestureRouted = nil
                 guard routed else { return }
+                // 轻点副图区域（位移在阈值内）：按整屏中线判定左/右半区，瞬间切上一张/下一张卡片。
+                // 与左右滑动共用同一套路由（起点落在副图 + canMove 分组边界），轻点只走 handleSubAreaTap，
+                // 拖动仍走 handleEnded 的跟手吸附动画，两者互不干扰。
+                let isTap = abs(value.translation.width) < 6 && abs(value.translation.height) < 6
+                if isTap {
+                    cardSwipe?.handleSubAreaTap(atX: value.location.x, pageWidth: cardSwipePageWidth)
+                    return
+                }
                 cardSwipe?.handleEnded(predictedEndTranslation: value.predictedEndTranslation.width,
                                        pageWidth: cardSwipePageWidth)
             }

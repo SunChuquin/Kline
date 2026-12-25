@@ -198,6 +198,22 @@ final class KlineCardSwipeController: ObservableObject {
         }
     }
 
+    /// 副图整体区域轻点：以整屏中线为界，左半区瞬间切换上一张卡片，右半区瞬间切换下一张卡片。
+    /// 不播放卡片位移动画（与左右滑动的跟手吸附动画互斥：轻点不走 handleChanged/handleEnded）。
+    func handleSubAreaTap(atX x: CGFloat, pageWidth: CGFloat) {
+        guard !isSwitching, pageWidth > 1 else { return }
+        let dir: Int = x < pageWidth / 2 ? -1 : 1
+        guard canMove?(dir) ?? false else { return }
+        isSwitching = true
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            onSwitch?(dir)
+            offset = 0
+        }
+        isSwitching = false
+    }
+
     /// 页面关闭时复位（无动画）
     func reset() {
         dragAxisHorizontal = nil
