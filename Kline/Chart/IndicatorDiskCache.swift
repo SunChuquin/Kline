@@ -573,24 +573,43 @@ final class IndicatorDiskCache {
 
     // MARK: 指纹
 
-    /// 数据指纹：主库 / 增量库文件大小+mtime + 主库基线日期 + 缓存格式/包版本
+    private static var bundleBuildVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "-"
+    }
+
+    /// 数据指纹：主库/增量库的**行情内容语义指纹** + 主库基线日期 + 缓存格式/包版本。
+    /// 不再使用文件 mtime/大小：每日名称同步（只改 meta.name）、外部重拷同一份库、
+    /// SQLite 打开/切换 journal_mode 等非行情变化不应导致指标缓存整库失效重算。
     static func computeDatasetFingerprint() -> String {
         var parts: [String] = []
         parts.append("schema=\(schemaVersion)")
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "-"
-        parts.append("build=\(version)")
+        parts.append("build=\(bundleBuildVersion)")
         parts.append("baseline=\(DatabaseManager.shared.mainDBBaselineDate)")
+        parts.append("main=\(DatabaseManager.shared.semanticKlineFingerprint())")
+        parts.append("live=\(LiveDataStore.shared.semanticSignature())")
+        return parts.joined(separator: "|")
+    }
+
+    /// 旧版数据集指纹（mtime/size 形式）是否仍与当前文件一致：用于升级新指纹格式时免重算直接采用
+    private static func legacyDatasetFingerprintMatchesCurrent(_ oldFP: String) -> Bool {
+        let tokens = oldFP.split(separator: "|").map(String.init)
+        guard tokens.contains("build=\(bundleBuildVersion)"),
+              tokens.contains("baseline=\(DatabaseManager.shared.mainDBBaselineDate)") else {
+            return false
+        }
         for path in [DatabaseManager.writableDBPath, LiveDataStore.writableDBPath] {
             let name = URL(fileURLWithPath: path).lastPathComponent
+            let expected: String
             if let attrs = try? FileManager.default.attributesOfItem(atPath: path) {
                 let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
                 let mtime = Int64(((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000)
-                parts.append("\(name):\(size):\(mtime)")
+                expected = "\(name):\(size):\(mtime)"
             } else {
-                parts.append("\(name):missing")
+                expected = "\(name):missing"
             }
+            guard tokens.contains(expected) else { return false }
         }
-        return parts.joined(separator: "|")
+        return true
     }
 
     /// 当前各周期指标配置指纹
@@ -645,10 +664,9 @@ final class IndicatorDiskCache {
             return false
         }
         let datasetFP = Self.computeDatasetFingerprint()
-        // 指纹前缀含 schema 版本：旧包 schema 2 → 新 schema 3 只替换前缀再比对数据本身
-        let legacyCompatFP = legacy.datasetFingerprint.replacingOccurrences(
-            of: "schema=\(legacy.schemaVersion)", with: "schema=\(Self.schemaVersion)")
-        guard legacyCompatFP == datasetFP else {
+        // 旧包（schema 2）的数据集指纹是 mtime/size 形式：只要当前文件仍与旧指纹一致，
+        // 就视为行情数据未变，迁移后直接采用新的语义指纹，无需重算指标。
+        guard Self.legacyDatasetFingerprintMatchesCurrent(legacy.datasetFingerprint) else {
             DebugLogger.shared.log("[IndicatorDiskCache] 旧版缓存数据指纹已变化，放弃迁移并清理")
             try? fm.removeItem(atPath: oldPackURL.path)
             try? fm.removeItem(atPath: manifestURL.path)
@@ -739,10 +757,24 @@ final class IndicatorDiskCache {
     }
 
     private func prepareManifest(_ m: Manifest, manifestBytes: Int) -> Bool {
+        var m = m
         let datasetFP = Self.computeDatasetFingerprint()
-        guard m.datasetFingerprint == datasetFP else {
-            invalidate(reason: "数据指纹变化（主库/增量库更新）")
-            return false
+        var adoptedNewFingerprint = false
+        if m.datasetFingerprint != datasetFP {
+            if Self.legacyDatasetFingerprintMatchesCurrent(m.datasetFingerprint) {
+                // 仅指纹格式升级（mtime 形式 → 语义形式），文件仍一致：免重算直接采用新指纹
+                m.datasetFingerprint = datasetFP
+                adoptedNewFingerprint = true
+                let msg = "[IndicatorDiskCache] 数据集指纹升级为语义指纹（文件未变，复用现有缓存）"
+                DebugLogger.shared.log(msg)
+                Self.appendMetrics(msg)
+            } else {
+                let detail = "数据指纹变化（主库/增量库行情内容更新）old=\(m.datasetFingerprint) new=\(datasetFP)"
+                DebugLogger.shared.log("[IndicatorDiskCache] \(detail)")
+                Self.appendMetrics("[IndicatorDiskCache] \(detail)")
+                invalidate(reason: "数据指纹变化（主库/增量库更新）")
+                return false
+            }
         }
         guard let packFiles = m.packFiles, !packFiles.isEmpty else {
             invalidate(reason: "manifest 缺少 pack 文件映射")
@@ -797,6 +829,11 @@ final class IndicatorDiskCache {
             } else {
                 invalidate(reason: "抽样解码失败")
                 return false
+            }
+        }
+        if adoptedNewFingerprint, cacheValid {
+            if let data = try? Self.manifestEncoder.encode(m) {
+                try? data.write(to: manifestURL, options: .atomic)
             }
         }
         return cacheValid
@@ -1073,7 +1110,9 @@ final class IndicatorDiskCache {
     }
 
     private func invalidate(reason: String) {
-        DebugLogger.shared.log("[IndicatorDiskCache] 缓存失效：\(reason)，删除旧缓存")
+        let msg = "[IndicatorDiskCache] 缓存失效：\(reason)，删除旧缓存"
+        DebugLogger.shared.log(msg)
+        Self.appendMetrics(msg)
         clearAll()
         prepared = true
         cacheValid = false

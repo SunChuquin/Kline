@@ -141,6 +141,8 @@ final class LiveDataStore: ObservableObject {
     private var fp: LiveDBFingerprint?
     /// 最近一次**已发布/已生效**的内容哈希：内容变化判定以此为准（而不是当前文件指纹 fp）。
     private var appliedHash: String?
+    /// 增量库内容语义指纹（表行数/最大日期/收盘价合计）：只随行情内容变化，不随文件 mtime/拷贝变化
+    private var semanticSig: String = "missing"
     /// 周期名（weekly/monthly/…）→ 本地真实表名（live_weekly / 兼容旧的无前缀命名）
     private var liveTableNames: [String: String] = [:]
     /// 增量库覆盖的 file 集合（来自 live_meta，用于精确失效行缓存）
@@ -187,6 +189,35 @@ final class LiveDataStore: ObservableObject {
     /// 最近一次计算 / 重载得到的完整指纹（含 sha256）；未找到文件时 nil
     func currentFingerprint() -> LiveDBFingerprint? {
         queue.sync { fp }
+    }
+
+    /// 内容语义指纹（供指标缓存数据集指纹使用）：不受外部拷贝/PRAGMA 引起的 mtime 变化影响
+    func semanticSignature() -> String {
+        queue.sync { semanticSig }
+    }
+
+    /// 在 queue 上计算当前已打开增量库的语义指纹（行数 + 最大日期 + 收盘价合计）
+    private func _semanticSignatureLocked() -> String {
+        guard available, let db = db else { return "missing" }
+        let metaCount = _scalarLocked(db, sql: "SELECT COUNT(*) FROM live_meta;")
+        var parts: [String] = ["v1", "m=\(metaCount)"]
+        for period in Self.periodTables {
+            guard let table = _localTableNameLocked(period) else { continue }
+            let cnt = _scalarLocked(db, sql: "SELECT COUNT(*) FROM \(table);")
+            let mx = _scalarLocked(db, sql: "SELECT COALESCE(MAX(date), 0) FROM \(table);")
+            let sumClose = _doubleScalarLocked(db, sql: "SELECT COALESCE(SUM(close), 0) FROM \(table);")
+            parts.append("\(period)=\(cnt):\(mx):\(String(format: "%.4f", sumClose))")
+        }
+        return parts.joined(separator: "|")
+    }
+
+    private func _doubleScalarLocked(_ handle: OpaquePointer, sql: String) -> Double {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else { return 0 }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              sqlite3_column_type(statement, 0) != SQLITE_NULL else { return 0 }
+        return sqlite3_column_double(statement, 0)
     }
 
     // MARK: - 重载与指纹检查
@@ -348,6 +379,8 @@ final class LiveDataStore: ObservableObject {
         let previousKnown = (fp != nil) || available
         // 内容变化判定以「最近一次已发布内容」为准
         let oldHash = appliedHash ?? fp?.sha256
+        // 旧库语义签名（在关闭旧连接前计算）：用于区分「真的内容变了」与「只是文件 mtime/元数据变了」
+        let oldSemantic = available ? _semanticSignatureLocked() : nil
 
         // 1) 清缓存 + 关旧连接
         _closeLocked()
@@ -358,12 +391,10 @@ final class LiveDataStore: ObservableObject {
         latestDate = 0
         earliestDate = 0
 
-        // 2) 重算指纹
         let path = Self.writableDBPath
-        let newFP = Self.fullFingerprint(ofPath: path)
-        fp = newFP
-
-        guard let newFP = newFP else {
+        guard Self.quickKey(ofPath: path) != nil else {
+            fp = nil
+            semanticSig = "missing"
             s.isAvailable = false
             s.fingerprintAfter = "-"
             s.contentChanged = previousKnown && s.wasAvailable
@@ -373,23 +404,43 @@ final class LiveDataStore: ObservableObject {
             return s
         }
 
-        // 3) 重开连接（只读语义：本类不再写库；打开后仅做查询与缓存）
+        // 2) 重开连接（只读语义：本类不再写库；打开后仅做查询与缓存）
         var handle: OpaquePointer?
         if sqlite3_open(path, &handle) != SQLITE_OK || handle == nil {
             if handle != nil { sqlite3_close(handle) }
+            let failedFP = Self.fullFingerprint(ofPath: path)
+            fp = failedFP
+            semanticSig = "unavailable"
             s.isAvailable = false
-            s.fingerprintAfter = newFP.display
-            s.contentChanged = previousKnown && (s.wasAvailable || oldHash != newFP.sha256)
+            s.fingerprintAfter = failedFP?.display ?? "-"
+            s.contentChanged = previousKnown && (s.wasAvailable || (failedFP != nil && oldHash != failedFP!.sha256))
             appliedHash = nil
             s.elapsed = Date().timeIntervalSince(t0)
             DebugLogger.shared.log("[Live] 增量库打不开 → 降级「仅主库」 path=\(path)")
             return s
         }
+        // 先落盘外部可能遗留的 WAL 并切回 DELETE，再计算文件指纹：
+        // 否则「打开/切换 journal_mode 本身」造成的 mtime 变化会被 5 分钟后的指纹检查误判为内容变化，
+        // 触发 dataVersion 自增并清掉指标磁盘缓存，表现为每次重启都重新全量计算。
         sqlite3_exec(handle, "PRAGMA journal_mode=DELETE;", nil, nil, nil)
+        let newFPOpt = Self.fullFingerprint(ofPath: path)
+        fp = newFPOpt
+        guard let newFP = newFPOpt else {
+            sqlite3_close(handle)
+            semanticSig = "missing"
+            s.isAvailable = false
+            s.fingerprintAfter = "-"
+            s.contentChanged = previousKnown && s.wasAvailable
+            appliedHash = nil
+            s.elapsed = Date().timeIntervalSince(t0)
+            DebugLogger.shared.log("[Live] 增量库重开后不存在 → 降级「仅主库」 path=\(path)")
+            return s
+        }
 
-        // 4) 校验契约（必须有 live_meta）
+        // 3) 校验契约（必须有 live_meta）
         guard _hasTableLocked(handle!, "live_meta") else {
             sqlite3_close(handle)
+            semanticSig = "unavailable"
             s.isAvailable = false
             s.fingerprintAfter = newFP.display
             s.contentChanged = previousKnown && (s.wasAvailable || oldHash != newFP.sha256)
@@ -399,11 +450,12 @@ final class LiveDataStore: ObservableObject {
             return s
         }
 
-        // 4b) 旧版结构（v2 及更早：`live_meta` 以 `code` 为键、无 `file` 列）→ 视为不可用。
+        // 3b) 旧版结构（v2 及更早：`live_meta` 以 `code` 为键、无 `file` 列）→ 视为不可用。
         // 读路径若不放行这一步，查询会按 `WHERE file = ?` prepare 失败并静默返回空切片，
         // 结果就是"看起来加载成功（覆盖/行数都有），实际一条都没合并"——必须显式拦下。
         if _hasLegacySchemaLocked(handle!) {
             sqlite3_close(handle)
+            semanticSig = "unavailable"
             s.isAvailable = false
             s.fingerprintAfter = newFP.display
             s.contentChanged = previousKnown && (s.wasAvailable || oldHash != newFP.sha256)
@@ -418,6 +470,8 @@ final class LiveDataStore: ObservableObject {
         _loadLiveTableNamesLocked(handle!)
         _loadCoveredLocked()
         _refreshStatsLocked(handle!)
+        let newSemantic = _semanticSignatureLocked()
+        semanticSig = newSemantic
         appliedHash = newFP.sha256
 
         s.isAvailable = true
@@ -425,7 +479,14 @@ final class LiveDataStore: ObservableObject {
         s.latestDateAfter = latestDate
         s.earliestDateAfter = earliestDate
         s.fingerprintAfter = newFP.display
-        s.contentChanged = previousKnown && (!s.wasAvailable || oldHash != newFP.sha256)
+        // 优先用内容语义签名判断是否真的变化：仅文件被重新拷贝/元数据变化不算内容变化
+        let semanticChanged: Bool
+        if let oldSemantic {
+            semanticChanged = oldSemantic != newSemantic
+        } else {
+            semanticChanged = oldHash != newFP.sha256
+        }
+        s.contentChanged = previousKnown && (!s.wasAvailable || semanticChanged)
         s.elapsed = Date().timeIntervalSince(t0)
 
         DebugLogger.shared.log("[Live] 重载完成 reason=\(reason) 覆盖=\(metaCount)只（4 周期） 区间=\(earliestDate == 0 ? "-" : String(earliestDate))~\(latestDate == 0 ? "-" : String(latestDate)) 耗时=\(Self.ms(s.elapsed)) 指纹 \(s.fingerprintBefore) → \(s.fingerprintAfter) 内容变化=\(s.contentChanged)")
