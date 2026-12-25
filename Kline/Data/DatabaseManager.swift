@@ -123,28 +123,36 @@ class DatabaseManager: ObservableObject {
 
     /// 主库 K 线语义指纹：只看影响行情数据的聚合字段，忽略 `meta.name` 更新（每日名称同步）等非行情写入。
     /// 直接用 tdx.db 的 mtime/大小会因改名、SQLite 元数据落盘等触发指标缓存整库失效。
+    /// 注意：必须用独立的只读连接查询，不能走 dbQueue.sync —— 主线程等待 dbQueue 时，
+    /// dbQueue 上可能正跑引擎批量取数并等待 Python 回调，会造成互锁。
     func semanticKlineFingerprint() -> String {
-        dbQueue.sync {
-            guard let db = self.db else { return "db-unavailable" }
-            func scalar(_ sql: String) -> String {
-                var statement: OpaquePointer?
-                defer { sqlite3_finalize(statement) }
-                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return "?" }
-                guard sqlite3_step(statement) == SQLITE_ROW else { return "?" }
-                if let c = sqlite3_column_text(statement, 0) {
-                    return String(cString: c)
-                }
-                return String(sqlite3_column_int64(statement, 0))
-            }
-            let metaCount = scalar("SELECT COUNT(*) FROM meta;")
-            let maxLast = scalar("SELECT COALESCE(MAX(last_date), 0) FROM meta;")
-            let sumSize = scalar("SELECT COALESCE(SUM(COALESCE(last_size, 0)), 0) FROM meta;")
-            let sumFirst = scalar("SELECT COALESCE(SUM(COALESCE(first_date, 0)), 0) FROM meta;")
-            let bsCount = scalar("SELECT COUNT(*) FROM build_state;")
-            let bsUpdated = scalar("SELECT COALESCE(MAX(updated_at), 0) FROM build_state;")
-            let bsLast = scalar("SELECT COALESCE(MAX(last_date), 0) FROM build_state;")
-            return "meta=\(metaCount):\(maxLast):\(sumSize):\(sumFirst)|bs=\(bsCount):\(bsUpdated):\(bsLast)"
+        var handle: OpaquePointer?
+        let path = Self.writableDBPath
+        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              let h = handle else {
+            if handle != nil { sqlite3_close(handle) }
+            return "db-unavailable"
         }
+        defer { sqlite3_close(h) }
+        sqlite3_busy_timeout(h, 2000)
+        func scalar(_ sql: String) -> String {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(h, sql, -1, &statement, nil) == SQLITE_OK else { return "?" }
+            guard sqlite3_step(statement) == SQLITE_ROW else { return "?" }
+            if let c = sqlite3_column_text(statement, 0) {
+                return String(cString: c)
+            }
+            return String(sqlite3_column_int64(statement, 0))
+        }
+        let metaCount = scalar("SELECT COUNT(*) FROM meta;")
+        let maxLast = scalar("SELECT COALESCE(MAX(last_date), 0) FROM meta;")
+        let sumSize = scalar("SELECT COALESCE(SUM(COALESCE(last_size, 0)), 0) FROM meta;")
+        let sumFirst = scalar("SELECT COALESCE(SUM(COALESCE(first_date, 0)), 0) FROM meta;")
+        let bsCount = scalar("SELECT COUNT(*) FROM build_state;")
+        let bsUpdated = scalar("SELECT COALESCE(MAX(updated_at), 0) FROM build_state;")
+        let bsLast = scalar("SELECT COALESCE(MAX(last_date), 0) FROM build_state;")
+        return "meta=\(metaCount):\(maxLast):\(sumSize):\(sumFirst)|bs=\(bsCount):\(bsUpdated):\(bsLast)"
     }
 
     /// 首次启动把内置数据库复制到 Documents，之后统一从 Documents 打开，便于单独更新数据库
