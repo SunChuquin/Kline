@@ -110,13 +110,9 @@ jobs:
             echo "系统未开启代理或代理端口不可达 → 后续步骤直连"
           fi
 
+      # checkout 仍走本地代理（本机直连 github.com:443 不稳定；代理端口不可达时
+      # 前面的健康检查已清空代理变量，且 checkout action 自身对 fetch 失败有一次重试）
       - uses: actions/checkout@v4
-        env:
-          # checkout 必须抗住本地代理每 5 分钟订阅更新时的短暂重启：GitHub 直连在本机更快更稳
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
 
       - name: Build .app (unsigned)
         run: |
