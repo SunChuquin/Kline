@@ -53,6 +53,18 @@ struct LinkedKlineTile: View {
     /// 副图二搜索选中标的：上抛父层切换「当前打开标的」（所有联动视图统一跟随）
     var onSelectMainMeta: ((MetaItem) -> Void)? = nil
 
+    /// 本格加载目标（owner + 格下标 + 标的 + 周期）：SwiftUI 复用视图时用它作为 onChange 的新值，
+    /// 不依赖旧快照 self.ownerMetaID / self.view，避免切标后把数据写进旧 owner 槽导致新页一直转圈。
+    private struct TileTarget: Equatable {
+        let owner: Int
+        let index: Int
+        let metaID: Int
+        let period: KlinePeriod
+    }
+    private var tileTarget: TileTarget {
+        TileTarget(owner: ownerMetaID, index: view.index, metaID: view.metaID, period: view.period)
+    }
+
     @Binding var showCustomEditor: Bool
     @Binding var showSystemEditor: Bool
     /// 当前正在编辑公式的联动视图下标（由详情页持有）；仅 self 下标与之相等时才全屏弹出编辑器
@@ -142,15 +154,13 @@ struct LinkedKlineTile: View {
         // self.view.*，iOS16 旧快照坑）。若 .id 重建确实发生了，新实例 onAppear 的
         // tryLoadOnAppear 会命中刚提交的槽位缓存，tryBeginFlight 槽位守卫防重复查询，
         // 两条路径自然收敛，不会双重加载。
-        .onChange(of: view) { newValue in
-            guard newValue.metaID != view.metaID || newValue.period != view.period else { return }
-            DebugLogger.shared.log("[LinkedTile#\(newValue.index)] CONFIG_CHANGE \(view.metaID)/\(view.period.rawValue) → \(newValue.metaID)/\(newValue.period.rawValue)（外部改配置，显式重载）")
-            // ⚠️ iOS16 onChange 闭包 capture 的 self 是旧快照：ownerMetaID 也会滞后（切主标的时
-            // owner 从旧 id → 新 id）。若仍用旧 ownerMetaID 写共享槽，新 owner 的 UI 永远读不到
-            // 结果 → 各 tile 一直停在 loading 占位（表现为切标的/滑动副图二后黑屏转圈）。
-            // 联动视图的 owner 恒等于当前主标的 id，即 newValue.metaID，显式传入覆盖旧快照。
-            loadData(targetMetaID: newValue.metaID, targetPeriod: newValue.period,
-                     initiator: "CONFIG_CHANGE", owner: ownerMetaID)
+        .onChange(of: tileTarget) { newTarget in
+            DebugLogger.shared.log("[LinkedTile#\(newTarget.index)] CONFIG_CHANGE \(newTarget.owner)/\(newTarget.metaID)/\(newTarget.period.rawValue)（外部改配置，显式重载）")
+            // 全部使用 newTarget 的显式值：iOS16 的 onChange 闭包捕获的 self 可能是旧快照，
+            // 若仍用旧 ownerMetaID 写共享槽，新 owner 的 UI 永远读不到结果 → 切标后一直转圈。
+            loadData(targetMetaID: newTarget.metaID, targetPeriod: newTarget.period,
+                     initiator: "CONFIG_CHANGE", owner: newTarget.owner,
+                     tileIndex: newTarget.index)
         }
         // 增量库热刷新（dataVersion 仅在内容确实变化时自增）：isLoaded 已为 true 时上面两条都不会触发，
         // 故此处补一条。先作废本格共享槽（否则 loadData 的「槽位已持有 series → SKIP」守卫会拦住重查），
@@ -207,8 +217,9 @@ struct LinkedKlineTile: View {
     ///   - targetPeriod: 本次必须去查的周期
     ///   - initiator: 日志标记（"onAppear" / "SWIPE_IMMEDIATE_LOAD" / "SWITCH_ITEM" / "SEARCH"）
     private func loadData(targetMetaID: Int, targetPeriod: KlinePeriod,
-                          initiator: String = "caller", owner: Int? = nil) {
-        let idx = view.index
+                          initiator: String = "caller", owner: Int? = nil,
+                          tileIndex: Int? = nil) {
+        let idx = tileIndex ?? view.index
         // 共享槽归属 owner：默认取当前视图的 ownerMetaID；onChange 旧快照路径显式传入新 owner
         let ownerID = owner ?? ownerMetaID
         // 0) DB 未就绪：只把该格标记为加载中，返回后由 isLoaded.onChange 驱动真查询
