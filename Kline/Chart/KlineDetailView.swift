@@ -731,6 +731,11 @@ struct KlineDetailView: View {
     @ObservedObject private var chartAccountStore = MarketChartAccountStore.shared
     @ObservedObject private var simStore = SimStore.shared
     @ObservedObject private var statementStore = StatementStore.shared
+    /// 指标试算草稿会话（按钮状态 / 锁定当前标的 / 提交进度遮罩）
+    @ObservedObject private var draftSession = IndicatorDraftSession.shared
+    /// 试算按钮确认弹窗状态（单一 alert 承载 confirm / commitFailed，避免同视图叠多个 alert）
+    private enum DraftAlert: Equatable { case confirm, commitFailed }
+    @State private var draftAlert: DraftAlert? = nil
 
     /// 是否处于训练态：入口参数开启且控制器确有会话（数据始终以控制器为准）
     private var trainingActive: Bool { isTraining && trainer.isActive }
@@ -769,6 +774,7 @@ struct KlineDetailView: View {
         showSettings || showSearch || showCustomEditor || showSystemEditor
         || activeSettingsPicker != nil
         || drillIn != nil
+        || draftAlert != nil
     }
 
     /// 首屏是否已加载完成（为真才允许显示两个悬浮按钮）。
@@ -840,8 +846,10 @@ struct KlineDetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let prevPage = neighborPagesReady ? detailRouter.peekPage(-1).map(makeCardPage) : nil
-            let nextPage = neighborPagesReady ? detailRouter.peekPage(1).map(makeCardPage) : nil
+            // 试算期间锁定当前标的：不挂左右邻卡，滑动/点击切卡也被 canMove 拦截
+            let canShowNeighbors = neighborPagesReady && !draftSession.isActive
+            let prevPage = canShowNeighbors ? detailRouter.peekPage(-1).map(makeCardPage) : nil
+            let nextPage = canShowNeighbors ? detailRouter.peekPage(1).map(makeCardPage) : nil
             let showsNeighborInfoBar = !showCustomEditor && !showSystemEditor
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
@@ -929,7 +937,7 @@ struct KlineDetailView: View {
         .onAppear {
             // 副图整体手势：卡片切换仅限当前分组导航列表内
             cardSwipe.canMove = { dir in
-                !trainingActive && detailRouter.canMovePage(dir)
+                !draftSession.isActive && !trainingActive && detailRouter.canMovePage(dir)
             }
             cardSwipe.onSwitch = { dir in
                 applyPageMove(dir)
@@ -977,6 +985,10 @@ struct KlineDetailView: View {
             accessoryShowToken += 1   // 作废在途的「1 秒后显示」，否则返回列表页后按钮会自己冒出来
             FloatingAccessoryCoordinator.shared.setDetailViewLoaded(false)
             cardSwipe.reset()
+            // 页面被外部关闭时兜底回退未提交的试算草稿，避免配置/草稿缓存孤立
+            if draftSession.isActive && !draftSession.isCommitting {
+                draftSession.cancelAndRollback()
+            }
         }
         .onChange(of: isDetailViewLoaded) { loaded in
             guard loaded, !didFinishInitialLoad else { return }
@@ -1007,6 +1019,45 @@ struct KlineDetailView: View {
         // 这里只能换 cursorClearToken，而它走 .onChange、要到下一次渲染才生效，
         // 会把紧接着由主格放上去的新光标又擦掉；故改由每个 KlineChartView 同步订阅
         // FloatingAccessoryCoordinator.$clearAllCursorsSeq 自行清除（见 KlineChartView 内的同名注释）
+        .overlay {
+            if draftSession.isCommitting {
+                DraftCommitProgressOverlay()
+            }
+        }
+        .alert(draftAlert == .commitFailed ? "更新失败" : "提交指标试算？",
+               isPresented: Binding(get: { draftAlert != nil },
+                                    set: { if !$0 { draftAlert = nil } })) {
+            if draftAlert == .commitFailed {
+                Button("好", role: .cancel) { draftAlert = nil }
+            } else {
+                Button("提交更新") {
+                    draftAlert = nil
+                    Task { @MainActor in
+                        let ok = await draftSession.commit()
+                        if !ok { draftAlert = .commitFailed }
+                    }
+                }
+                Button("放弃并回退", role: .destructive) {
+                    draftAlert = nil
+                    draftSession.cancelAndRollback()
+                }
+                Button("继续试算", role: .cancel) { draftAlert = nil }
+            }
+        } message: {
+            Text(draftAlert == .commitFailed
+                 ? "全市场指标缓存更新失败，试算状态已保留，可重试或取消回退。"
+                 : draftSession.summarizeChanges().description)
+        }
+    }
+
+    /// 右上角试算按钮：关闭态点击开启草稿；开启态点击弹出提交/回退确认框
+    private func handleDraftButtonTap() {
+        if draftSession.isActive {
+            draftAlert = .confirm
+            return
+        }
+        guard !FullMarketIndicatorWarmup.shared.isRunning else { return }
+        _ = draftSession.begin(metaID: effectiveMetaID, name: effectiveName, code: effectiveCode)
     }
 
     /// 单图 副图2 🔍 覆盖式搜索栏（复用 SearchContentView 的模糊搜索逻辑；选中即切换当前标的）
@@ -1062,7 +1113,8 @@ struct KlineDetailView: View {
                     showSearch = false
                     searchText = ""
                     searchFocused = false
-                    // 切换到搜索选中的标的并重新加载数据
+                    // 切换到搜索选中的标的并重新加载数据（试算期间锁定当前标的）
+                    guard !draftSession.isActive else { return }
                     detailRouter.select(result)
                     item = result
                     loadData()
@@ -1242,6 +1294,11 @@ struct KlineDetailView: View {
             //   1. 钻取单图（drillIn != nil）= 清 drillIn，恢复联动页面快照
             //   2. 联动多图（默认）= 关闭标的回到列表（单图模式由联动信息栏各格右侧 › 钻取进入）
             Button(action: {
+                if draftSession.isActive {
+                    // 试算期间锁定当前标的：返回键先弹提交/回退确认框
+                    draftAlert = .confirm
+                    return
+                }
                 if drillIn != nil {
                     // 1. 钻取单图 → 恢复联动页面（dualLink 本身未被清，仍是 true）
                     drillIn = nil
@@ -1468,6 +1525,13 @@ struct KlineDetailView: View {
             }
             .accessibilityLabel("快捷交易")
             .accessibilityIdentifier("kline.quickPanelButton")
+
+            // 指标试算按钮（默认关闭）：开启后当前标的进入草稿隔离试算，再点弹窗提交或回退
+            if !trainingActive {
+                DraftModeToolbarButton(iconSize: iconSize, btnH: btnH, width: normW) {
+                    handleDraftButtonTap()
+                }
+            }
         }
         .padding(.leading, hPad)
         .padding(.trailing, hPad)
@@ -1620,7 +1684,7 @@ struct KlineDetailView: View {
                                },
                                resetID: "linked.resetButton.\(v.index)",
                                zoomID: "linked.zoomButton.\(v.index)",
-                               onDrillIn: {
+                               onDrillIn: draftSession.isActive ? nil : {
                                     startDrillIn(metaID: v.metaID,
                                                  period: v.period,
                                                  name: v.name,
@@ -1685,6 +1749,7 @@ struct KlineDetailView: View {
 
     /// 联动 tile 搜索选中标的（普通标的页）：切换当前打开标的（所有联动视图统一跟随）
     private func selectLinkedMainItem(_ meta: MetaItem) {
+        guard !draftSession.isActive else { return }
         detailRouter.select(meta)
         applyLinkedMainItemChange(meta)
     }
@@ -1702,7 +1767,7 @@ struct KlineDetailView: View {
 
     /// 副图整体手势卡片切换：同分组内上一个 / 下一个标的或标的组合
     private func applyPageMove(_ dir: Int) {
-        guard !trainingActive else { return }
+        guard !trainingActive, !draftSession.isActive else { return }
         let wasCombo = detailRouter.activeCombo != nil
         let inDrill = drillIn != nil
         guard let page = detailRouter.movePage(dir) else { return }
@@ -1910,11 +1975,11 @@ struct KlineDetailView: View {
                         // 多周期联动范围框：所有 tile 共享开关；只有最右侧视图发布初始范围
                         rangeLinkEnabled: rangeLinkEnabled,
                         isRangeBaseTile: isRangeBaseTile,
-                        // 组合页禁用搜索切换（避免单个视图脱离组合配置）
-                        allowsSearch: detailRouter.activeCombo == nil,
+                        // 组合页禁用搜索切换（避免单个视图脱离组合配置）；试算期间锁定当前标的
+                        allowsSearch: detailRouter.activeCombo == nil && !draftSession.isActive,
                         cardSwipe: cardSwipe,
                         cardSwipePageWidth: pageWidth,
-                        onSelectMainMeta: detailRouter.activeCombo == nil
+                        onSelectMainMeta: detailRouter.activeCombo == nil && !draftSession.isActive
                             ? { meta in selectLinkedMainItem(meta) } : nil,
                         showCustomEditor: $showCustomEditor,
                         showSystemEditor: $showSystemEditor,
@@ -2248,7 +2313,7 @@ struct KlineDetailView: View {
                        suppressCrosshair: suppressCrosshair,
                        // 单图：副图二指标栏右侧也显示 🔍（与联动多图一致），点击打开覆盖式搜索栏切换标的；
                        // 训练态 / 组合页屏蔽搜索
-                       showSubTwoSearchButton: trainingMaxDateValue == nil && detailRouter.activeCombo == nil,
+                       showSubTwoSearchButton: trainingMaxDateValue == nil && detailRouter.activeCombo == nil && !draftSession.isActive,
                        onSubTwoSearch: {
                            showSearch = true
                            // 打开搜索栏时弹起系统键盘
@@ -2340,6 +2405,7 @@ struct KlineDetailView: View {
     /// 若 DB 未就绪则立即返回（isLoaded 变化后会由上层 retry 触发）。
     private func startDrillIn(metaID: Int, period: KlinePeriod,
                               name: String, code: String, type: String) {
+        guard !draftSession.isActive else { return }
         // 1. 立即设置钻取状态：触发 effectiveDual=false，整页立刻切到单图布局（工具栏显示该标的信息）
         //    先 snapshot 再清，保证 snapshot 记录的是进入前的真实联动状态
         drillInSnapshot = (cursorLinkEnabled: cursorLinkEnabled,
@@ -2488,5 +2554,63 @@ private struct LinkedInfoCell: View {
             }
         }
         .padding(.horizontal, 4)
+    }
+}
+
+// MARK: - 指标试算按钮 / 提交进度遮罩
+
+/// 右上角指标试算按钮：默认灰色关闭；开启后高亮为强调色，再点弹出提交/回退确认框
+private struct DraftModeToolbarButton: View {
+    let iconSize: CGFloat
+    let btnH: CGFloat
+    let width: CGFloat
+    let onTap: () -> Void
+
+    @ObservedObject private var draft = IndicatorDraftSession.shared
+    @State private var warmupRunning = false
+
+    var body: some View {
+        Button(action: onTap) {
+            Image(systemName: "testtube.2")
+                .font(.system(size: iconSize))
+                .foregroundColor(draft.isActive ? AppColors.accent : AppColors.textTertiary)
+                .frame(width: width, height: btnH)
+                .contentShape(Rectangle())
+        }
+        .disabled(warmupRunning || draft.isCommitting)
+        .opacity((warmupRunning || draft.isCommitting) ? 0.35 : 1)
+        .accessibilityLabel(draft.isActive ? "指标试算中，点击提交或取消" : "开启指标试算")
+        .accessibilityIdentifier("kline.draftModeButton")
+        .onReceive(FullMarketIndicatorWarmup.shared.$isRunning) { running in
+            if warmupRunning != running { warmupRunning = running }
+        }
+    }
+}
+
+/// 提交试算时的全屏进度遮罩：重算全市场缓存期间阻塞交互并显示进度条
+private struct DraftCommitProgressOverlay: View {
+    @ObservedObject private var warmup = FullMarketIndicatorWarmup.shared
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+            VStack(spacing: 10) {
+                Text("正在更新全市场指标缓存")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(AppColors.textPrimary)
+                TableCacheProgressBar(progress: warmup.progress ?? 0, label: "指标预热")
+                    .frame(width: 260)
+                Text("仅重算变更的周期/指标部分，完成后删除当前标的试算副本")
+                    .font(.system(size: 11))
+                    .foregroundColor(AppColors.textTertiary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(16)
+            .background(AppColors.cardBackground)
+            .cornerRadius(12)
+            .shadow(radius: 12)
+        }
     }
 }

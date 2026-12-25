@@ -71,86 +71,174 @@ final class FullMarketIndicatorWarmup: ObservableObject {
             return
         }
         hasStarted = true
+        // 启动延迟期间若已有后台智能更新在跑（例如用户先改了指标），不再并发启动一轮
+        if isRunning { return }
         isRunning = true
         progress = 0
         completed = 0
         total = 0
-        Task { await runAll() }
+        Task { await runStartup() }
     }
 
     // MARK: - 主流程（串行，每任务一次 await 让出主线程）
 
-    private func runAll() async {
+    private func runStartup() async {
+        guard DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else {
+            isRunning = false
+            progress = nil
+            return
+        }
+        let ok = await performCacheUpdate(reason: "startup")
+        finishProgressDisplay(success: ok)
+    }
+
+    /// 当前配置相对磁盘缓存是否有任何周期/part 需要更新（供非试算态配置变更监听使用）
+    func hasPendingCacheUpdate() -> Bool {
+        guard DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return false }
+        let metas = MarketRowCache.prewarmMetas(for: .all, allMeta: DatabaseManager.shared.metaList)
+        guard !metas.isEmpty else { return false }
+        guard ChartCacheStore.shared.prepareDiskCache() else { return true }
+        for p in KlinePeriod.allCases {
+            if ChartCacheStore.shared.periodUpdatePlan(for: metas, period: p) != .clean { return true }
+        }
+        return false
+    }
+
+    /// 非试算态修改指标后的后台智能更新（只重算变化周期/part；变化期间可中止并在结束后重排）
+    @discardableResult
+    func performBackgroundCacheUpdate() async -> Bool {
+        guard !isRunning, DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return false }
+        guard hasPendingCacheUpdate() else { return true }
+        isRunning = true
+        progress = 0
+        completed = 0
+        total = 0
+        let ok = await performCacheUpdate(reason: "normal-edit")
+        finishProgressDisplay(success: ok)
+        return ok
+    }
+
+    /// 草稿模式提交：按当前配置与磁盘缓存的 part 差异做智能更新（调用方等待完成后持久化配置）
+    @discardableResult
+    func performDraftCommitUpdate() async -> Bool {
+        guard !isRunning, DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return false }
+        isRunning = true
+        progress = 0
+        completed = 0
+        total = 0
+        let ok = await performCacheUpdate(reason: "draft-commit")
+        finishProgressDisplay(success: ok)
+        return ok
+    }
+
+    private func finishProgressDisplay(success: Bool) {
+        isRunning = false
+        if success {
+            progress = 1.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, !self.isRunning else { return }
+                self.progress = nil
+            }
+        } else {
+            progress = nil
+        }
+    }
+
+    private func partDescription(_ c: IndicatorChangedParts) -> String {
+        var items: [String] = []
+        if c.main { items.append("主图") }
+        let names = ["副图1", "副图2", "副图3"]
+        for i in c.subs.sorted() where i < names.count { items.append(names[i]) }
+        return items.isEmpty ? "无" : items.joined(separator: "+")
+    }
+
+    /// 核心更新：先算更新计划（未变周期直接跳过），仅重写变化周期的 pack 文件；
+    /// 变化周期内按 part 复用旧条目未变更曲线，只求值变化 part。
+    private func performCacheUpdate(reason: String) async -> Bool {
         let db = DatabaseManager.shared
         let cache = ChartCacheStore.shared
-        let allMeta = db.metaList
-        let metas = MarketRowCache.prewarmMetas(for: .all, allMeta: allMeta)
+        let metas = MarketRowCache.prewarmMetas(for: .all, allMeta: db.metaList)
         let periods = KlinePeriod.allCases
-        let totalTasks = metas.count * periods.count
-        total = totalTasks
-        completed = 0
-        Self.resetMetricsFile()
-
-        guard totalTasks > 0 else {
+        guard !metas.isEmpty else {
             trace("[FullWarmup] 跳过：全市场标的为空")
-            finishEmpty()
-            return
+            return true
         }
-
-        let startDataVersion = db.dataVersion
-        let datasetFP = IndicatorDiskCache.computeDatasetFingerprint()
-        let configFPs = IndicatorDiskCache.currentConfigFingerprints(periods: periods)
-
-        // 1) 沙盒磁盘缓存命中（每周主库更新 / 增量库变化 / 指标配置变化会因指纹不匹配自动失效）
-        if cache.hasCompleteDiskCache(for: metas, periods: periods, configFingerprints: configFPs) {
-            trace(String(
-                format: "[FullWarmup] 命中沙盒磁盘缓存：跳过全量计算（%d 只 × %d 周期 = %d 条，dataset=%@）",
-                metas.count, periods.count, totalTasks, datasetFP))
-            finishEmpty()
-            return
-        }
-
-        // 2) 未命中：逐条计算并落盘；本轮不把曲线留在内存（内存只保留 LRU 少量）
-        let diskEnabled = cache.beginDiskWarmup(datasetFingerprint: datasetFP, configFingerprints: configFPs)
+        if reason == "startup" { Self.resetMetricsFile() }
         let tStart = CFAbsoluteTimeGetCurrent()
         let memStart = Self.residentMemoryMB()
-        let fpSummary = periods.map { p -> String in
-            let h = (configFPs[p.rawValue]?.hashValue ?? 0) & 0xFFFF
-            return "\(p.rawValue)=\(h)"
-        }.joined(separator: " ")
+        let startDataVersion = db.dataVersion
+        let datasetFP = IndicatorDiskCache.computeDatasetFingerprint()
+        let configParts = Dictionary(uniqueKeysWithValues: periods.map {
+            ($0, KlineChartView.currentConfigParts(period: $0))
+        })
+        let configFPs = Dictionary(uniqueKeysWithValues: periods.map {
+            ($0.rawValue, configParts[$0]!.fullFingerprint)
+        })
+
+        // 1) 加载磁盘缓存（数据变化时内部已清空旧缓存）并计算逐周期更新计划
+        let prepared = cache.prepareDiskCache()
+        if !prepared {
+            // 无可读缓存（或旧数据已失效）：清理残留分片后做全量重建
+            cache.clearAll()
+        }
+        var plans: [KlinePeriod: IndicatorPeriodUpdate] = [:]
+        var dirtyPeriods: [KlinePeriod] = []
+        for p in periods {
+            let plan = cache.periodUpdatePlan(for: metas, period: p)
+            plans[p] = plan
+            if plan != .clean { dirtyPeriods.append(p) }
+        }
+        if dirtyPeriods.isEmpty {
+            trace(String(
+                format: "[FullWarmup] 命中沙盒磁盘缓存：跳过全量计算（%d 只 × %d 周期 = %d 条，dataset=%@）",
+                metas.count, periods.count, metas.count * periods.count, datasetFP))
+            return true
+        }
+
+        let totalTasks = metas.count * dirtyPeriods.count
+        total = totalTasks
+        completed = 0
+        progress = 0
+        let planDesc = dirtyPeriods.map { p -> String in
+            switch plans[p] ?? .full {
+            case .full: return "\(p.rawValue)=全量"
+            case .partial(let c): return "\(p.rawValue)=\(partDescription(c))"
+            case .clean: return ""
+            }
+        }.filter { !$0.isEmpty }.joined(separator: " ")
         trace(String(
-            format: "[FullWarmup] 开始：标的=%@ 只 × 周期=%d = %d 任务；内存=%.1fMB；写盘=%@；配置[%@]",
-            "\(metas.count)", periods.count, totalTasks, memStart,
-            diskEnabled ? "是" : "否（失败，仅本次内存无持久化）", fpSummary))
+            format: "[FullWarmup] 智能更新开始[%@]：标的=%d 只 × 周期=%d = %d 任务（未变更周期跳过）；计划：%@；内存=%.1fMB；dataset=%@",
+            reason, metas.count, dirtyPeriods.count, totalTasks, planDesc, memStart, datasetFP))
+
+        guard cache.beginDiskRewrite(periods: dirtyPeriods) else {
+            trace("[FullWarmup] 创建重写 pack 失败，中止更新")
+            return false
+        }
 
         var failures = 0
         var skippedEmpty = 0
         var aborted = false
         var diskWriteFailed = false
         var lastLogAt = tStart
-        // 分周期统计
         var periodCount: [KlinePeriod: Int] = [:]
         var periodEvalMs: [KlinePeriod: Double] = [:]
         var periodFetchMs: [KlinePeriod: Double] = [:]
         var periodCommitMs: [KlinePeriod: Double] = [:]
 
         outerLoop: for meta in metas {
-            for period in periods {
+            for period in dirtyPeriods {
                 if Task.isCancelled {
                     aborted = true
                     break outerLoop
                 }
-                // 数据版本变化（增量库热重载 / 主库替换）→ 立即中止，避免写入混合新旧数据的缓存
                 if DatabaseManager.shared.dataVersion != startDataVersion {
-                    trace("[FullWarmup] 数据版本变化(\(startDataVersion)→\(DatabaseManager.shared.dataVersion))，中止本轮预热")
+                    trace("[FullWarmup] 数据版本变化(\(startDataVersion)→\(DatabaseManager.shared.dataVersion))，中止本轮更新")
                     aborted = true
                     break outerLoop
                 }
-                let fp = KlineChartView.currentConfigFingerprint(period: period)
-                // 独立 Entry：落盘后即释放，不常驻内存
-                let entry = ChartCacheStore.Entry()
+                let plan = plans[period] ?? .full
+                let fp = configParts[period]?.fullFingerprint ?? KlineChartView.currentConfigFingerprint(period: period)
 
-                // 取数（后台线程；dbQueue 串行执行 SQLite 查询）
                 let tFetch0 = CFAbsoluteTimeGetCurrent()
                 let data = await Self.fetchBarsAsync(metaID: meta.id, period: period)
                 let fetchMs = (CFAbsoluteTimeGetCurrent() - tFetch0) * 1000
@@ -158,13 +246,51 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                 var evalMs = 0.0
                 var commitMs = 0.0
                 var computedOK = false
+                let entry = ChartCacheStore.Entry()
 
                 if data.isEmpty {
                     skippedEmpty += 1
                     entry.configFingerprint = fp
                     entry.prefetchDone = false
                     computedOK = true
+                } else if case .partial(let changed) = plan,
+                          let old = cache.loadRawDiskEntry(metaId: meta.id, period: period),
+                          Self.oldEntryReusable(old: old, dataCount: data.count, changed: changed) {
+                    // ===== part 级增量：未变更曲线直接复用旧条目，只求值变化 part =====
+                    if let fullReq = KlineChartView.makeFullRequest(data: data, period: period) {
+                        let evalReq = KlineChartView.makePartialEvalRequest(
+                            full: fullReq, recomputeMain: changed.main, recomputeSubs: changed.subs)
+                        let tEval0 = CFAbsoluteTimeGetCurrent()
+                        let partialResult = await Self.evaluateOptionalAsync(evalReq)
+                        evalMs = (CFAbsoluteTimeGetCurrent() - tEval0) * 1000
+                        if let partialResult {
+                            let curves = KlineChartView.assemblePartialCurves(
+                                fullReq: fullReq, result: partialResult, period: period,
+                                recomputeMain: changed.main, recomputeSubs: changed.subs)
+                            let merged = Self.mergePartialEntry(
+                                old: old, curves: curves, dataCount: data.count,
+                                fingerprint: fp, changed: changed)
+                            entry.configFingerprint = merged.configFingerprint
+                            entry.mainCurves = merged.mainCurves
+                            entry.mainCache = merged.mainCache
+                            entry.subCurves = merged.subCurves
+                            entry.coverageStart = merged.coverageStart
+                            entry.coverageEnd = merged.coverageEnd
+                            entry.bgCoverageEnd = merged.bgCoverageEnd
+                            entry.prefetchDone = merged.prefetchDone
+                            entry.isPrefetching = false
+                            computedOK = true
+                        } else {
+                            failures += 1
+                            if failures <= 5 {
+                                trace("[FullWarmup] 增量求值失败示例 meta=\(meta.code) \(meta.name) period=\(period.rawValue) parts=\(partDescription(changed))")
+                            }
+                        }
+                    } else {
+                        failures += 1
+                    }
                 } else {
+                    // ===== 整周期/该标的全量求值 =====
                     entry.configFingerprint = fp
                     entry.isPrefetching = true
                     if let req = KlineChartView.makeFullRequest(data: data, period: period) {
@@ -193,10 +319,10 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                     }
                 }
 
-                if computedOK && diskEnabled {
-                    if !cache.appendDiskWarmupEntry(entry, metaId: meta.id, period: period) {
+                if computedOK {
+                    if !cache.appendDiskRewriteEntry(entry, metaId: meta.id, period: period) {
                         diskWriteFailed = true
-                        trace("[FullWarmup] 落盘失败，中止预热：meta=\(meta.code) period=\(period.rawValue)")
+                        trace("[FullWarmup] 落盘失败，中止更新：meta=\(meta.code) period=\(period.rawValue)")
                         aborted = true
                         break outerLoop
                     }
@@ -224,15 +350,14 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                     let mem = Self.residentMemoryMB()
                     let eta = max(0, elapsed / Double(completed) * Double(totalTasks - completed))
                     trace(String(
-                        format: "[FullWarmup] 进度 %d/%d (%.1f%%) meta=%@/%@ period=%@ bars=%d | 用时 %.1fs 平均 %.0fms/任务 %.2f任务/s ETA %.0fs | 内存 %.0fMB (+%.0f) 已落盘 %d 失败 %d 空 %d",
+                        format: "[FullWarmup] 进度 %d/%d (%.1f%%) meta=%@/%@ period=%@ bars=%d | 用时 %.1fs 平均 %.0fms/任务 %.2f任务/s ETA %.0fs | 内存 %.0fMB (+%.0f) 已写 %d 失败 %d 空 %d",
                         completed, totalTasks, ratio * 100,
                         meta.code, meta.name, period.rawValue, data.count,
                         elapsed, avgMs, rate, eta,
-                        mem, mem - memStart, cache.totalEntryCount,
+                        mem, mem - memStart, completed,
                         failures, skippedEmpty))
                 }
 
-                // 周期内存保护
                 if completed % 10 == 0 {
                     let mem = Self.residentMemoryMB()
                     if mem > memoryAbortMB {
@@ -248,28 +373,41 @@ final class FullMarketIndicatorWarmup: ObservableObject {
             }
         }
 
-        // 落盘前最后复核：数据/指标配置未发生变化，且无失败才写 manifest 生效
+        // 落盘前最后复核：数据/指标配置未发生变化，且无失败才切换 manifest
         let finalDataVersion = DatabaseManager.shared.dataVersion
         let finalDatasetFP = IndicatorDiskCache.computeDatasetFingerprint()
-        let finalConfigFPs = IndicatorDiskCache.currentConfigFingerprints(periods: periods)
+        let finalConfigParts = Dictionary(uniqueKeysWithValues: periods.map {
+            ($0, KlineChartView.currentConfigParts(period: $0))
+        })
         let cacheStillValid = finalDataVersion == startDataVersion
             && finalDatasetFP == datasetFP
-            && finalConfigFPs == configFPs
+            && finalConfigParts == configParts
         var diskPersisted = false
-        if !aborted && failures == 0 && cacheStillValid && diskEnabled {
-            diskPersisted = cache.finishDiskWarmup()
-            if !diskPersisted { diskWriteFailed = true }
+        if !aborted && failures == 0 && cacheStillValid {
+            let newConfigFPs = Dictionary(uniqueKeysWithValues: dirtyPeriods.map {
+                ($0.rawValue, configParts[$0]!.fullFingerprint)
+            })
+            let newPartFPs = Dictionary(uniqueKeysWithValues: dirtyPeriods.map {
+                ($0.rawValue, configParts[$0]!)
+            })
+            diskPersisted = cache.finishDiskRewrite(newConfigFingerprints: newConfigFPs,
+                                                    newPartFingerprints: newPartFPs)
+            if diskPersisted {
+                ChartCacheStore.shared.discardMemoryEntries(forPeriods: Set(dirtyPeriods))
+            } else {
+                diskWriteFailed = true
+            }
         } else {
-            cache.cancelDiskWarmup()
+            cache.cancelDiskRewrite()
             if !aborted && failures == 0 && !cacheStillValid {
-                trace("[FullWarmup] 预热期间数据或指标配置变化，放弃写入磁盘缓存")
+                trace("[FullWarmup] 更新期间数据或指标配置变化，放弃写入磁盘缓存")
             }
         }
 
         let elapsed = CFAbsoluteTimeGetCurrent() - tStart
         let memEnd = Self.residentMemoryMB()
         var statsLines: [String] = []
-        for p in periods {
+        for p in dirtyPeriods {
             let c = periodCount[p] ?? 0
             guard c > 0 else { continue }
             let fetchAvg = (periodFetchMs[p] ?? 0) / Double(c)
@@ -279,33 +417,17 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                                      p.rawValue, c, fetchAvg, evalAvg, commitAvg))
         }
         trace(String(
-            format: "[FullWarmup] %@：%d/%d 完成（%.1f%%）用时 %.1fs 平均 %.0fms/任务 %.2f任务/s | 内存 %.1f→%.1fMB (+%.1f) 落盘=%@ 磁盘条目 %d 失败 %d 空 %d 写盘失败=%@ | %@",
-            aborted ? "中止" : "完成",
-            completed, totalTasks, Double(completed) / Double(totalTasks) * 100,
+            format: "[FullWarmup] %@[%@]：%d/%d 完成（%.1f%%）用时 %.1fs 平均 %.0fms/任务 %.2f任务/s | 内存 %.1f→%.1fMB (+%.1f) 落盘=%@ 磁盘条目 %d 失败 %d 空 %d 写盘失败=%@ 计划=%@ | %@",
+            aborted ? "中止" : "完成", reason,
+            completed, totalTasks, totalTasks > 0 ? Double(completed) / Double(totalTasks) * 100 : 0,
             elapsed, elapsed / Double(max(completed, 1)) * 1000,
             Double(completed) / max(elapsed, 0.001),
             memStart, memEnd, memEnd - memStart,
             diskPersisted ? "成功" : "未写入",
             cache.totalEntryCount, failures, skippedEmpty,
-            diskWriteFailed ? "是" : "否",
+            diskWriteFailed ? "是" : "否", planDesc,
             statsLines.joined(separator: " ; ")))
-
-        // 进度条先停在 100% 一小段时间再隐藏
-        progress = 1.0
-        isRunning = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            guard let self, !self.isRunning else { return }
-            self.progress = nil
-        }
-    }
-
-    private func finishEmpty() {
-        isRunning = false
-        progress = 1.0
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            guard let self, !self.isRunning else { return }
-            self.progress = nil
-        }
+        return diskPersisted
     }
 
     // MARK: - 性能指标日志（不依赖调试日志开关，独立落盘便于读取完整数据）
@@ -362,6 +484,53 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                 cont.resume(returning: KlineChartView.evaluatePrefetch(req))
             }
         }
+    }
+
+    /// 部分求值：失败返回 nil（用于中止更新，避免把半成品写入缓存）
+    private nonisolated static func evaluateOptionalAsync(_ req: PrefetchCalcRequest) async -> PrefetchCalcResult? {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                cont.resume(returning: KlineChartView.evaluatePartialRequest(req))
+            }
+        }
+    }
+
+    /// 旧条目能否安全复用未变更 part（数据未变、覆盖完整、未变更曲线长度与当前数据对齐）
+    private nonisolated static func oldEntryReusable(old: ChartCacheStore.Entry,
+                                                     dataCount: Int,
+                                                     changed: IndicatorChangedParts) -> Bool {
+        guard old.prefetchDone else { return false }
+        if !changed.main {
+            guard old.mainCurves.allSatisfy({ $0.values.count == dataCount }) else { return false }
+        }
+        for slot in 0..<3 where !changed.subs.contains(slot) {
+            guard let curves = old.subCurves[slot],
+                  curves.allSatisfy({ $0.values.count == dataCount }) else { return false }
+        }
+        return true
+    }
+
+    /// 合并部分重算结果：变更 part 用新曲线，未变更 part 保留旧条目曲线
+    private nonisolated static func mergePartialEntry(old: ChartCacheStore.Entry,
+                                                      curves: KlineChartView.PartialCurveResult,
+                                                      dataCount: Int,
+                                                      fingerprint: String,
+                                                      changed: IndicatorChangedParts) -> ChartCacheStore.Entry {
+        let e = ChartCacheStore.Entry()
+        e.mainCurves = changed.main ? (curves.main ?? []) : old.mainCurves
+        e.mainCache = MainIndicatorCache()
+        var subs = old.subCurves
+        for slot in changed.subs {
+            subs[slot] = curves.subs[slot] ?? []
+        }
+        e.subCurves = subs
+        e.coverageStart = 0
+        e.coverageEnd = dataCount - 1
+        e.bgCoverageEnd = dataCount - 1
+        e.prefetchDone = true
+        e.isPrefetching = false
+        e.configFingerprint = fingerprint
+        return e
     }
 
     /// 判断求值是否整体失败（Python 失败时 evaluatePrefetch 返回全空占位）

@@ -36,6 +36,10 @@ final class ChartConfigStore: ObservableObject {
     }
     /// 主图指标按周期落盘：周期 rawValue → 指标 id 数组
     private func persistMainIndicators() {
+        guard !IndicatorDraftGate.suppressPersistence else { return }
+        writeMainIndicators()
+    }
+    private func writeMainIndicators() {
         var box: [String: [String]] = [:]
         for (period, ids) in mainIndicatorsByPeriod {
             box[period.rawValue] = ids.sorted()
@@ -45,7 +49,10 @@ final class ChartConfigStore: ObservableObject {
         }
     }
     @Published var showBareK = false {
-        didSet { UserDefaults.standard.set(showBareK, forKey: Self.showBareKKey) }
+        didSet {
+            guard !IndicatorDraftGate.suppressPersistence else { return }
+            UserDefaults.standard.set(showBareK, forKey: Self.showBareKKey)
+        }
     }
     /// 悬浮按钮显示开关（K 线设置「显示」）：默认关闭；
     /// 关闭时禁用且不显示悬浮按钮，开启后恢复显示（持久化，重启保留）
@@ -108,6 +115,10 @@ final class ChartConfigStore: ObservableObject {
     }
     /// 主图激活的自定义指标按周期落盘：周期 rawValue → 自定义指标 UUID 字符串
     private func persistActiveCustom() {
+        guard !IndicatorDraftGate.suppressPersistence else { return }
+        writeActiveCustom()
+    }
+    private func writeActiveCustom() {
         var box: [String: String] = [:]
         for (period, id) in activeCustomByPeriod {
             box[period.rawValue] = id.uuidString
@@ -200,6 +211,10 @@ final class ChartConfigStore: ObservableObject {
     }
     /// 三副图选择按周期落盘：周期 rawValue → 三个副图选择
     private func persistSubSelections() {
+        guard !IndicatorDraftGate.suppressPersistence else { return }
+        writeSubSelections()
+    }
+    private func writeSubSelections() {
         var box: [String: [SubChartSelection]] = [:]
         for (period, sels) in subscriptByPeriod {
             box[period.rawValue] = sels
@@ -207,6 +222,47 @@ final class ChartConfigStore: ObservableObject {
         if let data = try? JSONEncoder().encode(box) {
             UserDefaults.standard.set(data, forKey: Self.subSelectionsByPeriodKey)
         }
+    }
+
+    // MARK: - 指标试算草稿：快照 / 回退 / 提交持久化
+
+    /// 指标相关配置快照（用于草稿模式取消时回退）
+    struct IndicatorConfigSnapshot: Equatable {
+        var mainIndicatorsByPeriod: [KlinePeriod: Set<String>]
+        var subSelectionsByPeriod: [KlinePeriod: [SubChartSelection]]
+        var activeCustomByPeriod: [KlinePeriod: UUID]
+        var showBareK: Bool
+    }
+
+    /// 草稿恢复/提交后自增：驱动各 KlineChartView 重新同步副图选择并强制刷新
+    @Published private(set) var indicatorConfigRevision: Int = 0
+    func bumpIndicatorConfigRevision() { indicatorConfigRevision &+= 1 }
+
+    func indicatorSnapshot() -> IndicatorConfigSnapshot {
+        var subs: [KlinePeriod: [SubChartSelection]] = [:]
+        for p in KlinePeriod.allCases { subs[p] = subSelections(for: p) }
+        return IndicatorConfigSnapshot(mainIndicatorsByPeriod: mainIndicatorsByPeriod,
+                                       subSelectionsByPeriod: subs,
+                                       activeCustomByPeriod: activeCustomByPeriod,
+                                       showBareK: showBareK)
+    }
+
+    /// 取消草稿：恢复进入草稿前的内存配置（磁盘在草稿期间被抑制写入，保持原值）
+    func restoreIndicatorSnapshot(_ snap: IndicatorConfigSnapshot) {
+        mainIndicatorsByPeriod = snap.mainIndicatorsByPeriod
+        subscriptByPeriod = snap.subSelectionsByPeriod
+        activeCustomByPeriod = snap.activeCustomByPeriod
+        showBareK = snap.showBareK
+        applySubKinds(for: selectedPeriod)
+        bumpIndicatorConfigRevision()
+    }
+
+    /// 提交草稿：把指标相关配置落盘（绕过草稿持久化抑制）
+    func flushIndicatorPersistence() {
+        writeMainIndicators()
+        writeSubSelections()
+        writeActiveCustom()
+        UserDefaults.standard.set(showBareK, forKey: Self.showBareKKey)
     }
     private func apply(_ s: SubChartSelection, to m: SubChartModel) {
         if m.kind != s.kind || m.activeCustomID != s.customID {

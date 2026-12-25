@@ -156,6 +156,8 @@ struct ContentView: View {
             MarketRowCache.shared.prewarmMarketData()
             // 启动后全市场 × 全周期指标全量预热（后台串行，进度复用表头进度条）
             FullMarketIndicatorWarmup.shared.startIfNeeded()
+            // 非试算态的指标配置变更监听：自动按周期/part 智能更新全量缓存
+            IndicatorDraftSession.shared.startObservingConfigIfNeeded()
         }
         .onReceive(DatabaseManager.shared.$isLoaded) { loaded in
             // 数据库就绪即预热（直接透传就绪标志，不依赖内部再读 db.isLoaded）

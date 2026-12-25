@@ -40,15 +40,45 @@ final class ChartCacheStore {
         let period: KlinePeriod
     }
 
+    /// 深度复制条目：草稿模式持有独立副本，不污染全量内存缓存（尤其 mainCache 是 class 引用）
+    func deepCopyEntry(_ src: Entry) -> Entry {
+        let e = Entry()
+        e.mainCurves = src.mainCurves
+        e.mainCache = src.mainCache.copyForDraft()
+        e.subCurves = src.subCurves
+        e.coverageStart = src.coverageStart
+        e.coverageEnd = src.coverageEnd
+        e.bgCoverageEnd = src.bgCoverageEnd
+        e.prefetchDone = src.prefetchDone
+        e.isPrefetching = false
+        e.configFingerprint = src.configFingerprint
+        return e
+    }
+
     private var entries: [CacheKey: Entry] = [:]
     /// 标的 LRU 顺序（最近使用的在末尾）
     private var metaOrder: [Int] = []
     /// 内存 LRU 上限：全量结果落盘后按需读盘，内存只保留少量最近使用的标的
     private let maxMetaCount = 12
 
+    /// 草稿模式（指标试算）隔离缓存：只保存当前锁定标的的副本，绝不写全量缓存/磁盘
+    private var draftEntries: [CacheKey: Entry] = [:]
+    private var draftMetaID: Int? = nil
+    var isDraftScoped: Bool { draftMetaID != nil }
+
     /// 获取 (标的, 周期) 的缓存条目（不存在则先尝试沙盒磁盘缓存，再创建空条目），并更新标的 LRU
     func entry(for metaId: Int, period: KlinePeriod) -> Entry {
         let key = CacheKey(metaId: metaId, period: period)
+        if let draftMetaID {
+            if metaId == draftMetaID {
+                if let e = draftEntries[key] { return e }
+                let e = Entry()
+                draftEntries[key] = e
+                return e
+            }
+            // 草稿模式锁定当前标的：其他标的（理论上不会出现）返回不落库的临时条目，避免污染全量缓存
+            return Entry()
+        }
         let e: Entry
         if let existing = entries[key] {
             e = existing
@@ -63,6 +93,40 @@ final class ChartCacheStore {
         }
         touch(metaId)
         return e
+    }
+
+    // MARK: - 草稿模式（指标试算）隔离
+
+    /// 进入草稿：复制当前标的各周期的一份缓存副本（优先内存，其次磁盘），全量缓存保持不动
+    func beginDraftCopy(metaId: Int, periods: [KlinePeriod]) {
+        draftEntries.removeAll()
+        draftMetaID = metaId
+        for p in periods {
+            let key = CacheKey(metaId: metaId, period: p)
+            let fp = KlineChartView.currentConfigFingerprint(period: p)
+            let src: Entry?
+            if let existing = entries[key] {
+                src = existing
+            } else if let disk = IndicatorDiskCache.shared.loadEntry(metaId: metaId, period: p,
+                                                                     currentFingerprint: fp) {
+                src = disk
+            } else {
+                src = nil
+            }
+            draftEntries[key] = src.map { deepCopyEntry($0) } ?? Entry()
+        }
+    }
+
+    /// 结束草稿：丢弃所有副本缓存（全量缓存与磁盘从未被草稿写入）
+    func endDraft() {
+        draftEntries.removeAll()
+        draftMetaID = nil
+    }
+
+    /// 提交后丢弃指定周期的内存条目（下次访问按新配置重新从新磁盘缓存读取）
+    func discardMemoryEntries(forPeriods periods: Set<KlinePeriod>) {
+        guard !periods.isEmpty else { return }
+        entries = entries.filter { !periods.contains($0.key.period) }
     }
 
     /// 预热专用：获取/创建缓存条目但不更新 LRU（保留兼容）
@@ -86,7 +150,14 @@ final class ChartCacheStore {
     /// 返回 true 表示确实发生了失效重置（调用方应同步把自身预计算进度归零，避免写回把覆盖末端顶回去）
     @discardableResult
     func invalidateIfConfigChanged(metaId: Int, period: KlinePeriod, currentFingerprint: String) -> Bool {
-        guard let e = entries[CacheKey(metaId: metaId, period: period)] else { return false }
+        let key = CacheKey(metaId: metaId, period: period)
+        let target: Entry?
+        if let draftMetaID {
+            target = metaId == draftMetaID ? draftEntries[key] : nil
+        } else {
+            target = entries[key]
+        }
+        guard let e = target else { return false }
         guard e.configFingerprint != currentFingerprint else { return false }
         e.prefetchDone = false
         e.bgCoverageEnd = 0
@@ -112,42 +183,47 @@ final class ChartCacheStore {
     func clearAll() {
         entries.removeAll()
         metaOrder.removeAll()
+        draftEntries.removeAll()
+        draftMetaID = nil
         IndicatorDiskCache.shared.clearAll()
     }
 
-    // MARK: - 全市场磁盘预热委托（供 FullMarketIndicatorWarmup 使用）
+    // MARK: - 全市场磁盘缓存委托（供 FullMarketIndicatorWarmup / 草稿提交使用）
 
-    /// 校验磁盘 manifest 是否匹配当前数据/配置指纹
+    /// 校验并加载磁盘缓存（数据源变化才整体失效；配置变化按周期/part 增量更新）
     @discardableResult
     func prepareDiskCache() -> Bool {
         IndicatorDiskCache.shared.ensurePrepared()
     }
 
-    /// 是否已有覆盖全市场 × 全周期的完整磁盘缓存
-    func hasCompleteDiskCache(for metas: [MetaItem], periods: [KlinePeriod],
-                              configFingerprints: [String: String]) -> Bool {
-        IndicatorDiskCache.shared.hasCompleteCache(for: metas, periods: periods,
-                                                   expectedConfigFingerprints: configFingerprints)
+    /// 单周期更新计划：clean / partial(变更 part) / full
+    func periodUpdatePlan(for metas: [MetaItem], period: KlinePeriod) -> IndicatorPeriodUpdate {
+        IndicatorDiskCache.shared.periodUpdatePlan(metas: metas, period: period)
+    }
+
+    /// 读取旧条目（不校验配置指纹，供按 part 增量重写复用未变更曲线）
+    func loadRawDiskEntry(metaId: Int, period: KlinePeriod) -> Entry? {
+        IndicatorDiskCache.shared.loadRawEntry(metaId: metaId, period: period)
     }
 
     @discardableResult
-    func beginDiskWarmup(datasetFingerprint: String,
-                         configFingerprints: [String: String]) -> Bool {
-        IndicatorDiskCache.shared.beginWarmup(datasetFingerprint: datasetFingerprint,
-                                              configFingerprints: configFingerprints)
+    func beginDiskRewrite(periods: [KlinePeriod]) -> Bool {
+        IndicatorDiskCache.shared.beginRewrite(periods: periods)
     }
 
     @discardableResult
-    func appendDiskWarmupEntry(_ entry: Entry, metaId: Int, period: KlinePeriod) -> Bool {
-        IndicatorDiskCache.shared.appendEntry(entry, metaId: metaId, period: period)
+    func appendDiskRewriteEntry(_ entry: Entry, metaId: Int, period: KlinePeriod) -> Bool {
+        IndicatorDiskCache.shared.appendRewriteEntry(entry, metaId: metaId, period: period)
     }
 
     @discardableResult
-    func finishDiskWarmup() -> Bool {
-        IndicatorDiskCache.shared.finishWarmup()
+    func finishDiskRewrite(newConfigFingerprints: [String: String],
+                           newPartFingerprints: [String: IndicatorConfigParts]) -> Bool {
+        IndicatorDiskCache.shared.finishRewrite(newConfigFingerprints: newConfigFingerprints,
+                                                newPartFingerprints: newPartFingerprints)
     }
 
-    func cancelDiskWarmup() {
-        IndicatorDiskCache.shared.cancelWarmup()
+    func cancelDiskRewrite() {
+        IndicatorDiskCache.shared.cancelRewrite()
     }
 }

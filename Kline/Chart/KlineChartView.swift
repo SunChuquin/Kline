@@ -1014,6 +1014,10 @@ struct KlineChartView: View {
             // 顶部栏裸K按钮切换后立即重算（隐藏/恢复主图指标）
             recomputeMainCurves(force: true)
         }
+        .onChange(of: config.indicatorConfigRevision) { _ in
+            // 指标试算取消回退 / 提交后：把覆盖状态与曲线重新对齐到当前配置对应的缓存条目
+            reloadCurvesFromCacheOnConfigRestore()
+        }
         .onChange(of: config.mainMirrored) { _ in
             // 全局多/空镜像（顶部导航栏控制）切换：价格范围取负会改变固定光标的价格映射，
             // 切换时清除固定光标避免错位
@@ -1320,6 +1324,40 @@ struct KlineChartView: View {
                 m.activeCustomID = nil
             }
         }
+    }
+
+    /// 把本视图副图模型的选择同步为 ChartConfigStore 当前快照（草稿回退/提交后调用）
+    func syncSubSelectionsFromStore() {
+        let sels = ChartConfigStore.shared.subSelections(for: period)
+        let models = [subTop, subBottom, subThird]
+        for (i, m) in models.enumerated() where i < sels.count {
+            let s = sels[i]
+            if m.kind != s.kind { m.kind = s.kind }
+            if m.activeCustomID != s.customID { m.activeCustomID = s.customID }
+        }
+    }
+
+    /// 配置快照切换（草稿回退/提交）后：先把覆盖状态对齐到当前配置的缓存条目，
+    /// 再同步副图选择并强制刷新，避免草稿期间 bgCoverageEnd 归零导致旧缓存无法恢复。
+    func reloadCurvesFromCacheOnConfigRestore() {
+        computation.prefetchToken = nil
+        if let metaId {
+            let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
+            let fp = KlineChartView.currentConfigFingerprint(period: period)
+            if entry.configFingerprint == fp,
+               entry.mainCurves.allSatisfy({ $0.values.count == sortedData.count }) {
+                computation.mainCurves = entry.mainCurves
+                computation.mainCache = entry.mainCache
+                computation.indicatorCoverageStart = entry.coverageStart
+                computation.indicatorCoverageEnd = entry.coverageEnd
+                computation.bgCoverageEnd = entry.bgCoverageEnd
+                computation.prefetchDoneFingerprint = nil
+            }
+        }
+        syncSubSelectionsFromStore()
+        syncCustomAfterStoreChange()
+        refreshCurves(force: true)
+        if metaId != nil && !isLinkedTile { startPrefetch() }
     }
 
     // MARK: - 主图

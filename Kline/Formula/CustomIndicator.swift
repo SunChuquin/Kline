@@ -97,6 +97,7 @@ final class CustomIndicatorStore: ObservableObject {
 
     func add(_ indicator: CustomIndicator) {
         indicators.append(indicator)
+        guard !IndicatorDraftGate.suppressPersistence else { return }
         materializeTDX(indicator)
         save()
     }
@@ -104,18 +105,47 @@ final class CustomIndicatorStore: ObservableObject {
     func update(_ indicator: CustomIndicator) {
         guard let idx = indicators.firstIndex(where: { $0.id == indicator.id }) else { return }
         let old = indicators[idx]
-        // 名称可能变了：先移除旧名称在所有周期的 USER_*.tdx，再按新适用范围落地
-        dematerializeTDX(old)
+        if !IndicatorDraftGate.suppressPersistence {
+            // 名称可能变了：先移除旧名称在所有周期的 USER_*.tdx，再按新适用范围落地
+            dematerializeTDX(old)
+        }
         indicators[idx] = indicator
+        guard !IndicatorDraftGate.suppressPersistence else { return }
         materializeTDX(indicator)
         save()
     }
 
     func delete(_ id: UUID) {
         guard let ind = indicators.first(where: { $0.id == id }) else { return }
-        dematerializeTDX(ind)
+        if !IndicatorDraftGate.suppressPersistence {
+            dematerializeTDX(ind)
+        }
         indicators.removeAll { $0.id == id }
+        guard !IndicatorDraftGate.suppressPersistence else { return }
         save()
+    }
+
+    // MARK: - 指标试算草稿：回退 / 提交落地
+
+    /// 取消草稿：恢复进入草稿前的自定义指标列表（草稿期间未写盘）
+    func restoreFromDraft(_ snapshot: [CustomIndicator]) {
+        indicators = snapshot
+    }
+
+    /// 提交草稿：清理旧 USER_*.tdx 后按当前列表重新落地并重载系统指标定义
+    func commitDraftChanges() {
+        let fm = FileManager.default
+        for period in KlinePeriod.allCases {
+            let dir = SystemIndicatorStore.writableDir(for: period)
+            if let files = try? fm.contentsOfDirectory(atPath: dir) {
+                for f in files where f.hasPrefix("USER_") && f.hasSuffix(".tdx") {
+                    try? fm.removeItem(atPath: dir + "/" + f)
+                }
+            }
+        }
+        for ind in indicators { writeMaterializedFile(ind) }
+        save()
+        SystemIndicatorStore.shared.reloadAllPeriods()
     }
 
     // MARK: - 沙盒 .tdx 落地（USER_<名称>.tdx）
@@ -137,6 +167,12 @@ final class CustomIndicatorStore: ObservableObject {
 
     /// 按适用范围把该自定义指标写为各周期目录里的 USER_<名称>.tdx；不适用周期则删除旧副本
     private func materializeTDX(_ ind: CustomIndicator) {
+        writeMaterializedFile(ind)
+        // 周期文件变化后，重载所有周期定义，使图表能读到最新的 USER_*.tdx
+        SystemIndicatorStore.shared.reloadAllPeriods()
+    }
+
+    private func writeMaterializedFile(_ ind: CustomIndicator) {
         let applicable = Set(Self.applicablePeriods(of: ind))
         let fileName = Self.tdxFileName(for: ind)
         let fm = FileManager.default
@@ -153,8 +189,6 @@ final class CustomIndicatorStore: ObservableObject {
                 try? fm.removeItem(atPath: path)
             }
         }
-        // 周期文件变化后，重载所有周期定义，使图表能读到最新的 USER_*.tdx
-        SystemIndicatorStore.shared.reloadAllPeriods()
     }
 
     /// 该自定义指标的沙盒文件名（隐式前缀 USER_ 区分自定义；界面显示仍用原名）

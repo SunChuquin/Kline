@@ -237,6 +237,9 @@ final class SystemIndicatorStore: ObservableObject {
         let groupLine = def.group.isEmpty ? "" : "GROUP=\(def.group)\n"
         let coordLine = def.coord.map { "COORD=\($0)\n" } ?? ""
         let content = "KIND=TECH\nNAME=\(def.name)\nSCOPE=\(scopeStr)\n\(groupLine)\(coordLine)FORMULA:\n\(template)"
+        if IndicatorDraftGate.suppressPersistence {
+            return applyDraftContent(content, for: id, period: period)
+        }
         return write(content, for: id, period: period)
     }
 
@@ -244,6 +247,9 @@ final class SystemIndicatorStore: ObservableObject {
     @discardableResult
     func restoreBuiltin(for id: String, period: KlinePeriod) -> Bool {
         guard let content = builtinContent(for: id) else { return false }
+        if IndicatorDraftGate.suppressPersistence {
+            return applyDraftContent(content, for: id, period: period)
+        }
         return write(content, for: id, period: period)
     }
 
@@ -256,9 +262,56 @@ final class SystemIndicatorStore: ObservableObject {
         for src in urls {
             guard let content = try? String(contentsOf: src, encoding: .utf8) else { ok = false; continue }
             let id = src.deletingPathExtension().lastPathComponent
-            if !write(content, for: id, period: period) { ok = false }
+            if IndicatorDraftGate.suppressPersistence {
+                if !applyDraftContent(content, for: id, period: period) { ok = false }
+            } else if !write(content, for: id, period: period) {
+                ok = false
+            }
         }
         return ok
+    }
+
+    // MARK: - 指标试算草稿（内存试算，不写 .tdx 磁盘文件）
+
+    /// 草稿期间改过的模板：key = "\(folderName)/\(id)"，value = 完整 .tdx 原文
+    private var draftDirtyTemplates: [String: String] = [:]
+
+    func beginDraft() {
+        draftDirtyTemplates.removeAll()
+    }
+
+    /// 草稿态写入：只改内存 defs + 记录脏模板，不落盘
+    private func applyDraftContent(_ content: String, for id: String, period: KlinePeriod) -> Bool {
+        guard let def = parse(content: content, id: id) else { return false }
+        var all = defs
+        var section = all[period.folderName] ?? [:]
+        section[id] = def
+        all[period.folderName] = section
+        defs = all
+        draftDirtyTemplates["\(period.folderName)/\(id)"] = content
+        return true
+    }
+
+    /// 取消草稿：丢弃内存改动，从磁盘重新加载（草稿期间磁盘未被修改）
+    func discardDraft() {
+        draftDirtyTemplates.removeAll()
+        reloadAllPeriods()
+    }
+
+    /// 提交草稿：把脏模板写回各周期 .tdx 后再整体重载
+    func commitDraft() {
+        guard !draftDirtyTemplates.isEmpty else { reloadAllPeriods(); return }
+        let fm = FileManager.default
+        for (key, content) in draftDirtyTemplates {
+            let parts = key.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2,
+                  let period = KlinePeriod.allCases.first(where: { $0.folderName == parts[0] }) else { continue }
+            let dir = Self.writableDir(for: period)
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? content.write(toFile: dir + "/\(parts[1]).tdx", atomically: true, encoding: .utf8)
+        }
+        draftDirtyTemplates.removeAll()
+        reloadAllPeriods()
     }
 
     /// 写入某周期目录的 .tdx 并重载该周期定义

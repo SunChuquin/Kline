@@ -603,6 +603,13 @@ final class MainIndicatorCache {
     var units: [String: UnitSet] = [:]
     /// 主图自定义指标的固定缓存 key（区别于 .tdx 系统指标）
     static let customKey = "__custom__"
+
+    /// 草稿模式深复制：units 是值类型字典/结构体数组，赋值即独立副本，避免污染全量缓存
+    func copyForDraft() -> MainIndicatorCache {
+        let c = MainIndicatorCache()
+        c.units = units
+        return c
+    }
 }
 
 
@@ -1467,18 +1474,18 @@ extension KlineChartView {
 
     /// 当前指标配置指纹：主图开关/参数 + 三个副图指标与参数（含自定义指标公式）。
     /// 用于判断某 (标的, 周期) 的缓存是否仍与当前配置一致：配置变了 → 缓存视为无效、重算。
-    static func currentConfigFingerprint(period: KlinePeriod) -> String {
+    static func currentConfigParts(period: KlinePeriod) -> IndicatorConfigParts {
         let config = ChartConfigStore.shared
         let customStore = CustomIndicatorStore.shared
         let store = SystemIndicatorStore.shared
-        var parts: [String] = []
         // 主图：数据驱动，条目来自 .tdx（SCOPE=main）+ 自定义，按 id+公式 参与指纹
         let customID = config.activeCustomIndicatorID(for: period)
         let custom = customStore.indicators.first { $0.id == customID }
         let entries = mainIndicatorEntries(store: store, customStore: customStore, config: config,
                                            customFormula: custom?.formula, period: period)
-        parts.append(entries.map { "\($0.id)::\($0.formula)" }.joined(separator: "§"))
+        let mainPart = entries.map { "\($0.id)::\($0.formula)" }.joined(separator: "§")
         // 副图：3 个槽位，按该周期记忆读取，含指标类型、公式（VOL/AMO 量均线周期）
+        var subParts: [String] = []
         for sel in config.subSelections(for: period) {
             let customInd = sel.customID.flatMap { id in customStore.indicators.first { $0.id == id } }
             var s = sel.kind
@@ -1489,9 +1496,13 @@ extension KlineChartView {
             } else {
                 s += "|" + (store.formula(for: sel.kind, values: [:], period: period) ?? "")
             }
-            parts.append(s)
+            subParts.append(s)
         }
-        return parts.joined(separator: "\u{1F}")
+        return IndicatorConfigParts(main: mainPart, subs: subParts)
+    }
+
+    static func currentConfigFingerprint(period: KlinePeriod) -> String {
+        currentConfigParts(period: period).fullFingerprint
     }
 
     /// 后台预计算指定 (标的, 周期) 的完整指标并写入缓存。
@@ -1620,6 +1631,109 @@ extension KlineChartView {
         entry.coverageEnd = data.count - 1
         entry.bgCoverageEnd = data.count - 1
         entry.configFingerprint = fingerprint
+    }
+
+    // MARK: - 按 part 增量重算（草稿提交 / 配置变更智能更新）
+
+    struct PartialCurveResult {
+        /// 重算后的主图曲线；nil 表示主图未变更（复用旧缓存）
+        var main: [IndicatorLine]?
+        /// 仅包含本次重算的副图槽位曲线
+        var subs: [Int: [IndicatorLine]]
+    }
+
+    /// 构造部分求值请求：只保留需要重算 part 的公式，其余槽位置空跳过（不浪费 Python 计算）
+    static func makePartialEvalRequest(full req: PrefetchCalcRequest,
+                                       recomputeMain: Bool,
+                                       recomputeSubs: Set<Int>) -> PrefetchCalcRequest {
+        let mainFormulas = recomputeMain ? req.mainFormulas : []
+        let mainIDs = recomputeMain ? req.mainIDs : []
+        var subs: [SubPrefetchRequest] = []
+        subs.reserveCapacity(req.subs.count)
+        for (i, s) in req.subs.enumerated() {
+            if recomputeSubs.contains(i), i < 3 {
+                subs.append(s)
+            } else {
+                subs.append(SubPrefetchRequest(kind: "", customFormula: nil, formula: nil, volPeriods: []))
+            }
+        }
+        return PrefetchCalcRequest(calcStart: req.calcStart, calcEnd: req.calcEnd,
+                                   data: req.data, volumes: req.volumes, turnovers: req.turnovers,
+                                   mainFormulas: mainFormulas, mainIDs: mainIDs, subs: subs)
+    }
+
+    /// 后台执行部分求值：失败返回 nil（用于中止本次更新，绝不写入半成品）
+    nonisolated static func evaluatePartialRequest(_ req: PrefetchCalcRequest) -> PrefetchCalcResult? {
+        evaluatePrefetchViaPython(req)
+    }
+
+    /// 主线程：把部分求值结果组装为主图/副图曲线
+    @MainActor
+    static func assemblePartialCurves(fullReq req: PrefetchCalcRequest,
+                                      result: PrefetchCalcResult,
+                                      period: KlinePeriod,
+                                      recomputeMain: Bool,
+                                      recomputeSubs: Set<Int>) -> PartialCurveResult {
+        let config = ChartConfigStore.shared
+        let customStore = CustomIndicatorStore.shared
+        var mainOut: [IndicatorLine]? = nil
+        if recomputeMain {
+            var curves: [IndicatorLine] = []
+            let customColor = customStore.indicators.first {
+                $0.id == config.activeCustomIndicatorID(for: period)
+            }?.color
+            for (idx, id) in req.mainIDs.enumerated() {
+                guard idx < result.main.count else { continue }
+                let isCustom = id == MainIndicatorCache.customKey
+                for (i, out) in result.main[idx].enumerated() {
+                    guard !tdxAllNaN(out.values) || isChanRow(out) else { continue }
+                    if let built = buildMainLine(id: id, isCustom: isCustom,
+                                                 customColor: isCustom ? customColor : nil, i: i, out: out) {
+                        curves.append(built)
+                    }
+                }
+            }
+            mainOut = curves
+        }
+        var subOut: [Int: [IndicatorLine]] = [:]
+        let subSels = config.subSelections(for: period)
+        for i in recomputeSubs.sorted() {
+            guard i < 3, i < req.subs.count, i < result.subs.count, i < subSels.count else { continue }
+            let sel = subSels[i]
+            let subReq = req.subs[i]
+            let raw = result.subs[i]
+            var sc: [IndicatorLine] = []
+            if subReq.customFormula != nil {
+                let customInd = sel.customID.flatMap { id in customStore.indicators.first { $0.id == id } }
+                for (j, out) in raw.enumerated() {
+                    guard !tdxAllNaN(out.values) else { continue }
+                    sc.append(IndicatorLine(name: prefetchDisplayName(out.name), values: out.values,
+                                            color: prefetchCustomLineColor(j, line: out, indicatorColor: customInd?.color),
+                                            style: out.style, lineWidth: out.lineWidth, hideValue: out.hideValue))
+                }
+            } else if subReq.kind == "VOL" || subReq.kind == "AMO" {
+                let isAmo = subReq.kind == "AMO"
+                let baseSlice = isAmo ? req.turnovers : req.volumes
+                sc.append(IndicatorLine(name: subReq.kind, values: baseSlice,
+                                        color: isAmo ? prefetchUpColor : prefetchDownColor,
+                                        style: .stick, lineWidth: 1, hideValue: false, barColor: .candle))
+                for (p, periodVal) in subReq.volPeriods.enumerated() where periodVal > 0 {
+                    sc.append(IndicatorLine(name: "MA\(periodVal)", values: ChartSeries.ma(values: baseSlice, period: periodVal),
+                                            color: prefetchMaColor(p), style: .solid, lineWidth: 1, hideValue: false))
+                }
+            } else if subReq.formula != nil {
+                for (j, out) in raw.enumerated() {
+                    guard !tdxAllNaN(out.values) else { continue }
+                    sc.append(IndicatorLine(name: prefetchDisplayName(out.name), values: out.values,
+                                            color: prefetchLineColor(from: out, fallback: prefetchMaColor(j)),
+                                            style: out.style, lineWidth: out.lineWidth, hideValue: out.hideValue,
+                                            barColor: out.colorStick ? .sign : .fixed,
+                                            markerColors: out.markerDirections?.map { $0 ? prefetchUpColor : prefetchDownColor }))
+                }
+            }
+            subOut[i] = sc
+        }
+        return PartialCurveResult(main: mainOut, subs: subOut)
     }
 
 }

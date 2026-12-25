@@ -100,7 +100,7 @@ final class SubChartModel: ObservableObject {
 }
 
 /// 单个副图槽位的一次选择记忆（指标类型 + 所属自定义指标 id）
-struct SubChartSelection: Codable {
+struct SubChartSelection: Codable, Equatable {
     var kind: String
     var customID: UUID?
 }
