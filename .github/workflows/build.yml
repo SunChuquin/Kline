@@ -37,7 +37,10 @@ jobs:
         run: |
           set -euo pipefail
           PROXY_ENV="$(/usr/bin/python3 - <<'PY'
+          import socket
           import subprocess
+          import sys
+
           try:
               out = subprocess.check_output(["/usr/sbin/scutil", "--proxy"], text=True, stderr=subprocess.DEVNULL)
           except Exception:
@@ -50,19 +53,44 @@ jobs:
                       return right.strip()
               return None
 
+          def port_reachable(host, port):
+              try:
+                  with socket.create_connection((host, int(port)), timeout=1.5):
+                      return True
+              except Exception:
+                  return False
+
           pairs = []
+          targets = []
           http_url = None
           if value("HTTPEnable") == "1" and value("HTTPProxy") and value("HTTPPort"):
-              http_url = f"http://{value('HTTPProxy')}:{value('HTTPPort')}"
+              host, port = value("HTTPProxy"), value("HTTPPort")
+              http_url = f"http://{host}:{port}"
               pairs += [("http_proxy", http_url), ("HTTP_PROXY", http_url)]
+              targets.append((host, port))
           if value("HTTPSEnable") == "1" and value("HTTPSProxy") and value("HTTPSPort"):
-              url = f"http://{value('HTTPSProxy')}:{value('HTTPSPort')}"
+              host, port = value("HTTPSProxy"), value("HTTPSPort")
+              url = f"http://{host}:{port}"
               pairs += [("https_proxy", url), ("HTTPS_PROXY", url)]
+              targets.append((host, port))
           elif http_url:
               pairs += [("https_proxy", http_url), ("HTTPS_PROXY", http_url)]
           if not pairs and value("SOCKSEnable") == "1" and value("SOCKSProxy") and value("SOCKSPort"):
-              url = f"socks5h://{value('SOCKSProxy')}:{value('SOCKSPort')}"
+              host, port = value("SOCKSProxy"), value("SOCKSPort")
+              url = f"socks5h://{host}:{port}"
               pairs += [("all_proxy", url), ("ALL_PROXY", url)]
+              targets.append((host, port))
+
+          # 端口健康检查：系统代理开着但本地代理进程挂了/正在重启时，
+          # 若把死代理写入 GITHUB_ENV，upload-artifact/checkout 会一直重试数分钟。
+          # 这里探测失败就临时清空代理变量，本次运行走直连。
+          if pairs:
+              for host, port in targets:
+                  if not port_reachable(host, port):
+                      print(f"系统代理 {host}:{port} 端口不可达，跳过代理配置改为直连", file=sys.stderr)
+                      pairs = []
+                      break
+
           if pairs:
               pairs += [("no_proxy", "localhost,127.0.0.1,::1"), ("NO_PROXY", "localhost,127.0.0.1,::1")]
               for k, v in pairs:
@@ -77,7 +105,7 @@ jobs:
             for key in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
               echo "${key}=" >> "$GITHUB_ENV"
             done
-            echo "系统未开启代理 → 后续步骤直连"
+            echo "系统未开启代理或代理端口不可达 → 后续步骤直连"
           fi
 
       - uses: actions/checkout@v4
