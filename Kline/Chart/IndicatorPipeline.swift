@@ -978,6 +978,13 @@ extension KlineChartView {
                 DebugLogger.shared.log("[PyTDXBridge] 诊断 主图commit跳过(拖拽中)")
                 return
             }
+            // 后台全量预取已按当前配置完成：忽略迟到的前台预热波次提交，
+            // 避免近似曲线覆盖已经算好的全历史曲线（关闭全量缓存时新切标的更容易触发该竞态）
+            if self.computation.bgCoverageEnd >= self.sortedData.count - 1,
+               self.computation.prefetchDoneFingerprint == Self.currentConfigFingerprint(period: self.period) {
+                DebugLogger.shared.log("[PyTDXBridge] 忽略迟到的预热主图提交（全量预取已完成）")
+                return
+            }
             var curves: [IndicatorLine] = []
             self.assembleMainCurvesFromCache(into: &curves, entries: entries)
             DebugLogger.shared.log("[PyTDXBridge] 诊断 主图commit 组装=\(curves.count)行")
@@ -1151,6 +1158,12 @@ extension KlineChartView {
     /// 原 recomputeSub 末尾提交块抽为公共提交点——引擎异步完成回填后也走此提交，
     /// 内容与原实现逐行一致（原位置见 recomputeSub 末段）
     func commitSubCurves(_ m: SubChartModel, curves: [IndicatorLine], custom: CustomIndicator?) {
+        // 后台全量预取已按当前配置完成：忽略迟到的前台预热副图提交，避免近似曲线覆盖全历史曲线
+        if computation.bgCoverageEnd >= sortedData.count - 1,
+           computation.prefetchDoneFingerprint == Self.currentConfigFingerprint(period: self.period) {
+            DebugLogger.shared.log("[PyTDXBridge] 忽略迟到的预热副图提交 \(m.kind)（全量预取已完成）")
+            return
+        }
         // 防空保护：重算结果为空（如公式在裁剪区间求值失败/裁剪数据异常）时保留旧曲线，
         // 避免副图被清空变空白；后台分块预计算随后会用正确结果覆盖
         if !curves.isEmpty || m.curves.isEmpty {
