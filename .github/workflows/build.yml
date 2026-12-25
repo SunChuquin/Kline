@@ -259,40 +259,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      # artifact 上传直连（清空大小写所有代理变量：本机代理上传会卡死）；
-      # 存储偶发卡死时限制单步 2 分钟且失败不阻断 job；真正的发布源是上面的 latest Release。
-      - name: Upload .ipa artifact
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
-          HTTP_PROXY: ""
-          HTTPS_PROXY: ""
-          ALL_PROXY: ""
-          NO_PROXY: "*"
-        with:
-          name: Kline-unsigned-ipa
-          path: Kline.ipa
-          compression-level: 0
-
-      - name: Upload .app artifact
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
-          HTTP_PROXY: ""
-          HTTPS_PROXY: ""
-          ALL_PROXY: ""
-          NO_PROXY: "*"
-        with:
-          name: Kline-unsigned-app
-          path: ./build/Build/Products/Release-iphoneos/Kline.app
-          compression-level: 0
+      # 说明：不再上传 Actions artifact（本机到 GitHub artifact 存储上传会长时间卡死，
+      # 而 App 更新只依赖上面的 latest Release；IPA 已在 Release 稳定地址提供）。
