@@ -257,6 +257,74 @@ nonisolated enum CnbWeeklySync {
         }.resume()
     }
 
+    // MARK: 指标缓存完整索引（indicator-cache/index.json，供下载分片/校验）
+
+    nonisolated struct CnbIndicatorCacheIndex: Decodable, Sendable {
+        nonisolated struct Shard: Decodable, Sendable {
+            let name: String
+            let size: Int64
+            let sha256: String
+        }
+        nonisolated struct Pack: Decodable, Sendable {
+            let originalPack: String
+            let gzSize: Int64
+            let shards: [Shard]
+        }
+        nonisolated struct FileInfo: Decodable, Sendable {
+            let name: String
+            let size: Int64
+            let sha256: String
+        }
+        let schema: Int
+        let datasetFingerprint: String?
+        let entryCount: Int?
+        let originalPackBytes: Int64
+        let originalManifestBytes: Int64
+        let originalTotalBytes: Int64
+        let compressedShardBytes: Int64?
+        let totalStoredBytes: Int64?
+        let packs: [String: Pack]
+        let files: [FileInfo]
+        let generatedAt: String?
+        let generatedAtUnix: Double?
+        let sourceMainTradeDate: Int?
+        let sourceMainGeneratedAt: String?
+        let sourceMainOriginalSHA256: String?
+        let pushedAt: String?
+    }
+
+    /// 拉取完整 index.json（含 packs/shards 列表与 sha256），回调在主线程。
+    static func fetchIndicatorCacheIndex(completion: @escaping (Result<CnbIndicatorCacheIndex, String>) -> Void) {
+        let busted = indicatorCacheIndexURLString + "?t=\(Int(Date().timeIntervalSince1970))"
+        guard let url = URL(string: busted) else {
+            completion(.failure("缓存索引 URL 非法"))
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        req.httpMethod = "GET"
+        req.setValue("Kline-iOS", forHTTPHeaderField: "User-Agent")
+        let session = URLSession(configuration: .ephemeral)
+        session.dataTask(with: req) { data, resp, err in
+            session.finishTasksAndInvalidate()
+            let result: Result<CnbIndicatorCacheIndex, String>
+            if let err = err {
+                result = .failure("网络错误：\(err.localizedDescription)")
+            } else {
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                if (200..<300).contains(status), let data = data {
+                    do {
+                        result = .success(try JSONDecoder().decode(CnbIndicatorCacheIndex.self, from: data))
+                    } catch {
+                        result = .failure("缓存索引解析失败：\(error.localizedDescription)")
+                    }
+                } else {
+                    result = .failure("HTTP \(status)")
+                }
+            }
+            DispatchQueue.main.async { completion(result) }
+        }.resume()
+    }
+
     private static func validate(_ m: CnbWeeklyManifest) throws {
         guard m.schema == 1 else { throw CnbSyncError("manifest schema 不支持：\(m.schema)") }
         guard m.channel == "tdx-weekly" else { throw CnbSyncError("manifest channel 不符：\(m.channel)") }
@@ -1013,5 +1081,245 @@ private nonisolated final class ChunkDownloader: NSObject, URLSessionDataDelegat
         onProgress(received)
         session.finishTasksAndInvalidate()
         onFinish(failure)
+    }
+}
+
+// MARK: - CNB 指标缓存下载（indicator-cache 分支：manifest + gzip 分片 → 解压 → 替换 Documents/IndicatorCache）
+
+nonisolated enum CnbIndicatorCacheSync {
+    static let baseURLString = "https://cnb.cool/sunchuquin/kline-data/-/git/raw/indicator-cache/"
+    static let cacheDirName = "IndicatorCache"
+
+    nonisolated struct UpdateSummary: Sendable {
+        let entryCount: Int
+        let decodedBytes: Int64
+        let elapsed: TimeInterval
+    }
+
+    private static let workQueue = DispatchQueue(label: "com.sunck.kline.cnb.indicatorcache.sync",
+                                                 qos: .userInitiated)
+
+    private static var workDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CnbIndicatorCache", isDirectory: true)
+    }
+    private static var stagingDir: URL { workDir.appendingPathComponent("staging", isDirectory: true) }
+    private static var oldDir: URL { workDir.appendingPathComponent("old", isDirectory: true) }
+    private static var cacheDir: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(cacheDirName, isDirectory: true)
+    }
+
+    static func performUpdate(index: CnbWeeklySync.CnbIndicatorCacheIndex,
+                              log: @escaping (String) -> Void,
+                              progress: @escaping (Double, String) -> Void,
+                              completion: @escaping (Result<UpdateSummary, String>) -> Void) {
+        workQueue.async {
+            let startedAt = Date()
+            do {
+                let decoded = try runPrepare(index: index, log: log, progress: progress)
+                DispatchQueue.main.async {
+                    applyReplacement(index: index, decodedBytes: decoded, startedAt: startedAt,
+                                     log: log, progress: progress, completion: completion)
+                }
+            } catch {
+                cleanupStaging()
+                let msg = (error as? CnbSyncError)?.message ?? error.localizedDescription
+                postLog(log, "指标缓存更新失败：\(msg)")
+                DispatchQueue.main.async { completion(.failure(msg)) }
+            }
+        }
+    }
+
+    /// 后台：磁盘检查 → 下载 manifest + 各 pack 的 gzip 分片（流式解压到 staging）→ 分片 sha256 / 解压大小校验。
+    private static func runPrepare(index: CnbWeeklySync.CnbIndicatorCacheIndex,
+                                   log: @escaping (String) -> Void,
+                                   progress: @escaping (Double, String) -> Void) throws -> Int64 {
+        let fm = FileManager.default
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        cleanupStaging()
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+        let free = CnbWeeklySync.freeDiskBytes()
+        let need = index.originalPackBytes + 256 * 1024 * 1024
+        postLog(log, "磁盘空间：可用 \(CnbWeeklySync.formatBytes(free))，至少需要 \(CnbWeeklySync.formatBytes(need))（解压后 \(CnbWeeklySync.formatBytes(index.originalPackBytes)) + 余量）")
+        guard free >= need else {
+            throw CnbSyncError("磁盘空间不足：可用 \(CnbWeeklySync.formatBytes(free))，至少需要 \(CnbWeeklySync.formatBytes(need))")
+        }
+
+        let ts = Int(Date().timeIntervalSince1970)
+        guard let manifestFile = index.files.first(where: { $0.name == "manifest.json" }) else {
+            throw CnbSyncError("缓存索引缺少 manifest.json 条目")
+        }
+        guard let manifestURL = URL(string: baseURLString + "manifest.json?t=\(ts)") else {
+            throw CnbSyncError("manifest URL 非法")
+        }
+        postProgress(progress, 0.02, "下载指标缓存清单（\(CnbWeeklySync.formatBytes(manifestFile.size))）…")
+        postLog(log, "下载 manifest.json（\(CnbWeeklySync.formatBytes(manifestFile.size))）")
+        let manifestPath = stagingDir.appendingPathComponent("manifest.json").path
+        let manifestSHA = try downloadFile(url: manifestURL, expectedBytes: manifestFile.size, to: manifestPath)
+        guard manifestSHA == manifestFile.sha256.lowercased() else {
+            throw CnbSyncError("manifest.json sha256 不符（期望 \(manifestFile.sha256.prefix(12))…，实际 \(manifestSHA.prefix(12))…）")
+        }
+        postLog(log, "manifest.json 下载完成，sha256 校验通过")
+        let packMaxEnd = parsePackMaxEnd(manifestPath: manifestPath)
+
+        let packNames = index.packs.keys.sorted()
+        guard !packNames.isEmpty else { throw CnbSyncError("缓存索引未声明任何 pack") }
+        let shardTotal = packNames.reduce(Int64(0)) { $0 + (index.packs[$1]?.gzSize ?? 0) }
+        let totalCompressed = max(1, (index.compressedShardBytes ?? shardTotal) + manifestFile.size)
+        var doneBytes: Int64 = manifestFile.size
+        var decodedTotal: Int64 = 0
+
+        for (packIdx, packName) in packNames.enumerated() {
+            guard let pack = index.packs[packName], !pack.shards.isEmpty else { continue }
+            let declaredShardBytes = pack.shards.reduce(Int64(0)) { $0 + $1.size }
+            guard declaredShardBytes == pack.gzSize else {
+                throw CnbSyncError("\(pack.originalPack) 分片大小之和与 gzSize 不符")
+            }
+            let outPath = stagingDir.appendingPathComponent(pack.originalPack).path
+            let decoder = try GzipStreamDecoder(outputPath: outPath)
+            defer { decoder.destroy() }
+            let sink = GzipChunkSink(decoder: decoder, compressedBytes: pack.gzSize)
+            postLog(log, "下载 \(pack.originalPack)（\(pack.shards.count) 片 / 压缩 \(CnbWeeklySync.formatBytes(pack.gzSize))）")
+            for (shardIdx, shard) in pack.shards.enumerated() {
+                guard let url = URL(string: baseURLString + shard.name + "?t=\(ts)") else {
+                    throw CnbSyncError("分片 URL 非法：\(shard.name)")
+                }
+                let shardStart = doneBytes
+                let onData: (Data) throws -> Void = { try sink.consume($0) }
+                let onProgress: (Int64) -> Void = { received in
+                    let done = min(totalCompressed, shardStart + received)
+                    let ratio = Double(done) / Double(totalCompressed)
+                    postProgress(progress, 0.02 + 0.93 * ratio,
+                                 "下载指标缓存 \(packIdx + 1)/\(packNames.count)：\(pack.originalPack) 分片 \(shardIdx + 1)/\(pack.shards.count)（\(Int(ratio * 100))%）")
+                }
+                try downloadChunk(url: url, expectedBytes: shard.size, onData: onData, onProgress: onProgress)
+                try sink.finishChunk(expectedBytes: shard.size, expectedSHA: shard.sha256)
+                doneBytes += shard.size
+                postLog(log, "\(shard.name) 下载完成，sha256 校验通过")
+            }
+            let (decodedBytes, _) = try decoder.finish()
+            if let needBytes = packMaxEnd[pack.originalPack], needBytes > 0, decodedBytes < needBytes {
+                throw CnbSyncError("\(pack.originalPack) 解压大小不足：期望 ≥ \(needBytes) B，实际 \(decodedBytes) B")
+            }
+            decodedTotal += decodedBytes
+            postLog(log, "\(pack.originalPack) 解压完成（\(CnbWeeklySync.formatBytes(decodedBytes))）")
+        }
+        postProgress(progress, 0.96, "指标缓存下载与校验完成，准备替换…")
+        return decodedTotal
+    }
+
+    /// 主线程：原子替换 Documents/IndicatorCache（旧目录暂存 → 换入 → 删除旧目录；失败回滚）并重载磁盘索引。
+    @MainActor
+    private static func applyReplacement(index: CnbWeeklySync.CnbIndicatorCacheIndex,
+                                         decodedBytes: Int64,
+                                         startedAt: Date,
+                                         log: @escaping (String) -> Void,
+                                         progress: @escaping (Double, String) -> Void,
+                                         completion: @escaping (Result<UpdateSummary, String>) -> Void) {
+        postProgress(progress, 0.97, "替换本地指标缓存…")
+        let fm = FileManager.default
+        let targetDir = cacheDir
+        let staging = stagingDir
+        let old = oldDir
+        do {
+            try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: old.path) { try fm.removeItem(at: old) }
+            let hadOld = fm.fileExists(atPath: targetDir.path)
+            if hadOld { try fm.moveItem(at: targetDir, to: old) }
+            do {
+                try fm.moveItem(at: staging, to: targetDir)
+            } catch {
+                if hadOld { try? fm.moveItem(at: old, to: targetDir) }
+                throw error
+            }
+            if hadOld { try? fm.removeItem(at: old) }
+            ChartCacheStore.shared.reloadFromDiskAfterExternalReplace()
+            let elapsed = Date().timeIntervalSince(startedAt)
+            let entryCount = index.entryCount ?? 0
+            postProgress(progress, 1.0, "指标缓存已更新")
+            postLog(log, String(format: "指标缓存更新完成：%d 条 · %@ · 耗时 %.1f 秒",
+                                entryCount, CnbWeeklySync.formatBytes(decodedBytes), elapsed))
+            completion(.success(UpdateSummary(entryCount: entryCount, decodedBytes: decodedBytes, elapsed: elapsed)))
+        } catch {
+            cleanupStaging()
+            let msg = "替换指标缓存失败：\(error.localizedDescription)"
+            postLog(log, msg)
+            completion(.failure(msg))
+        }
+    }
+
+    // MARK: 下载辅助
+
+    private static func downloadChunk(url: URL,
+                                      expectedBytes: Int64,
+                                      onData: @escaping (Data) throws -> Void,
+                                      onProgress: @escaping (Int64) -> Void) throws {
+        let sem = DispatchSemaphore(value: 0)
+        let box = CnbResultBox<Result<Void, CnbSyncError>>()
+        let downloader = ChunkDownloader(url: url, expectedBytes: expectedBytes,
+                                         onData: onData, onProgress: onProgress) { err in
+            if let err = err {
+                box.set(.failure(CnbSyncError(err)))
+            } else {
+                box.set(.success(()))
+            }
+            sem.signal()
+        }
+        downloader.start()
+        withExtendedLifetime(downloader) { sem.wait() }
+        guard let result = box.get() else { throw CnbSyncError("下载未返回结果") }
+        if case .failure(let e) = result { throw e }
+    }
+
+    private static func downloadFile(url: URL, expectedBytes: Int64, to path: String) throws -> String {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: path) { try? fm.removeItem(atPath: path) }
+        guard fm.createFile(atPath: path, contents: nil) else {
+            throw CnbSyncError("无法创建临时文件：\(URL(fileURLWithPath: path).lastPathComponent)")
+        }
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        let onData: (Data) throws -> Void = { data in
+            hasher.update(data: data)
+            try handle.write(contentsOf: data)
+        }
+        try downloadChunk(url: url, expectedBytes: expectedBytes, onData: onData, onProgress: { _ in })
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 从缓存 manifest 计算每个 pack 需要的最大字节（entries 的 offset+length 最大值）
+    private static func parsePackMaxEnd(manifestPath: String) -> [String: Int64] {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: manifestPath)),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let packFiles = obj["packFiles"] as? [String: String],
+              let entries = obj["entries"] as? [[String: Any]] else { return [:] }
+        var out: [String: Int64] = [:]
+        for e in entries {
+            guard let period = e["period"] as? String,
+                  let file = packFiles[period],
+                  let offset = (e["offset"] as? NSNumber)?.int64Value,
+                  let length = (e["length"] as? NSNumber)?.int64Value else { continue }
+            out[file] = max(out[file] ?? 0, offset + length)
+        }
+        return out
+    }
+
+    private static func cleanupStaging() {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: stagingDir.path) { try? fm.removeItem(at: stagingDir) }
+    }
+
+    private static func postLog(_ log: @escaping (String) -> Void, _ message: String) {
+        DebugLogger.shared.log("[CNB指标缓存] \(message)")
+        DispatchQueue.main.async { log(message) }
+    }
+
+    private static func postProgress(_ progress: @escaping (Double, String) -> Void,
+                                     _ fraction: Double, _ text: String) {
+        let f = min(1.0, max(0.0, fraction))
+        DispatchQueue.main.async { progress(f, text) }
     }
 }

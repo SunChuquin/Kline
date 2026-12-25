@@ -590,6 +590,27 @@ final class IndicatorDiskCache {
         return parts.joined(separator: "|")
     }
 
+    /// 放宽后的数据指纹比较：忽略 `build=`（App 构建号）与 `baseline=`（设备首次安装日期），
+    /// 只比较 `schema=` / `main=`（主库语义指纹）/ `live=`（增量库语义指纹）。
+    /// 用于接受 CNB 下发缓存（其 build/baseline 来自生成环境，与设备必然不同）。
+    static func dataFingerprintMatches(local: String, remote: String) -> Bool {
+        let l = parseFingerprint(local)
+        let r = parseFingerprint(remote)
+        for key in ["schema", "main", "live"] {
+            guard let lv = l[key], let rv = r[key], lv == rv else { return false }
+        }
+        return true
+    }
+
+    private static func parseFingerprint(_ s: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for token in s.split(separator: "|") {
+            let parts = token.split(separator: "=", maxSplits: 1).map(String.init)
+            if parts.count == 2 { out[parts[0]] = parts[1] }
+        }
+        return out
+    }
+
     /// 旧版数据集指纹（mtime/size 形式）是否仍与当前文件一致：用于升级新指纹格式时免重算直接采用
     private static func legacyDatasetFingerprintMatchesCurrent(_ oldFP: String) -> Bool {
         let tokens = oldFP.split(separator: "|").map(String.init)
@@ -766,6 +787,13 @@ final class IndicatorDiskCache {
                 m.datasetFingerprint = datasetFP
                 adoptedNewFingerprint = true
                 let msg = "[IndicatorDiskCache] 数据集指纹升级为语义指纹（文件未变，复用现有缓存）"
+                DebugLogger.shared.log(msg)
+                Self.appendMetrics(msg)
+            } else if Self.dataFingerprintMatches(local: datasetFP, remote: m.datasetFingerprint) {
+                // 放宽校验：仅 build（App 构建号）/ baseline（首次安装日期）不同，主库与增量库数据一致 → 直接复用
+                m.datasetFingerprint = datasetFP
+                adoptedNewFingerprint = true
+                let msg = "[IndicatorDiskCache] 数据集指纹仅 build/baseline 不同，按数据指纹匹配复用缓存（CNB 下发缓存可用）"
                 DebugLogger.shared.log(msg)
                 Self.appendMetrics(msg)
             } else {
@@ -1119,6 +1147,20 @@ final class IndicatorDiskCache {
     }
 
     // MARK: 统计
+
+    /// 外部（CNB 下载）替换 Documents/IndicatorCache 目录后调用：清空内存索引并重新加载磁盘 manifest。
+    @discardableResult
+    func reloadAfterExternalReplace() -> Bool {
+        prepared = false
+        cacheValid = false
+        index = [:]
+        manifest = nil
+        packValidPeriods = []
+        rewriting = false
+        rewriters.removeAll()
+        rewriteOldManifest = nil
+        return ensurePrepared()
+    }
 
     var storedEntryCount: Int {
         rewriting ? rewriters.values.reduce(0) { $0 + $1.metas.count } : index.count

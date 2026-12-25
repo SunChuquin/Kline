@@ -53,6 +53,9 @@ final class CnbWeeklySyncModel: ObservableObject {
     @Published var remoteCacheGeneratedAt: Date? = nil
     @Published var remoteCacheSourceMainTradeDate: Int? = nil
     @Published var remoteCachePushedAt: Date? = nil
+    @Published var remoteCacheIndex: CnbWeeklySync.CnbIndicatorCacheIndex? = nil
+    @Published var cacheDownloadSizeText = "—"
+    @Published var isCacheDownloading = false
     /// 远程主库生成时间（用于缓存日期兜底比较）
     @Published var remoteGeneratedDate: Date? = nil
     /// 云上主库 ↔ 缓存是否匹配（nil = 尚未比对）
@@ -164,22 +167,86 @@ final class CnbWeeklySyncModel: ObservableObject {
 
     /// 拉取 CNB 指标缓存 index.json，刷新云上主库↔缓存、本地缓存↔CNB 缓存两组对照。
     func refreshRemoteCacheInfo() {
-        CnbWeeklySync.fetchIndicatorCacheInfo { [weak self] result in
+        CnbWeeklySync.fetchIndicatorCacheIndex { [weak self] result in
             guard let self else { return }
             switch result {
-            case .success(let info):
-                self.remoteCacheGeneratedAt = Self.parseISO(info.generatedAt)
-                    ?? info.generatedAtUnix.map { Date(timeIntervalSince1970: $0) }
-                self.remoteCacheSourceMainTradeDate = info.sourceMainTradeDate
-                self.remoteCachePushedAt = Self.parseISO(info.pushedAt)
+            case .success(let idx):
+                self.remoteCacheIndex = idx
+                self.remoteCacheGeneratedAt = Self.parseISO(idx.generatedAt)
+                    ?? idx.generatedAtUnix.map { Date(timeIntervalSince1970: $0) }
+                self.remoteCacheSourceMainTradeDate = idx.sourceMainTradeDate
+                self.remoteCachePushedAt = Self.parseISO(idx.pushedAt)
+                let downloadBytes = idx.compressedShardBytes ?? idx.totalStoredBytes ?? 0
+                self.cacheDownloadSizeText = "下载 \(CnbWeeklySync.formatBytes(downloadBytes)) / 解压后 \(CnbWeeklySync.formatBytes(idx.originalPackBytes))"
             case .failure(let msg):
+                self.remoteCacheIndex = nil
                 self.remoteCacheGeneratedAt = nil
                 self.remoteCacheSourceMainTradeDate = nil
                 self.remoteCachePushedAt = nil
+                self.cacheDownloadSizeText = "—"
                 self.appendLog("指标缓存索引获取失败：\(msg)")
             }
             self.updateCacheCompare()
         }
+    }
+
+    /// 是否可下载指标缓存：需已拉取远程索引、空闲、且本地主库不落后于 CNB 主库
+    /// （缓存对应新主库，本地旧主库会被数据指纹校验拒绝，且更新主库会清掉旧缓存，所以必须先更新主库）
+    var canDownloadCache: Bool {
+        guard !isBusy, remoteCacheIndex != nil else { return false }
+        if let rt = remoteTradeDate, localTradeDate < rt { return false }
+        return true
+    }
+
+    /// 下载 CNB 指标缓存并替换本地 Documents/IndicatorCache
+    func startCacheDownload() {
+        guard !isBusy, let idx = remoteCacheIndex else { return }
+        if let rt = remoteTradeDate, localTradeDate < rt {
+            errorText = "本地主库落后于 CNB 主库（本地 \(localTradeDate)，远程 \(rt)），请先更新主库再下载指标缓存"
+            appendLog("下载指标缓存中止：本地主库落后，先更新主库")
+            return
+        }
+        isBusy = true
+        isCacheDownloading = true
+        errorText = nil
+        successText = nil
+        progressValue = 0
+        stageText = "准备下载指标缓存…"
+        logLines = []
+        refreshLocal()
+        runStartAt = Date()
+        elapsedText = "已用时 0 秒"
+        setIdleTimerDisabled(true)
+        startElapsedTimer()
+        let downloadBytes = idx.compressedShardBytes ?? idx.totalStoredBytes ?? 0
+        appendLog("开始下载指标缓存：生成 \(Self.formatDate(remoteCacheGeneratedAt)) · 下载 \(CnbWeeklySync.formatBytes(downloadBytes)) · 解压后 \(CnbWeeklySync.formatBytes(idx.originalPackBytes))")
+        appendLog("将替换 Documents/IndicatorCache，请保持 App 前台且不要锁屏")
+        CnbIndicatorCacheSync.performUpdate(index: idx, log: { [weak self] line in
+            self?.appendLog(line)
+        }, progress: { [weak self] fraction, text in
+            guard let self else { return }
+            self.progressValue = fraction
+            self.stageText = text
+        }, completion: { [weak self] result in
+            guard let self else { return }
+            self.stopElapsedTimer()
+            self.isCacheDownloading = false
+            self.isBusy = false
+            self.setIdleTimerDisabled(false)
+            self.refreshLocal()
+            switch result {
+            case .failure(let msg):
+                self.errorText = msg
+                self.stageText = "指标缓存更新失败"
+                self.progressValue = nil
+                self.appendLog("指标缓存更新失败：\(msg)")
+            case .success(let summary):
+                self.progressValue = 1.0
+                self.stageText = "指标缓存更新完成"
+                self.successText = "指标缓存已更新（\(summary.entryCount) 条，\(CnbWeeklySync.formatBytes(summary.decodedBytes))，耗时 \(String(format: "%.1f", summary.elapsed)) 秒）"
+                self.appendLog("指标缓存更新成功：\(summary.entryCount) 条")
+            }
+        })
     }
 
     /// 依据日期计算匹配/最新结论：
@@ -338,6 +405,7 @@ struct CnbWeeklySyncView: View {
     var onClose: () -> Void
     @ObservedObject private var model = CnbWeeklySyncModel.shared
     @State private var showConfirmUpdate = false
+    @State private var showConfirmCacheDownload = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -368,6 +436,12 @@ struct CnbWeeklySyncView: View {
             Button("下载并替换") { model.startUpdate() }
         } message: {
             Text("将下载约 \(model.remoteCompressedText)（解压后 \(model.remoteOriginalText)），校验通过后原子替换 Documents/tdx.db，旧库备份为 tdx.db.bak。请保持 App 前台。")
+        }
+        .alert("下载并替换指标缓存？", isPresented: $showConfirmCacheDownload) {
+            Button("取消", role: .cancel) {}
+            Button("下载并替换") { model.startCacheDownload() }
+        } message: {
+            Text("将下载 \(model.cacheDownloadSizeText)，解压后替换 Documents/IndicatorCache。下载期间请保持 App 前台且不要锁屏；若本地主库落后，请先更新主库。")
         }
     }
 
@@ -419,6 +493,8 @@ struct CnbWeeklySyncView: View {
                         valueColor: cachePairColor)
                 Divider()
                 infoRow(title: "CNB 缓存提交时间", value: CnbWeeklySyncModel.formatDate(model.remoteCachePushedAt))
+                Divider()
+                infoRow(title: "指标缓存大小", value: model.cacheDownloadSizeText)
                 Divider()
                 infoRow(title: "本地指标缓存生成", value: CnbWeeklySyncModel.formatDate(model.localCacheCreatedAt))
                 Divider()
@@ -499,8 +575,15 @@ struct CnbWeeklySyncView: View {
                 actionRow(title: updateButtonTitle,
                           systemImage: "arrow.down.circle",
                           enabled: model.canUpdate,
-                          showSpinner: model.isBusy) {
+                          showSpinner: model.isBusy && !model.isCacheDownloading) {
                     showConfirmUpdate = true
+                }
+                Divider()
+                actionRow(title: cacheDownloadButtonTitle,
+                          systemImage: "square.and.arrow.down",
+                          enabled: model.canDownloadCache,
+                          showSpinner: model.isCacheDownloading) {
+                    showConfirmCacheDownload = true
                 }
                 Divider()
                 actionRow(title: "刷新本地状态",
@@ -515,13 +598,23 @@ struct CnbWeeklySyncView: View {
     }
 
     private var updateButtonTitle: String {
-        if model.isBusy { return "正在更新主库…" }
+        if model.isBusy { return model.isCacheDownloading ? "正在处理…" : "正在更新主库…" }
         if let d = model.remoteTradeDate, model.checkState == .outdated || model.checkState == .latest {
             return model.checkState == .outdated
                 ? "下载并替换主库（交易日 \(d)）"
                 : "已是最新（交易日 \(d)）"
         }
         return "下载并替换主库（先检查更新）"
+    }
+
+    private var cacheDownloadButtonTitle: String {
+        if model.isCacheDownloading { return "正在下载指标缓存…" }
+        if model.isBusy { return "正在处理…" }
+        if model.remoteCacheIndex == nil { return "下载指标缓存（先检查更新）" }
+        if let rt = model.remoteTradeDate, model.localTradeDate < rt {
+            return "先更新主库后再下载指标缓存"
+        }
+        return "下载并替换指标缓存（CNB）"
     }
 
     // MARK: 进度 / 结果
