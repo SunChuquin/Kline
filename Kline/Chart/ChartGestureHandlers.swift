@@ -34,10 +34,12 @@ extension KlineChartView {
                 let startInS2 = isInPanel(sy, s2Top, s2Bottom)
                 let startInS3 = isInPanel(sy, s3Top, s3Bottom)
                 if !startInMain && (startInS1 || startInS2 || startInS3) {
-                    drag.startedInSubchart = true
+                    // 副图手势交给 cardSwipeGesture：这里每帧都会进入 onChanged，
+                    // 必须避免重复写 @State（否则每个拖动帧都让整个 KlineChartView body 重算，旧设备明显掉帧）
+                    if !drag.startedInSubchart { drag.startedInSubchart = true }
                     return
                 }
-                drag.startedInSubchart = false
+                if drag.startedInSubchart { drag.startedInSubchart = false }
                 guard startInMain else { return }
                 if !drag.beginLogged {
                     drag.beginLogged = true

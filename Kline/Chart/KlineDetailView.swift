@@ -224,13 +224,34 @@ final class KlineCardSwipeController: ObservableObject {
     }
 }
 
+/// 卡片内容盒子：父页面每次真正重建内容时创建新实例（对象身份变化 → 子视图更新）；
+/// 拖动期间只有 controller.offset 变化，父页面不重建，盒子引用不变 → 可跳过整页子树更新。
+private final class CarouselPageBox {
+    let id: String
+    let content: AnyView
+    init(id: String, content: AnyView) {
+        self.id = id
+        self.content = content
+    }
+}
+
+/// 等值包装：只要盒子还是同一个实例，SwiftUI 就跳过 body 重求值与整棵图表子树 diff，
+/// 把旧设备上「拖动每一帧都遍历三张整页图表树」的开销压到只剩位移属性更新。
+private struct CarouselPageContent: View, Equatable {
+    let box: CarouselPageBox
+    static func == (l: CarouselPageContent, r: CarouselPageContent) -> Bool {
+        l.box === r.box
+    }
+    var body: some View { box.content }
+}
+
 /// 卡片轮播宿主：当前卡片 + 左右相邻卡片并排摆放（各占整页宽），整体按 controller.offset 跟手平移。
-/// 单独观察 controller.offset，拖动期间只刷新本包装层位移，不触发 KlineDetailView 整页重新求值。
+/// 单独观察 controller.offset，拖动期间只更新三页的 offset；页面子树由 CarouselPageContent 等值跳过。
 private struct KlineCardCarouselHost: View {
     @ObservedObject var controller: KlineCardSwipeController
-    let current: AnyView
-    let prev: AnyView?
-    let next: AnyView?
+    let current: CarouselPageBox
+    let prev: CarouselPageBox?
+    let next: CarouselPageBox?
 
     var body: some View {
         GeometryReader { geo in
@@ -238,16 +259,19 @@ private struct KlineCardCarouselHost: View {
             let h = max(1, geo.size.height)
             ZStack(alignment: .topLeading) {
                 if let prev {
-                    prev
+                    CarouselPageContent(box: prev)
+                        .equatable()
                         .frame(width: w, height: h, alignment: .topLeading)
                         .offset(x: -w + controller.offset)
                 }
                 if let next {
-                    next
+                    CarouselPageContent(box: next)
+                        .equatable()
                         .frame(width: w, height: h, alignment: .topLeading)
                         .offset(x: w + controller.offset)
                 }
-                current
+                CarouselPageContent(box: current)
+                    .equatable()
                     .frame(width: w, height: h, alignment: .topLeading)
                     .offset(x: controller.offset)
             }
@@ -323,6 +347,9 @@ private struct KlineNeighborCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppColors.pageBackground)
         .allowsHitTesting(false)
+        // 邻卡是纯静态预览且包含多张 Canvas 图表：预先栅格化成单层 Metal 纹理，
+        // 拖动时只合成图片层，避免旧设备（iPad mini 4）每帧搬运整棵图表视图树
+        .drawingGroup(opaque: true, colorMode: .nonLinear)
     }
 
     // MARK: 联动多图邻卡
@@ -873,22 +900,26 @@ struct KlineDetailView: View {
                     // 卡片轮播：当前页 + 左右相邻页并排摆放，副图区域左右滑动时整排卡片跟手平移
                     KlineCardCarouselHost(
                         controller: cardSwipe,
-                        current: AnyView(currentCardContent(width: geometry.size.width)),
+                        current: CarouselPageBox(
+                            id: "current",
+                            content: AnyView(currentCardContent(width: geometry.size.width))),
                         prev: prevPage.map { page in
-                            AnyView(
-                                KlineNeighborCard(page: page,
-                                                  showsInfoBar: showsNeighborInfoBar,
-                                                  tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
-                                    .id(page.id)
-                            )
+                            CarouselPageBox(
+                                id: page.id,
+                                content: AnyView(
+                                    KlineNeighborCard(page: page,
+                                                      showsInfoBar: showsNeighborInfoBar,
+                                                      tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
+                                        .id(page.id)))
                         },
                         next: nextPage.map { page in
-                            AnyView(
-                                KlineNeighborCard(page: page,
-                                                  showsInfoBar: showsNeighborInfoBar,
-                                                  tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
-                                    .id(page.id)
-                            )
+                            CarouselPageBox(
+                                id: page.id,
+                                content: AnyView(
+                                    KlineNeighborCard(page: page,
+                                                      showsInfoBar: showsNeighborInfoBar,
+                                                      tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
+                                        .id(page.id)))
                         }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
