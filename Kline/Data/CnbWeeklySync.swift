@@ -208,6 +208,55 @@ nonisolated enum CnbWeeklySync {
         }.resume()
     }
 
+    // MARK: 指标缓存日期（indicator-cache 分支 index.json，仅用于主库/缓存日期对照）
+
+    static let indicatorCacheIndexURLString =
+        "https://cnb.cool/sunchuquin/kline-data/-/git/raw/indicator-cache/index.json"
+
+    nonisolated struct IndicatorCacheRemoteInfo: Sendable {
+        let generatedAt: String?
+        let generatedAtUnix: Double?
+        let sourceMainTradeDate: Int?
+        let sourceMainGeneratedAt: String?
+        let pushedAt: String?
+    }
+
+    /// 拉取 CNB indicator-cache/index.json（小文件），拿到缓存生成日期与对应主库日期。
+    /// 仅做日期展示/匹配判断；失败不阻断主库更新流程。回调在主线程。
+    static func fetchIndicatorCacheInfo(completion: @escaping (Result<IndicatorCacheRemoteInfo, String>) -> Void) {
+        let busted = indicatorCacheIndexURLString + "?t=\(Int(Date().timeIntervalSince1970))"
+        guard let url = URL(string: busted) else {
+            completion(.failure("缓存索引 URL 非法"))
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        req.httpMethod = "GET"
+        req.setValue("Kline-iOS", forHTTPHeaderField: "User-Agent")
+        let session = URLSession(configuration: .ephemeral)
+        session.dataTask(with: req) { data, resp, err in
+            session.finishTasksAndInvalidate()
+            let result: Result<IndicatorCacheRemoteInfo, String>
+            if let err = err {
+                result = .failure("网络错误：\(err.localizedDescription)")
+            } else {
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                if (200..<300).contains(status), let data = data,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let info = IndicatorCacheRemoteInfo(
+                        generatedAt: obj["generatedAt"] as? String,
+                        generatedAtUnix: (obj["generatedAtUnix"] as? NSNumber)?.doubleValue,
+                        sourceMainTradeDate: (obj["sourceMainTradeDate"] as? NSNumber)?.intValue,
+                        sourceMainGeneratedAt: obj["sourceMainGeneratedAt"] as? String,
+                        pushedAt: obj["pushedAt"] as? String)
+                    result = .success(info)
+                } else {
+                    result = .failure("HTTP \(status)")
+                }
+            }
+            DispatchQueue.main.async { completion(result) }
+        }.resume()
+    }
+
     private static func validate(_ m: CnbWeeklyManifest) throws {
         guard m.schema == 1 else { throw CnbSyncError("manifest schema 不支持：\(m.schema)") }
         guard m.channel == "tdx-weekly" else { throw CnbSyncError("manifest channel 不符：\(m.channel)") }

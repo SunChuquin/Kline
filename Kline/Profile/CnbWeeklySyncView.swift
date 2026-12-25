@@ -45,6 +45,23 @@ final class CnbWeeklySyncModel: ObservableObject {
     @Published var remoteChunkText = "—"
     @Published var remoteCompressedSHA256Prefix = "—"
 
+    // MARK: 主库 / 指标缓存日期对照
+
+    /// 本地指标缓存生成时间（Documents/IndicatorCache/manifest.json 的 createdAt）
+    @Published var localCacheCreatedAt: Date? = nil
+    /// CNB 指标缓存生成时间 / 对应主库交易日 / 提交时间（indicator-cache/index.json）
+    @Published var remoteCacheGeneratedAt: Date? = nil
+    @Published var remoteCacheSourceMainTradeDate: Int? = nil
+    @Published var remoteCachePushedAt: Date? = nil
+    /// 远程主库生成时间（用于缓存日期兜底比较）
+    @Published var remoteGeneratedDate: Date? = nil
+    /// 云上主库 ↔ 缓存是否匹配（nil = 尚未比对）
+    @Published var cachePairMatched: Bool? = nil
+    @Published var cachePairText = "尚未检查"
+    /// 本地指标缓存 ↔ CNB 缓存是否最新（nil = 尚未比对）
+    @Published var localCacheLatest: Bool? = nil
+    @Published var localCacheCompareText = "尚未检查"
+
     // MARK: 检查状态
 
     @Published var checkState: CheckState = .idle
@@ -76,6 +93,14 @@ final class CnbWeeklySyncModel: ObservableObject {
 
     func refreshLocal() {
         diskFreeBytes = CnbWeeklySync.freeDiskBytes()
+        // 本地指标缓存生成日期：后台只读 manifest 尾部 4KB，不解析 16MB 全量 manifest
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let d = IndicatorDiskCache.readLocalCacheCreatedAt()
+            DispatchQueue.main.async {
+                self?.localCacheCreatedAt = d
+                self?.updateCacheCompare()
+            }
+        }
         guard let st = CnbWeeklySync.readLocalState() else {
             localTradeDate = 0
             localMetaCount = 0
@@ -113,11 +138,14 @@ final class CnbWeeklySyncModel: ObservableObject {
                 self.remoteTradeDate = m.tradeDate
                 self.remoteMetaCount = m.parser?.metaCount
                 self.remoteGeneratedText = m.generatedAtISO ?? (m.generatedAt.map { String($0) } ?? "—")
+                self.remoteGeneratedDate = Self.parseISO(m.generatedAtISO)
+                    ?? m.generatedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 self.remoteCompressedText = CnbWeeklySync.formatBytes(m.db.compressedBytes)
                 self.remoteOriginalText = CnbWeeklySync.formatBytes(m.db.originalBytes)
                 self.remoteChunkText = "\(m.db.chunks.count) 片（\(m.db.compression)）"
                 self.remoteCompressedSHA256Prefix = String(m.db.compressedSHA256.prefix(12)) + "…"
                 self.refreshLocal()
+                self.refreshRemoteCacheInfo()
                 if m.tradeDate > self.localTradeDate {
                     self.checkState = .outdated
                     let localText = self.localTradeDate > 0 ? "\(self.localTradeDate)" : "未知"
@@ -130,6 +158,84 @@ final class CnbWeeklySyncModel: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - 主库 / 指标缓存日期对照
+
+    /// 拉取 CNB 指标缓存 index.json，刷新云上主库↔缓存、本地缓存↔CNB 缓存两组对照。
+    func refreshRemoteCacheInfo() {
+        CnbWeeklySync.fetchIndicatorCacheInfo { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let info):
+                self.remoteCacheGeneratedAt = Self.parseISO(info.generatedAt)
+                    ?? info.generatedAtUnix.map { Date(timeIntervalSince1970: $0) }
+                self.remoteCacheSourceMainTradeDate = info.sourceMainTradeDate
+                self.remoteCachePushedAt = Self.parseISO(info.pushedAt)
+            case .failure(let msg):
+                self.remoteCacheGeneratedAt = nil
+                self.remoteCacheSourceMainTradeDate = nil
+                self.remoteCachePushedAt = nil
+                self.appendLog("指标缓存索引获取失败：\(msg)")
+            }
+            self.updateCacheCompare()
+        }
+    }
+
+    /// 依据日期计算匹配/最新结论：
+    /// - 云上：缓存声明对应的主库交易日 == CNB 主库交易日（缺失时退回“缓存生成时间 ≥ 主库生成时间”）
+    /// - 本地缓存：本地缓存生成时间 ≥ CNB 缓存生成时间
+    func updateCacheCompare() {
+        guard let remoteTrade = remoteTradeDate else {
+            cachePairMatched = nil
+            cachePairText = "尚未检查"
+            localCacheLatest = nil
+            localCacheCompareText = "尚未检查"
+            return
+        }
+        if let src = remoteCacheSourceMainTradeDate {
+            let ok = src == remoteTrade
+            cachePairMatched = ok
+            cachePairText = ok ? "匹配（同为主库交易日 \(src)）"
+                : "不匹配（缓存对应主库 \(src)，当前主库 \(remoteTrade)）"
+        } else if let cg = remoteCacheGeneratedAt, let mg = remoteGeneratedDate {
+            let ok = cg >= mg
+            cachePairMatched = ok
+            cachePairText = ok ? "匹配（缓存生成晚于主库）" : "不匹配（缓存早于主库生成）"
+        } else {
+            cachePairMatched = nil
+            cachePairText = "未获取到 CNB 指标缓存日期"
+        }
+        if let rg = remoteCacheGeneratedAt {
+            if let lg = localCacheCreatedAt {
+                let ok = lg >= rg
+                localCacheLatest = ok
+                localCacheCompareText = ok ? "本地缓存已最新" : "本地缓存落后于 CNB 缓存"
+            } else {
+                localCacheLatest = false
+                localCacheCompareText = "本地无指标缓存"
+            }
+        } else {
+            localCacheLatest = nil
+            localCacheCompareText = "未获取到 CNB 指标缓存日期"
+        }
+    }
+
+    static func parseISO(_ s: String?) -> Date? {
+        guard let s, !s.isEmpty else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: s)
+    }
+
+    static func formatDate(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: date)
     }
 
     // MARK: - 下载并替换
@@ -306,6 +412,20 @@ struct CnbWeeklySyncView: View {
                 Divider()
                 infoRow(title: "远程生成时间", value: model.remoteGeneratedText)
                 Divider()
+                infoRow(title: "CNB 指标缓存生成", value: CnbWeeklySyncModel.formatDate(model.remoteCacheGeneratedAt))
+                Divider()
+                infoRow(title: "缓存对应主库交易日",
+                        value: model.remoteCacheSourceMainTradeDate.map { "\($0)" } ?? "—",
+                        valueColor: cachePairColor)
+                Divider()
+                infoRow(title: "CNB 缓存提交时间", value: CnbWeeklySyncModel.formatDate(model.remoteCachePushedAt))
+                Divider()
+                infoRow(title: "本地指标缓存生成", value: CnbWeeklySyncModel.formatDate(model.localCacheCreatedAt))
+                Divider()
+                infoRow(title: "云上主库 ↔ 缓存", value: model.cachePairText, valueColor: cachePairColor)
+                Divider()
+                infoRow(title: "本地缓存 ↔ CNB 缓存", value: model.localCacheCompareText, valueColor: localCacheCompareColor)
+                Divider()
                 infoRow(title: "压缩 / 解压后",
                         value: model.remoteAvailable ? "\(model.remoteCompressedText) / \(model.remoteOriginalText)" : "—")
                 Divider()
@@ -341,6 +461,22 @@ struct CnbWeeklySyncView: View {
         case .latest: return AppColors.statusSuccess
         case .outdated: return AppColors.statusWarning
         case .failed: return AppColors.statusError
+        }
+    }
+
+    private var cachePairColor: Color {
+        switch model.cachePairMatched {
+        case .some(true): return AppColors.statusSuccess
+        case .some(false): return AppColors.statusWarning
+        case .none: return AppColors.textTertiary
+        }
+    }
+
+    private var localCacheCompareColor: Color {
+        switch model.localCacheLatest {
+        case .some(true): return AppColors.statusSuccess
+        case .some(false): return AppColors.statusWarning
+        case .none: return AppColors.textTertiary
         }
     }
 
