@@ -2393,6 +2393,8 @@ struct KlineDetailView: View {
     /// 注意：当前正在显示的周期由可见 K 线图自己分块预计算，后台只补「不可见」的周期，
     /// 避免后台提前把可见周期标记为完成、与可见视图的进行中计算产生竞态
     private func prefetchOtherPeriods(excluding finished: KlinePeriod) {
+        // 试算期间只维护当前标的副本缓存，不触发其它周期/其它标的的全量预取
+        guard !draftSession.isActive else { return }
         let metaId = item.id
         let visible = config.selectedPeriod
         for period in KlinePeriod.allCases where period != finished && period != visible {

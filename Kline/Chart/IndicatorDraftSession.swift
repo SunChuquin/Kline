@@ -200,6 +200,8 @@ final class IndicatorDraftSession: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
+                // 仅当上一轮因配置途中变化中止时才自动重排；公式求值失败等不自动死循环重试
+                guard FullMarketIndicatorWarmup.shared.shouldRetryOnFinish else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                     self?.handleConfigChangeDebounced()
                 }

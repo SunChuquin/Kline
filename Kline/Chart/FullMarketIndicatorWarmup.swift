@@ -22,6 +22,8 @@ final class FullMarketIndicatorWarmup: ObservableObject {
     @Published private(set) var completed: Int = 0
     @Published private(set) var total: Int = 0
     @Published private(set) var isRunning: Bool = false
+    /// 本轮更新是否因「配置在计算途中再次变化」而中止（仅此情况需自动重排一次，失败/内存保护不重试）
+    private(set) var shouldRetryOnFinish: Bool = false
 
     private var cancellables = Set<AnyCancellable>()
     private var hasStarted = false
@@ -166,6 +168,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         if reason == "startup" { Self.resetMetricsFile() }
         let tStart = CFAbsoluteTimeGetCurrent()
         let memStart = Self.residentMemoryMB()
+        shouldRetryOnFinish = false
         let startDataVersion = db.dataVersion
         let datasetFP = IndicatorDiskCache.computeDatasetFingerprint()
         let configParts = Dictionary(uniqueKeysWithValues: periods.map {
@@ -397,6 +400,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
             cache.cancelDiskRewrite()
             if !aborted && failures == 0 && !cacheStillValid {
                 trace("[FullWarmup] 更新期间数据或指标配置变化，放弃写入磁盘缓存")
+                shouldRetryOnFinish = true
             }
         }
 
