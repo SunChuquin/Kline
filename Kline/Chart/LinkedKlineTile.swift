@@ -48,8 +48,8 @@ struct LinkedKlineTile: View {
     /// 是否允许副图二 🔍 搜索切换标的（标的组合页关闭，避免单个视图脱离组合配置）
     var allowsSearch: Bool = true
     /// 副图整体手势切换标的的共享控制器 + 整页宽度
-    var cardSwipe: KlineCardSwipeController? = nil
-    var cardSwipePageWidth: CGFloat = 0
+    var cardSwitch: KlineCardSwitchController? = nil
+    var cardSwitchPageWidth: CGFloat = 0
     /// 副图二搜索选中标的：上抛父层切换「当前打开标的」（所有联动视图统一跟随）
     var onSelectMainMeta: ((MetaItem) -> Void)? = nil
 
@@ -340,8 +340,8 @@ struct LinkedKlineTile: View {
                        trainingStartDate: trainingStartDate,
                        // 行情页账户买卖点：本格按自身周期聚合后绘制 B/S
                        tradeSignals: tradeSignals,
-                       cardSwipe: cardSwipe,
-                       cardSwipePageWidth: cardSwipePageWidth,
+                       cardSwitch: cardSwitch,
+                       cardSwitchPageWidth: cardSwitchPageWidth,
                        onPeriodPrefetched: { _ in },
                        pinEnabled: pinEnabled,
                        onHasCursorChange: onCursorChange,

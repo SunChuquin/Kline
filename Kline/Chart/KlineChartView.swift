@@ -108,9 +108,9 @@ struct KlineChartView: View {
     /// 「不看账户」时为空
     let tradeSignals: [Int: SimTradeSignal]
     /// 副图整体手势切换标的的共享控制器（所有副图共用一个；nil = 不响应）
-    let cardSwipe: KlineCardSwipeController?
+    let cardSwitch: KlineCardSwitchController?
     /// 整页宽度（卡片跟手位移的换算基准）
-    let cardSwipePageWidth: CGFloat
+    let cardSwitchPageWidth: CGFloat
     /// 当前周期后台预计算全部完成后的回调（用于外层继续预计算其它未计算周期）
     let onPeriodPrefetched: ((KlinePeriod) -> Void)?
     /// 📌 固定光标模式开关（由详情页顶部按钮持有；开启时固定第一个光标，点击切换第二个光标）
@@ -254,8 +254,8 @@ struct KlineChartView: View {
          trainingSignalMarks: [Int: TrainSignalMark] = [:],
          trainingStartDate: Int? = nil,
          tradeSignals: [Int: SimTradeSignal] = [:],
-         cardSwipe: KlineCardSwipeController? = nil,
-         cardSwipePageWidth: CGFloat = 0,
+         cardSwitch: KlineCardSwitchController? = nil,
+         cardSwitchPageWidth: CGFloat = 0,
          onPeriodPrefetched: ((KlinePeriod) -> Void)? = nil,
          pinEnabled: Binding<Bool> = .constant(false),
          onHasCursorChange: ((Bool) -> Void)? = nil,
@@ -286,8 +286,8 @@ struct KlineChartView: View {
         self.trainingSignalMarks = trainingSignalMarks
         self.trainingStartDate = trainingStartDate
         self.tradeSignals = tradeSignals
-        self.cardSwipe = cardSwipe
-        self.cardSwipePageWidth = cardSwipePageWidth
+        self.cardSwitch = cardSwitch
+        self.cardSwitchPageWidth = cardSwitchPageWidth
         self.onPeriodPrefetched = onPeriodPrefetched
         self._pinEnabled = pinEnabled
         self.onHasCursorChange = onHasCursorChange
@@ -699,8 +699,8 @@ struct KlineChartView: View {
             .gesture(chartDragGesture(width: width, candleSpacing: candleSpacing, mainTop: mainTop, mainBottom: mainBottom,
                                       s1Top: s1Top, s1Bottom: s1Bottom, s2Top: s2Top, s2Bottom: s2Bottom,
                                       s3Top: s3Top, s3Bottom: s3Bottom))
-            .simultaneousGesture(cardSwipeGesture(
-                chartOriginY: geometry.frame(in: .named(KlineCardSwipeController.coordinateName)).minY,
+            .simultaneousGesture(subAreaTapGesture(
+                chartOriginY: geometry.frame(in: .named(KlineCardSwitchController.coordinateName)).minY,
                 s1Top: s1Top, s1Bottom: s1Bottom,
                 s2Top: s2Top, s2Bottom: s2Bottom,
                 s3Top: s3Top, s3Bottom: s3Bottom))

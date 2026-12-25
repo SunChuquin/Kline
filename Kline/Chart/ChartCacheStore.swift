@@ -95,6 +95,14 @@ final class ChartCacheStore {
         return e
     }
 
+    /// 预取某标的各周期指标缓存到内存 LRU（供相邻标的点击切换时首帧直接命中）
+    func prewarm(metaId: Int, periods: [KlinePeriod]) {
+        guard draftMetaID == nil else { return }
+        for p in periods {
+            _ = entry(for: metaId, period: p)
+        }
+    }
+
     // MARK: - 草稿模式（指标试算）隔离
 
     /// 进入草稿：复制当前标的各周期的一份缓存副本（优先内存，其次磁盘），全量缓存保持不动

@@ -26,15 +26,15 @@ extension KlineChartView {
                 // 双指手势进行中：平移/缩放由双指手势统一处理，单指手势跳过，避免重复平移/误触发
                 if drag.twoFingerActive { return }
                 // 手势作用域固定为起点所在区域：主图由图表手势状态机处理；
-                // 所有副图面板整体视作一个手势区域，由独立的 cardSwipeGesture 统一接管
-                // （整页图表卡片跟手切换上一个 / 下一个标的），主图状态机对副图起点全程忽略。
+                // 所有副图面板整体视作一个手势区域，由独立的 subAreaTapGesture 处理两侧轻点切标，
+                // 主图状态机对副图起点全程忽略（副图拖动不再触发任何切换）。
                 let sy = value.startLocation.y
                 let startInMain = isInPanel(sy, mainTop, mainBottom)
                 let startInS1 = isInPanel(sy, s1Top, s1Bottom)
                 let startInS2 = isInPanel(sy, s2Top, s2Bottom)
                 let startInS3 = isInPanel(sy, s3Top, s3Bottom)
                 if !startInMain && (startInS1 || startInS2 || startInS3) {
-                    // 副图手势交给 cardSwipeGesture：这里每帧都会进入 onChanged，
+                    // 副图手势交给 subAreaTapGesture：这里每帧都会进入 onChanged，
                     // 必须避免重复写 @State（否则每个拖动帧都让整个 KlineChartView body 重算，旧设备明显掉帧）
                     if !drag.startedInSubchart { drag.startedInSubchart = true }
                     return
@@ -187,7 +187,7 @@ extension KlineChartView {
                 // 松开后 startPrefetch 会因 token 仍在（任务在跑）而直接跳过，不会重复启动
             }
             .onEnded { value in
-                // 副图起点手势由 cardSwipeGesture 负责，这里直接复位防御性状态并返回
+                // 副图起点手势由 subAreaTapGesture 负责，这里直接复位防御性状态并返回
                 if drag.startedInSubchart {
                     drag.startedInSubchart = false
                     drag.isDragging = false
@@ -334,56 +334,31 @@ extension KlineChartView {
         DebugLogger.shared.log("图表出现 标的:\(metaId.map(String.init) ?? "无") 周期:\(self.period.rawValue) 主图:[\(mains)] 副图:[\(subs)] 自定义:\(custom)")
     }
 
-    // MARK: - 副图整体卡片手势（稳定外层坐标系，避免卡片位移反噬平移量）
+    // MARK: - 副图两侧轻点切换（左右滑动切换已删除）
 
-    /// 副图整体手势：起点落在任意副图面板（副图1/2/3 统一）时交给 KlineCardSwipeController；
-    /// 使用 KlineDetailView 根部的稳定命名坐标系换算位移，卡片跟手 offset 不会反过来改变手势 translation。
-    func cardSwipeGesture(chartOriginY: CGFloat,
-                          s1Top: CGFloat, s1Bottom: CGFloat,
-                          s2Top: CGFloat, s2Bottom: CGFloat,
-                          s3Top: CGFloat, s3Bottom: CGFloat) -> some Gesture {
+    /// 副图整体区域轻点手势：起点落在任意副图面板（副图1/2/3 统一）且抬手位移 < 6pt 时，
+    /// 按整屏中线判定左/右半区，交给 KlineCardSwitchController 瞬间切换上一个 / 下一个标的。
+    /// 副图区域内拖动不再做任何卡片跟手位移或切换。
+    func subAreaTapGesture(chartOriginY: CGFloat,
+                           s1Top: CGFloat, s1Bottom: CGFloat,
+                           s2Top: CGFloat, s2Bottom: CGFloat,
+                           s3Top: CGFloat, s3Bottom: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0,
-                    coordinateSpace: .named(KlineCardSwipeController.coordinateName))
-            .onChanged { value in
-                // 双指缩放进行中：卡片跟手手势让位给双指缩放，不误触切换
-                if drag.twoFingerActive {
-                    if drag.cardGestureRouted == true {
-                        drag.cardGestureRouted = false
-                        cardSwipe?.handleEnded(predictedEndTranslation: 0,
-                                               pageWidth: cardSwipePageWidth)
-                    }
-                    return
-                }
-                if drag.cardGestureRouted == nil {
-                    guard cardSwipe != nil, cardSwipePageWidth > 1, !menuIsOpen,
-                          trainingMaxDate == nil else {
-                        drag.cardGestureRouted = false
-                        return
-                    }
-                    let localY = value.startLocation.y - chartOriginY
-                    let inSub = isInPanel(localY, s1Top, s1Bottom)
-                        || isInPanel(localY, s2Top, s2Bottom)
-                        || isInPanel(localY, s3Top, s3Bottom)
-                    drag.cardGestureRouted = inSub
-                }
-                guard drag.cardGestureRouted == true, let controller = cardSwipe else { return }
-                controller.handleChanged(translation: value.translation,
-                                         pageWidth: cardSwipePageWidth)
-            }
+                    coordinateSpace: .named(KlineCardSwitchController.coordinateName))
             .onEnded { value in
-                let routed = drag.cardGestureRouted == true
-                drag.cardGestureRouted = nil
-                guard routed else { return }
-                // 轻点副图区域（位移在阈值内）：按整屏中线判定左/右半区，瞬间切上一张/下一张卡片。
-                // 与左右滑动共用同一套路由（起点落在副图 + canMove 分组边界），轻点只走 handleSubAreaTap，
-                // 拖动仍走 handleEnded 的跟手吸附动画，两者互不干扰。
+                guard !drag.twoFingerActive,
+                      let controller = cardSwitch,
+                      cardSwitchPageWidth > 1,
+                      !menuIsOpen,
+                      trainingMaxDate == nil else { return }
                 let isTap = abs(value.translation.width) < 6 && abs(value.translation.height) < 6
-                if isTap {
-                    cardSwipe?.handleSubAreaTap(atX: value.location.x, pageWidth: cardSwipePageWidth)
-                    return
-                }
-                cardSwipe?.handleEnded(predictedEndTranslation: value.predictedEndTranslation.width,
-                                       pageWidth: cardSwipePageWidth)
+                guard isTap else { return }
+                let localY = value.startLocation.y - chartOriginY
+                let inSub = isInPanel(localY, s1Top, s1Bottom)
+                    || isInPanel(localY, s2Top, s2Bottom)
+                    || isInPanel(localY, s3Top, s3Bottom)
+                guard inSub else { return }
+                controller.handleSubAreaTap(atX: value.location.x, pageWidth: cardSwitchPageWidth)
             }
     }
 

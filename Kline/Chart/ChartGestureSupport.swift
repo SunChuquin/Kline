@@ -5,7 +5,7 @@
 //  图表手势基础设施：拖动状态、双指手势 UIKit 桥接。
 //  从 KlineChartView.swift 拆分而来（与联动复盘无关的通用手势组件）；
 //  KlineChartView 的手势处理逻辑仍在其原文件。
-//  副图区域的卡片跟手切换由 KlineDetailView / KlineCardSwipeController 统一接管。
+//  副图区域两侧轻点切标由 KlineDetailView / KlineCardSwitchController 统一接管（左右滑动切换已删除）。
 //
 
 import SwiftUI
@@ -58,10 +58,8 @@ final class DragState {
     var edgeAutoScroller: ChartMomentumAnimator? = nil
     /// 调试用：本次手势是否已记录起点日志（onEnded 复位）
     var beginLogged = false
-    /// 本次单指手势起点是否落在副图区域（该区域交给 KlineCardSwipeController 处理，主图手势状态机全程忽略）
+    /// 本次单指手势起点是否落在副图区域（副图区域由两侧轻点手势处理，主图手势状态机全程忽略）
     var startedInSubchart = false
-    /// 副图卡片手势路由判定缓存（nil = 尚未判定；true = 起点在副图；false = 不在副图）
-    var cardGestureRouted: Bool? = nil
 
     // MARK: 惯性判定参数（四个条件同时满足才惯性）
 
