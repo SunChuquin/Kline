@@ -446,8 +446,8 @@ struct ProfileDetailView: View {
                                   accessibilityIdentifier: "profile.debug.fileLogging.toggle")
             }
 
-            // 启动性能对比开关：默认全部开启（保持现行行为），关闭某项后重启 App 对比启动流畅度
-            settingsCard("性能对比开关（默认开启，关闭后重启生效）") {
+            // 启动性能对比开关：按项说明默认值，改动后重启 App 对比启动流畅度
+            settingsCard("性能对比开关（按项默认值，改动后重启生效）") {
                 SettingsToggleRow(title: "链路1 启动预取",
                                   subtitle: "启动时主动预取自选全部分组与全市场预热；关闭后不做主动预取（行情数值不加载）",
                                   isOn: $debugPerfConfig.chain1PrefetchEnabled,
@@ -497,6 +497,16 @@ struct ProfileDetailView: View {
                                   titleFontSize: 16,
                                   subtitleFontSize: 12,
                                   accessibilityIdentifier: "profile.debug.perf.chain6.toggle")
+                insetDivider
+                SettingsToggleRow(title: "持久化全量指标缓存（默认关闭）",
+                                  subtitle: "关闭：不预热全市场、不读写磁盘全量缓存，仅打开 K 线图时按需计算屏幕内标的；开启：启用全市场预热与持久化全量缓存（改动后建议重启对比）",
+                                  isOn: $debugPerfConfig.fullMarketCacheEnabled,
+                                  minHeight: 76,
+                                  horizontalPadding: 16,
+                                  verticalPadding: 12,
+                                  titleFontSize: 16,
+                                  subtitleFontSize: 12,
+                                  accessibilityIdentifier: "profile.debug.perf.fullMarketCache.toggle")
             }
 
             settingsCard("调试入口") {

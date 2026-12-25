@@ -210,6 +210,7 @@ final class IndicatorDraftSession: ObservableObject {
     }
 
     private func handleConfigChangeDebounced() {
+        guard DebugPerfSwitches.fullMarketCacheEnabled else { return }
         guard !isActive, !isCommitting else { return }
         guard DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return }
         guard !FullMarketIndicatorWarmup.shared.isRunning else { return }

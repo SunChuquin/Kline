@@ -82,7 +82,8 @@ final class ChartCacheStore {
         let e: Entry
         if let existing = entries[key] {
             e = existing
-        } else if let diskEntry = IndicatorDiskCache.shared.loadEntry(
+        } else if DebugPerfSwitches.fullMarketCacheEnabled,
+                  let diskEntry = IndicatorDiskCache.shared.loadEntry(
             metaId: metaId, period: period,
             currentFingerprint: KlineChartView.currentConfigFingerprint(period: period)) {
             entries[key] = diskEntry
@@ -97,7 +98,7 @@ final class ChartCacheStore {
 
     /// 预取某标的各周期指标缓存到内存 LRU（供相邻标的点击切换时首帧直接命中）
     func prewarm(metaId: Int, periods: [KlinePeriod]) {
-        guard draftMetaID == nil else { return }
+        guard DebugPerfSwitches.fullMarketCacheEnabled, draftMetaID == nil else { return }
         for p in periods {
             _ = entry(for: metaId, period: p)
         }
@@ -115,7 +116,8 @@ final class ChartCacheStore {
             let src: Entry?
             if let existing = entries[key] {
                 src = existing
-            } else if let disk = IndicatorDiskCache.shared.loadEntry(metaId: metaId, period: p,
+            } else if DebugPerfSwitches.fullMarketCacheEnabled,
+                      let disk = IndicatorDiskCache.shared.loadEntry(metaId: metaId, period: p,
                                                                      currentFingerprint: fp) {
                 src = disk
             } else {
@@ -187,13 +189,15 @@ final class ChartCacheStore {
     }
 
     /// 清空全部缓存（数据源切换 / 底层行情数据整体更新时调用，防止旧配置曲线残留）
-    /// 同步清掉沙盒磁盘缓存，避免下次启动读到旧数据算出的曲线。
+    /// 持久化全量缓存开启时同步清掉沙盒磁盘缓存；关闭时只清内存，不触碰磁盘缓存。
     func clearAll() {
         entries.removeAll()
         metaOrder.removeAll()
         draftEntries.removeAll()
         draftMetaID = nil
-        IndicatorDiskCache.shared.clearAll()
+        if DebugPerfSwitches.fullMarketCacheEnabled {
+            IndicatorDiskCache.shared.clearAll()
+        }
     }
 
     // MARK: - 全市场磁盘缓存委托（供 FullMarketIndicatorWarmup / 草稿提交使用）
@@ -201,7 +205,8 @@ final class ChartCacheStore {
     /// 校验并加载磁盘缓存（数据源变化才整体失效；配置变化按周期/part 增量更新）
     @discardableResult
     func prepareDiskCache() -> Bool {
-        IndicatorDiskCache.shared.ensurePrepared()
+        guard DebugPerfSwitches.fullMarketCacheEnabled else { return false }
+        return IndicatorDiskCache.shared.ensurePrepared()
     }
 
     /// 单周期更新计划：clean / partial(变更 part) / full

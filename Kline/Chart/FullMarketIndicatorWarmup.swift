@@ -51,14 +51,19 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         }
     }
 
-    /// 对外入口：启动流程可主动调用（只在 DB 与引擎均就绪时才会真正启动）
+    /// 对外入口：启动流程可主动调用（只在 DB 与引擎均就绪、且持久化全量缓存开关开启时才真正启动）
     func startIfNeeded() {
+        guard DebugPerfSwitches.fullMarketCacheEnabled else {
+            DebugLogger.shared.log("[FullWarmup] 持久化全量缓存开关关闭，跳过全市场预热")
+            return
+        }
         if DatabaseManager.shared.isLoaded && PythonEngineHost.shared.isLoaded {
             scheduleStartIfNeeded()
         }
     }
 
     private func scheduleStartIfNeeded() {
+        guard DebugPerfSwitches.fullMarketCacheEnabled else { return }
         guard !hasStarted, !startScheduled else { return }
         startScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + startDelay) { [weak self] in
@@ -69,6 +74,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
     }
 
     private func beginIfReady() {
+        guard DebugPerfSwitches.fullMarketCacheEnabled else { return }
         guard !hasStarted, DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else {
             return
         }
@@ -96,6 +102,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
 
     /// 当前配置相对磁盘缓存是否有任何周期/part 需要更新（供非试算态配置变更监听使用）
     func hasPendingCacheUpdate() -> Bool {
+        guard DebugPerfSwitches.fullMarketCacheEnabled else { return false }
         guard DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return false }
         let metas = MarketRowCache.prewarmMetas(for: .all, allMeta: DatabaseManager.shared.metaList)
         guard !metas.isEmpty else { return false }
@@ -109,6 +116,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
     /// 非试算态修改指标后的后台智能更新（只重算变化周期/part；变化期间可中止并在结束后重排）
     @discardableResult
     func performBackgroundCacheUpdate() async -> Bool {
+        guard DebugPerfSwitches.fullMarketCacheEnabled else { return true }
         guard !isRunning, DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return false }
         guard hasPendingCacheUpdate() else { return true }
         isRunning = true
@@ -123,6 +131,8 @@ final class FullMarketIndicatorWarmup: ObservableObject {
     /// 草稿模式提交：按当前配置与磁盘缓存的 part 差异做智能更新（调用方等待完成后持久化配置）
     @discardableResult
     func performDraftCommitUpdate() async -> Bool {
+        // 持久化全量缓存关闭：不做全市场重算，草稿提交只持久化配置并丢弃副本
+        guard DebugPerfSwitches.fullMarketCacheEnabled else { return true }
         guard !isRunning, DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return false }
         isRunning = true
         progress = 0
@@ -166,6 +176,11 @@ final class FullMarketIndicatorWarmup: ObservableObject {
     /// 核心更新：先算更新计划（未变周期直接跳过），仅重写变化周期的 pack 文件；
     /// 变化周期内按 part 复用旧条目未变更曲线，只求值变化 part。
     private func performCacheUpdate(reason: String) async -> Bool {
+        guard DebugPerfSwitches.fullMarketCacheEnabled else {
+            DebugLogger.shared.log("[FullWarmup] 持久化全量缓存开关关闭，跳过本轮更新[\(reason)]")
+            hasStarted = false
+            return false
+        }
         let db = DatabaseManager.shared
         let cache = ChartCacheStore.shared
         let metas = MarketRowCache.prewarmMetas(for: .all, allMeta: db.metaList)
@@ -229,6 +244,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         var failures = 0
         var skippedEmpty = 0
         var aborted = false
+        var abortedByCacheSwitch = false
         var diskWriteFailed = false
         var lastLogAt = tStart
         var periodCount: [KlinePeriod: Int] = [:]
@@ -245,6 +261,12 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                 if DatabaseManager.shared.dataVersion != startDataVersion {
                     trace("[FullWarmup] 数据版本变化(\(startDataVersion)→\(DatabaseManager.shared.dataVersion))，中止本轮更新")
                     aborted = true
+                    break outerLoop
+                }
+                if !DebugPerfSwitches.fullMarketCacheEnabled {
+                    trace("[FullWarmup] 持久化全量缓存开关已关闭，中止本轮更新")
+                    aborted = true
+                    abortedByCacheSwitch = true
                     break outerLoop
                 }
                 let plan = plans[period] ?? .full
@@ -458,6 +480,8 @@ final class FullMarketIndicatorWarmup: ObservableObject {
             cache.totalEntryCount, failures, skippedEmpty,
             diskWriteFailed ? "是" : "否", planDesc,
             statsLines.joined(separator: " ; ")))
+        // 因开关关闭中止：允许之后重新开启时能再次发起全市场预热
+        if abortedByCacheSwitch { hasStarted = false }
         return diskPersisted
     }
 

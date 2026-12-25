@@ -640,8 +640,9 @@ struct KlineDetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // 试算期间锁定当前标的：不预取相邻页，点击切卡也被 canMove 拦截
+            // 试算期间锁定当前标的；持久化全量缓存关闭时不做相邻页预取（只计算屏幕内当前标的）
             let canPreloadNeighbors = neighborPagesReady && !draftSession.isActive
+                && DebugPerfSwitches.fullMarketCacheEnabled
             let prevPage = canPreloadNeighbors ? detailRouter.peekPage(-1).map(makeCardPage) : nil
             let nextPage = canPreloadNeighbors ? detailRouter.peekPage(1).map(makeCardPage) : nil
             ZStack(alignment: .topLeading) {
@@ -2167,8 +2168,8 @@ struct KlineDetailView: View {
     /// 注意：当前正在显示的周期由可见 K 线图自己分块预计算，后台只补「不可见」的周期，
     /// 避免后台提前把可见周期标记为完成、与可见视图的进行中计算产生竞态
     private func prefetchOtherPeriods(excluding finished: KlinePeriod) {
-        // 试算期间只维护当前标的副本缓存，不触发其它周期/其它标的的全量预取
-        guard !draftSession.isActive else { return }
+        // 试算期间只维护当前标的副本缓存；持久化全量缓存关闭时不做其它周期预取
+        guard !draftSession.isActive, DebugPerfSwitches.fullMarketCacheEnabled else { return }
         let metaId = item.id
         let visible = config.selectedPeriod
         for period in KlinePeriod.allCases where period != finished && period != visible {
