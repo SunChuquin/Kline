@@ -324,9 +324,9 @@ struct LocalUpdateView: View {
                 return
             }
             guard let n = info?.buildNumber else {
-                // Release 说明无「构建：run #N」可解析——远程状态未知，按失败处理（可点重试）
+                // CNB manifest 缺少构建号——远程状态未知，按失败处理（可点重试）
                 self.engineState = .failed
-                DebugLogger.shared.log("引擎 Release 构建号解析失败（notes 缺 run #N）")
+                DebugLogger.shared.log("引擎 manifest 构建号解析失败")
                 return
             }
             self.engineRemoteBuildNumber = n

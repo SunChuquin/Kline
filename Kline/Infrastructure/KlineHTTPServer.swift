@@ -984,14 +984,14 @@ final class KlineHTTPServer {
         }
     }
 
-    /// install-engine 中段：Release 官方 digest 复核（downloadTipa 已过 sidecar 校验，这里是
-    /// 第二道）。GitHub API 抖动不阻断本地可信链路——release 不可达/digest 缺失时记日志继续装
+    /// install-engine 中段：CNB manifest 官方 digest 复核（downloadTipa 已过 sidecar 校验，这里是
+    /// 第二道）。CNB 抖动不阻断本地可信链路——manifest 不可达/digest 缺失时记日志继续装
     /// （502 的 digest mismatch 场景指 digest 可得但不匹配）；不匹配即删坏包，绝不交给 TrollStore。
     private func verifyDigestThenInstall(path: String, preBuild: Int?, connection: NWConnection) {
         GitHubUpdateService.fetchEngineRelease { [weak self] info, err in
             guard let self = self else { return }
             if err != nil || info?.ipaSHA256 == nil {
-                DebugLogger.shared.log("[install-engine] digest 复核跳过（release 不可达）：\(err ?? "digest 缺失")")
+                DebugLogger.shared.log("[install-engine] digest 复核跳过（manifest 不可达）：\(err ?? "digest 缺失")")
                 self.installEngineAndRespond(preBuild: preBuild, connection: connection)
                 return
             }

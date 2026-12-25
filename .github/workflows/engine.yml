@@ -245,6 +245,86 @@ jobs:
           shasum -a 256 "$ASSET" | tee "${ASSET}.sha256"
           ls -la "$ASSET" "${ASSET}.sha256"
 
+      # 引擎包主发布源：腾讯 CNB（sunchuquin/kline-data 的独立分支 engine-builds，
+      # 孤儿提交强推只保留最新一份 .tipa + .sha256 + manifest.json，App 端引擎更新直接走 CNB）。
+      # 需在仓库 Secrets 配置 CNB_TOKEN；未配置时跳过并警告（仍会发下面的 GitHub Release 备份）。
+      - name: Publish engine build to Tencent CNB
+        timeout-minutes: 10
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CNB_TOKEN:-}" ]; then
+            echo "::warning::未配置 CNB_TOKEN secret，跳过 CNB 引擎包发布"
+            exit 0
+          fi
+          run_with_timeout() {
+            local secs="$1"; shift
+            python3 - "$secs" "$@" <<'PY'
+          import subprocess, sys
+          secs = float(sys.argv[1])
+          cmd = sys.argv[2:]
+          try:
+              sys.exit(subprocess.run(cmd, timeout=secs).returncode)
+          except subprocess.TimeoutExpired:
+              # 不打印完整命令：参数里带认证头，避免令牌编码泄露到日志
+              print(f"命令超时（{int(secs)}s）", file=sys.stderr)
+              sys.exit(124)
+          PY
+          }
+          ASSET="KlineEngine-${PYTHON_VERSION}.tipa"
+          SIDE="${ASSET}.sha256"
+          WORK_DIR="$(mktemp -d /tmp/cnb-engine-builds.XXXXXX)"
+          cp "$ASSET" "$SIDE" "$WORK_DIR/"
+          python3 - "$WORK_DIR/manifest.json" "$ASSET" "$SIDE" <<'PY'
+          import json, os, sys, time
+
+          manifest_path, asset, side = sys.argv[1], sys.argv[2], sys.argv[3]
+          sha = open(side, encoding="utf-8").read().split()[0].lower()
+          manifest = {
+              "schema": 1,
+              "engineVersion": os.environ["PYTHON_VERSION"],
+              "buildNumber": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "commit": os.environ["GITHUB_SHA"],
+              "builtAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "tipaName": asset,
+              "tipaSize": os.path.getsize(asset),
+              "tipaSHA256": sha,
+          }
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, ensure_ascii=False))
+          PY
+          cd "$WORK_DIR"
+          git init -q -b engine-builds
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$ASSET" "$SIDE" manifest.json
+          git commit -q -m "Engine ${PYTHON_VERSION} build #${GITHUB_RUN_NUMBER} (${GITHUB_SHA:0:7})"
+          # 直连 CNB（显式覆盖可能存在的 git/环境代理）；令牌走 Authorization 头不进 URL
+          AUTH_B64="$(printf 'cnb:%s' "$CNB_TOKEN" | base64)"
+          GIT_DIRECT=(env -u http_proxy -u https_proxy -u all_proxy -u no_proxy \
+            -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u NO_PROXY \
+            GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c http.proxy= -c https.proxy=)
+          push_ok=0
+          for attempt in 1 2 3; do
+            if run_with_timeout 300 "${GIT_DIRECT[@]}" \
+                -c "http.extraHeader=Authorization: Basic $AUTH_B64" \
+                -c http.postBuffer=104857600 \
+                push --force https://cnb.cool/sunchuquin/kline-data.git engine-builds:engine-builds; then
+              push_ok=1
+              break
+            fi
+            echo "CNB 引擎包上传第 ${attempt} 次失败，5 秒后重试..."
+            sleep 5
+          done
+          if [ "$push_ok" != "1" ]; then
+            echo "CNB 引擎包上传连续 3 次失败"
+            exit 1
+          fi
+          echo "已发布引擎包到 CNB：https://cnb.cool/sunchuquin/kline-data/-/git/raw/engine-builds/manifest.json"
+
       - name: Publish engine Release (idempotent)
         run: |
           ASSET="KlineEngine-${PYTHON_VERSION}.tipa"

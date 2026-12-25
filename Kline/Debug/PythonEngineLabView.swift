@@ -23,9 +23,8 @@ struct PythonEngineLabView: View {
 
     @StateObject private var host = PythonEngineHost.shared
 
-    /// 引擎 .tipa 下载地址（GitHub Release 独立通道 tag engine-3.14.7，与 IPA 的 latest 互不干扰）
-    private static let engineTipaURL =
-        URL(string: "https://github.com/SunChuquin/Kline/releases/download/engine-3.14.7/KlineEngine-3.14.7.tipa")!
+    /// 引擎 .tipa 下载地址（CNB engine-builds 分支，与 App 的 app-builds 通道互不干扰）
+    private static var engineTipaURL: URL { GitHubUpdateService.engineTipaURL }
 
     // 状态区（由「刷新状态」与各操作完成后刷新，避免每次渲染扫盘）
     @State private var engineStatus: PythonEngineStatus = .notInstalled
