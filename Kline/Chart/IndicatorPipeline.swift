@@ -722,20 +722,25 @@ extension KlineChartView {
         // 未覆盖部分渲染时因 NaN 自然显示裸K，由后台 prefetch 继续推进覆盖后替换
         if !force, !bgCovered, !computation.mainCurves.isEmpty, aligned { return }
         var curves: [IndicatorLine] = []
+        var didScheduleAsyncMainWave = false
         if !config.showBareK {
             let store = SystemIndicatorStore.shared
             let custom = activeCustomIndicator
             // 计算区间选择（同 recomputeSub）：
-            // - 正确覆盖（bgCovered）用全量已覆盖区间；否则 mergedCalcRange 近似前台（可见+预热）。
-            // - 【2026-10-16 修正】原「联动隔离+force 首开用全量 [0..<count]」例外已删除：
-            //   那是 Swift 前台求值时代的设计（全量在 Swift 毫秒级）；求值下沉 Python 后，A8 上
-            //   全量前台波次要等数秒（用户实证「打开标的等全量计算才显示主图指标」）。
-            //   前台只算可见+预热（快速上屏的近似值），全量正确性由后台单次全量预取随后覆盖。
+            // - 正确覆盖（bgCovered）用全量已覆盖区间；
+            // - 关闭图表指标预热（个人中心性能开关）时：直接一次计算完整历史 [0...末根]（训练态限制到训练日）；
+            // - 否则 mergedCalcRange 近似前台（可见+50根预热），全量由后台预取随后覆盖。
             var calcStart: Int
             var calcEnd: Int
             if bgCovered {
                 calcStart = 0
                 calcEnd = computation.bgCoverageEnd
+            } else if !DebugPerfSwitches.chartWarmupEnabled {
+                let fullEnd = max(0, sortedData.count - 1)
+                calcStart = 0
+                calcEnd = trainingMaxDate == nil ? fullEnd : max(0, min(indicatorCalcEnd, fullEnd))
+                computation.indicatorCoverageStart = 0
+                computation.indicatorCoverageEnd = calcEnd
             } else {
                 (calcStart, calcEnd) = mergedCalcRange(needStart: indicatorCalcStart, needEnd: indicatorCalcEnd)
             }
@@ -770,10 +775,12 @@ extension KlineChartView {
             let (pending, formulaLevel) = collectMainPendingUnits(entries: entries, calcStart: calcStart, calcEnd: calcEnd)
             assembleMainCurvesFromCache(into: &curves, entries: entries)
             if !formulaLevel.isEmpty {
+                didScheduleAsyncMainWave = true
                 evaluateMainFormulasViaEngine(formulaLevel, entries: entries, customColor: customColor,
                                               calcStart: calcStart, calcEnd: calcEnd)
             }
             if !pending.isEmpty {
+                didScheduleAsyncMainWave = true
                 evaluateMainPendingViaEngine(pending, entries: entries, customColor: customColor,
                                              calcStart: calcStart, calcEnd: calcEnd)
             }
@@ -784,8 +791,36 @@ extension KlineChartView {
         } else {
             // 裸K：不显示指标，清空自定义缓存（其余指标缓存保留，切回裸K时复用）
             computation.mainCache.units[MainIndicatorCache.customKey] = nil
+            if !DebugPerfSwitches.chartWarmupEnabled {
+                let fullEnd = max(0, sortedData.count - 1)
+                computation.indicatorCoverageStart = 0
+                computation.indicatorCoverageEnd = trainingMaxDate == nil ? fullEnd : max(0, min(indicatorCalcEnd, fullEnd))
+            }
         }
         commitMainCurves(curves)
+        // 关闭预热且没有异步主图波次（裸K/无公式）：直接标记覆盖完成，后续滑动复用全量结果
+        if !DebugPerfSwitches.chartWarmupEnabled, !didScheduleAsyncMainWave {
+            markDirectFullCoverageIfNeeded()
+        }
+    }
+
+    /// 关闭图表指标预热时：前台一次性全历史计算完成后，标记覆盖完成，
+    /// 让后续拖动/缩放直接复用本次结果，不再启动后台全量预取。
+    private func markDirectFullCoverageIfNeeded() {
+        guard !DebugPerfSwitches.chartWarmupEnabled, !sortedData.isEmpty else { return }
+        let covered = max(0, min(computation.indicatorCoverageEnd, sortedData.count - 1))
+        computation.bgCoverageEnd = max(computation.bgCoverageEnd, covered)
+        if let metaId {
+            let e = ChartCacheStore.shared.entry(for: metaId, period: period)
+            e.bgCoverageEnd = max(e.bgCoverageEnd, covered)
+            if covered >= sortedData.count - 1 {
+                e.prefetchDone = true
+                e.isPrefetching = false
+            }
+        }
+        if covered >= sortedData.count - 1 {
+            computation.prefetchDoneFingerprint = Self.currentConfigFingerprint(period: period)
+        }
     }
 
     /// 主图提交：写 mainCurves + (标的, 周期) 缓存写回。
@@ -980,7 +1015,8 @@ extension KlineChartView {
             }
             // 后台全量预取已按当前配置完成：忽略迟到的前台预热波次提交，
             // 避免近似曲线覆盖已经算好的全历史曲线（关闭全量缓存时新切标的更容易触发该竞态）
-            if self.computation.bgCoverageEnd >= self.sortedData.count - 1,
+            if DebugPerfSwitches.chartWarmupEnabled,
+               self.computation.bgCoverageEnd >= self.sortedData.count - 1,
                self.computation.prefetchDoneFingerprint == Self.currentConfigFingerprint(period: self.period) {
                 DebugLogger.shared.log("[PyTDXBridge] 忽略迟到的预热主图提交（全量预取已完成）")
                 return
@@ -989,6 +1025,11 @@ extension KlineChartView {
             self.assembleMainCurvesFromCache(into: &curves, entries: entries)
             DebugLogger.shared.log("[PyTDXBridge] 诊断 主图commit 组装=\(curves.count)行")
             self.commitMainCurves(curves)
+            if !DebugPerfSwitches.chartWarmupEnabled {
+                // 关闭预热：本次前台波次已是完整历史，标记完成，不再启动后台预取
+                self.markDirectFullCoverageIfNeeded()
+                return
+            }
             self.kickPrefetchAfterWarmup()
         }
     }
@@ -1095,6 +1136,12 @@ extension KlineChartView {
         if bgCovered {
             calcStart = 0
             calcEnd = computation.bgCoverageEnd
+        } else if !DebugPerfSwitches.chartWarmupEnabled {
+            let fullEnd = max(0, sortedData.count - 1)
+            calcStart = 0
+            calcEnd = trainingMaxDate == nil ? fullEnd : max(0, min(indicatorCalcEnd, fullEnd))
+            computation.indicatorCoverageStart = 0
+            computation.indicatorCoverageEnd = max(computation.indicatorCoverageEnd, calcEnd)
         } else {
             (calcStart, calcEnd) = mergedCalcRange(needStart: indicatorCalcStart, needEnd: indicatorCalcEnd)
         }
@@ -1159,7 +1206,8 @@ extension KlineChartView {
     /// 内容与原实现逐行一致（原位置见 recomputeSub 末段）
     func commitSubCurves(_ m: SubChartModel, curves: [IndicatorLine], custom: CustomIndicator?) {
         // 后台全量预取已按当前配置完成：忽略迟到的前台预热副图提交，避免近似曲线覆盖全历史曲线
-        if computation.bgCoverageEnd >= sortedData.count - 1,
+        if DebugPerfSwitches.chartWarmupEnabled,
+           computation.bgCoverageEnd >= sortedData.count - 1,
            computation.prefetchDoneFingerprint == Self.currentConfigFingerprint(period: self.period) {
             DebugLogger.shared.log("[PyTDXBridge] 忽略迟到的预热副图提交 \(m.kind)（全量预取已完成）")
             return
@@ -1189,6 +1237,10 @@ extension KlineChartView {
             let slot = m === subTop ? 0 : (m === subBottom ? 1 : 2)
             e.subCurves[slot] = m.curves
             e.configFingerprint = fp
+        }
+        // 关闭预热时：副图前台波次同样按完整历史求值，提交后直接标记覆盖完成
+        if !DebugPerfSwitches.chartWarmupEnabled {
+            markDirectFullCoverageIfNeeded()
         }
     }
 
@@ -1259,6 +1311,8 @@ extension KlineChartView {
     /// 用户交互（拖动/缩放）或切换周期/标的/指标时 token 失效，任务自动停止。
     /// 增量状态机与 Swift 分块降级已删除（2026-10-15 用户决策）：图表指标计算唯一路径 = Python 引擎
     func startPrefetch() {
+        // 图表指标预热关闭：不做两段式（前台预热+后台全量预取），打开图表直接一次算完整历史
+        guard DebugPerfSwitches.chartWarmupEnabled else { return }
         guard !sortedData.isEmpty, !mainFullscreen, computation.prefetchToken == nil else { return }
         // 本实例（= 一个 (标的,周期)）已按**当前配置**跑完一次全量 → 直接复用：
         // 联动态（metaId=nil）没有 ChartCacheStore 短路，靠这条内存指纹保证「同一配置只跑一次全量」；
