@@ -8,39 +8,29 @@
 import Foundation
 import CryptoKit
 
-// MARK: - 远程更新（GitHub Release 最新构建 IPA）
+// MARK: - 远程更新（CNB 最新构建 IPA；引擎包仍走 GitHub Release）
 
-/// GitHub 最新 release 的信息（App 端据此判断是否有新版本）
+/// 远程最新构建的信息（App 端据此判断是否有新版本）
 struct GitHubReleaseInfo {
-    /// Release 说明里的构建号（= GitHub run number），解析失败为 nil
+    /// 构建号（= GitHub run number），解析失败为 nil
     var buildNumber: Int?
     /// 发布时间本地化短格式（如 "09-16 08:30"）
     var publishedText: String?
-    /// Kline.ipa 资产的官方 sha256（GitHub API assets[].digest，"sha256:hex" 去前缀；缺失为 nil）
+    /// Kline.ipa 的官方 sha256（CNB manifest / GitHub assets[].digest；缺失为 nil）
     var ipaSHA256: String?
 }
 
 /// App 更新查询与 IPA 下载（公开仓库，无需鉴权）。
 ///
-/// CI（build.yml）每次构建后双写：
-/// - 主源：腾讯 CNB 仓库 sunchuquin/kline-data 的 app-builds 分支（manifest.json + Kline.ipa，
-///   孤儿提交强推只保留最新一份，境内直连）；
-/// - 备份：GitHub latest Release（/releases/latest 拿构建号 + releases/latest/download/Kline.ipa）。
-/// App 端优先 CNB，失败自动回退 GitHub。
+/// CI（build.yml）每次构建后只发布到腾讯 CNB 仓库 sunchuquin/kline-data 的 app-builds 分支
+/// （manifest.json + Kline.ipa，孤儿提交强推只保留最新一份，境内直连）；
+/// App 端查询与下载均走 CNB，不再回退 GitHub Release。
+/// 引擎包（.tipa）仍由 GitHub prerelease 固定 tag 提供。
 enum GitHubUpdateService {
     static let repoOwner = "SunChuquin"
     static let repoName = "Kline"
 
-    /// 最新 release 的 JSON 信息接口（公开免鉴权）
-    static var latestReleaseURL: URL {
-        URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
-    }
-    /// 最新 IPA 稳定下载地址（公开免鉴权，重定向到 CDN 签名 URL）
-    static var latestIpaURL: URL {
-        URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases/latest/download/Kline.ipa")!
-    }
-
-    // MARK: CNB 主源（sunchuquin/kline-data / app-builds 分支，匿名 raw 直链）
+    // MARK: CNB 更新源（sunchuquin/kline-data / app-builds 分支，匿名 raw 直链）
 
     /// 最新构建清单（buildNumber / commit / builtAt / ipaSize / ipaSHA256）
     static var cnbManifestURL: URL {
@@ -78,25 +68,13 @@ enum GitHubUpdateService {
         return docs + "/Downloads/Kline.ipa"
     }
 
-    /// 查询最新 App 构建：CNB 主源优先，失败自动回退 GitHub Release（备份）。
+    /// 查询最新 App 构建（CNB 唯一源）。
     /// completion 在主线程回调：(info, errorMessage) 互斥，主线程无需再切。
     static func fetchLatestRelease(completion: @escaping (GitHubReleaseInfo?, String?) -> Void) {
-        fetchCNBRelease { info, cnbErr in
-            if let info {
-                completion(info, nil)
-                return
-            }
-            fetchRelease(url: latestReleaseURL, assetName: "Kline.ipa") { ghInfo, ghErr in
-                if let ghInfo {
-                    completion(ghInfo, nil)
-                } else {
-                    completion(nil, "CNB：\(cnbErr ?? "未知错误")；GitHub：\(ghErr ?? "未知错误")")
-                }
-            }
-        }
+        fetchCNBRelease(completion: completion)
     }
 
-    /// 查询 CNB manifest（主源）。字段与 CI 写入的 manifest.json 对齐：
+    /// 查询 CNB manifest。字段与 CI 写入的 manifest.json 对齐：
     /// { "schema":1, "buildNumber":N, "commit":"...", "builtAt":"ISO8601", "ipaSize":N, "ipaSHA256":"..." }
     private static func fetchCNBRelease(completion: @escaping (GitHubReleaseInfo?, String?) -> Void) {
         // 加时间戳穿透 CDN 缓存（孤儿强推覆盖后边缘节点可能仍回旧 manifest）
@@ -220,42 +198,16 @@ enum GitHubUpdateService {
     }
 
     /// 下载最新 IPA 到沙盒 Documents/Downloads（App 容器内，必然可写）。
-    /// 主源 CNB，失败（网络/HTTP/完整性校验）自动回退 GitHub Release 备份源。
+    /// 唯一源 CNB。
     /// - URL 带时间戳穿透参数：强推覆盖后 CDN 边缘可能仍回旧包/混合内容，`?t=` 强制回源。
-    /// - 落地后完整性校验：ZIP 魔数 + sha256（expectedSHA256 来自 manifest / release assets[].digest），
-    ///   不合格即删除并尝试下一源，绝不把坏包递给 TrollStore（此前「failed to extract ipa file」的根因）。
+    /// - 落地后完整性校验：ZIP 魔数 + sha256（expectedSHA256 来自 manifest），
+    ///   不合格即删除报错，绝不把坏包递给 TrollStore（此前「failed to extract ipa file」的根因）。
     /// progress 在主线程回调 0~1；completion:(sizeBytes, errorMessage) 互斥，主线程回调。
     static func downloadLatestIPA(expectedSHA256: String? = nil,
                                   progress: @escaping (Double) -> Void,
                                   completion: @escaping (Int64?, String?) -> Void) {
-        let sources: [(name: String, url: URL)] = [
-            ("CNB", cnbIpaURL),
-            ("GitHub", latestIpaURL)
-        ]
-        downloadFromSources(sources, index: 0, expectedSHA256: expectedSHA256,
-                            progress: progress, errors: [], completion: completion)
-    }
-
-    /// 按顺序尝试各下载源：任一源成功即完成；全部失败返回合并错误。
-    private static func downloadFromSources(_ sources: [(name: String, url: URL)], index: Int,
-                                            expectedSHA256: String?,
-                                            progress: @escaping (Double) -> Void,
-                                            errors: [String],
-                                            completion: @escaping (Int64?, String?) -> Void) {
-        guard index < sources.count else {
-            completion(nil, errors.joined(separator: "；"))
-            return
-        }
-        let source = sources[index]
-        downloadSingle(url: source.url, expectedSHA256: expectedSHA256, progress: progress) { size, err in
-            if let err = err {
-                downloadFromSources(sources, index: index + 1, expectedSHA256: expectedSHA256,
-                                    progress: progress, errors: errors + ["\(source.name)：\(err)"],
-                                    completion: completion)
-                return
-            }
-            completion(size, nil)
-        }
+        downloadSingle(url: cnbIpaURL, expectedSHA256: expectedSHA256,
+                       progress: progress, completion: completion)
     }
 
     /// 单源下载 + 完整性校验。

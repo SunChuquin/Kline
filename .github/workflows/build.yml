@@ -14,9 +14,9 @@ on:
       - 'src/contract_golden.py'
   workflow_dispatch:
 
-# 发布 latest Release 需要写仓库权限（App 内远程更新的下载源）
+# 产物只发布到 CNB（App 内远程更新源），不再写 GitHub Release，仅需读取仓库权限
 permissions:
-  contents: write
+  contents: read
 
 # 同一分支只保留最新一次构建：连续推送时取消旧的排队/运行中 run，避免单机 runner 做无用编译
 concurrency:
@@ -28,10 +28,14 @@ jobs:
     name: Build .app + .ipa (ad-hoc signed)
     # 由 Mac mini 常驻自托管 runner（标签 kline-ios）执行；沿用本机 xcode-select 选中的 Xcode
     runs-on: [self-hosted, macOS, ARM64, kline-ios]
+    env:
+      # 工作区外的持久 DerivedData：actions/checkout 默认 git clean -ffdx 会删掉工作区内的 build/，
+      # 放到工作区外才能跨构建保留缓存；配合 incremental 编译，单文件改动只重编该文件
+      DERIVED_DATA: ${{ github.workspace }}/../derived-data/kline
 
     steps:
       # job 启动时实时读取 macOS 系统代理（每次运行都取当前值，而非 runner 服务启动时的快照）：
-      # 写入 GITHUB_ENV，后续 checkout / 构建 / gh release 等全部步骤自动走系统代理；
+      # 写入 GITHUB_ENV，后续 checkout 等步骤自动走系统代理（CNB 上传步骤内部会显式清代理直连）；
       # 若当前系统未开启代理，则清空代理变量，保持直连。
       - name: Use macOS system proxy
         run: |
@@ -123,13 +127,19 @@ jobs:
 
       - name: Build .app (unsigned)
         run: |
+          # DerivedData 放工作区外持久化（避免被 checkout 的 git clean 删除），
+          # 并用 incremental 编译：本机实测全量 82s（wholemodule 约 130s）、无改动 5s、单文件改动 8s；
+          # 代价是放弃 wholemodule 跨文件优化（-O 仍生效，仅跨文件内联减少）。
+          mkdir -p "$DERIVED_DATA"
+          DERIVED_DATA_ABS="$(cd "$DERIVED_DATA" && pwd)"
           # 与本机 kline_deploy_mac.sh 共用构建锁，避免两路 xcodebuild 同时编译
           python3 scripts/with_build_lock.py /tmp/kline-xcodebuild.lock \
             xcodebuild -project Kline.xcodeproj \
               -scheme Kline \
               -configuration Release \
               -sdk iphoneos \
-              -derivedDataPath ./build \
+              -derivedDataPath "$DERIVED_DATA_ABS" \
+              SWIFT_COMPILATION_MODE=incremental \
               CODE_SIGN_IDENTITY="" \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_ALLOWED=NO \
@@ -137,7 +147,7 @@ jobs:
 
       - name: Build & embed root helpers
         run: |
-          APP_PATH="./build/Build/Products/Release-iphoneos/Kline.app"
+          APP_PATH="$DERIVED_DATA/Build/Products/Release-iphoneos/Kline.app"
           SDKS=$(xcrun -sdk iphoneos --show-sdk-path)
           echo "iOS SDK: $SDKS"
           # rootprobe：打印/退出码验证是否拿到 root
@@ -153,7 +163,7 @@ jobs:
 
       - name: Ad-hoc sign .app for TrollStore (with no-sandbox entitlements)
         run: |
-          APP_PATH="./build/Build/Products/Release-iphoneos/Kline.app"
+          APP_PATH="$DERIVED_DATA/Build/Products/Release-iphoneos/Kline.app"
           BIN_PATH="$APP_PATH/Kline"
           ENT="${GITHUB_WORKSPACE}/Kline.entitlements"
           echo "=== Entitlements source file ==="
@@ -186,7 +196,7 @@ jobs:
 
       - name: Set TrollStore display name (Kline-TS)
         run: |
-          APP_PATH="./build/Build/Products/Release-iphoneos/Kline.app"
+          APP_PATH="$DERIVED_DATA/Build/Products/Release-iphoneos/Kline.app"
           # 与 Xcode 编译版（显示名 Kline）区分，TrollStore 版显示 Kline-TS
           /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Kline-TS" "$APP_PATH/Info.plist" 2>/dev/null \
             || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Kline-TS" "$APP_PATH/Info.plist"
@@ -195,7 +205,7 @@ jobs:
 
       - name: Inject unique build number (for deploy detection)
         run: |
-          APP_PATH="./build/Build/Products/Release-iphoneos/Kline.app"
+          APP_PATH="$DERIVED_DATA/Build/Products/Release-iphoneos/Kline.app"
           # 每次构建注入唯一构建号（GitHub run number）：部署助手据此区分"旧版仍开着"与"新版已打开"
           # 注意：PlistBuddy 的 Set 不支持类型参数（会写入字面 "string xxx"），必须 Delete + Add 指定 string 类型
           /usr/libexec/PlistBuddy -c "Delete :CFBundleVersion" "$APP_PATH/Info.plist" 2>/dev/null || true
@@ -206,26 +216,25 @@ jobs:
       - name: Package .app to .ipa
         run: |
           mkdir -p Payload
-          cp -R ./build/Build/Products/Release-iphoneos/Kline.app Payload/
+          cp -R "$DERIVED_DATA/Build/Products/Release-iphoneos/Kline.app" Payload/
           zip -r Kline.ipa Payload
 
-      # App 内远程更新的主源：腾讯 CNB（境内直连，不受本机代理上传卡死影响）。
+      # App 内远程更新的唯一发布源：腾讯 CNB（境内直连，不受本机代理上传卡死影响）。
       # 推到 sunchuquin/kline-data 的独立分支 app-builds：每次用孤儿提交强推，
       # 分支上只保留最新一份 Kline.ipa + manifest.json（约 10MB，不累积历史、不碰数据分支）。
       # 需在仓库 Secrets 配置 CNB_TOKEN（对 sunchuquin/kline-data 有写权限的访问令牌）；
-      # 未配置时自动跳过，仍由下面的 GitHub Release 备份通道发布。
+      # 未配置时自动跳过并警告（此时本次构建不会产出可下载的新版）。
       # 下载地址（公开免鉴权）：
       #   https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/manifest.json
       #   https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/Kline.ipa
-      - name: Publish latest build to Tencent CNB (primary)
-        id: cnb_publish
+      - name: Publish latest build to Tencent CNB
         timeout-minutes: 8
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "${CNB_TOKEN:-}" ]; then
-            echo "::warning::未配置 CNB_TOKEN secret，跳过 CNB 上传（仅保留 GitHub Release 备份）"
+            echo "::warning::未配置 CNB_TOKEN secret，跳过 CNB 上传（本次构建不会发布新版）"
             exit 0
           fi
           run_with_timeout() {
@@ -297,59 +306,3 @@ jobs:
             exit 1
           fi
           echo "已发布到 CNB：https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/manifest.json"
-
-      # App 内远程更新的备份源：维护单一 latest Release（tag=latest）。
-      # 首次 create，之后 --clobber 覆盖 IPA 并刷新说明，避免删除重建的竞态；
-      # Release 说明写入构建号（run number），App 端经 GET /releases/latest 解析出"最新版"，
-      # 稳定下载地址：https://github.com/SunChuquin/Kline/releases/latest/download/Kline.ipa（公开免鉴权）
-      # CNB 为主源：CNB 成功或跳过时照常执行；CNB 失败（说明构建/打包已成功）时也执行，尽量保住备份。
-      # 备份失败不阻断主源发布（continue-on-error），避免 GitHub 上传网络问题把整条 CI 标红。
-      - name: Publish latest build to GitHub Release (backup)
-        if: ${{ success() || steps.cnb_publish.outcome == 'failure' }}
-        continue-on-error: true
-        timeout-minutes: 8
-        run: |
-          # 单次 gh 命令限时 180 秒，避免网络卡死把整条 CI 挂住
-          run_with_timeout() {
-            local secs="$1"; shift
-            python3 - "$secs" "$@" <<'PY'
-          import subprocess, sys
-          secs = float(sys.argv[1])
-          cmd = sys.argv[2:]
-          try:
-              sys.exit(subprocess.run(cmd, timeout=secs).returncode)
-          except subprocess.TimeoutExpired:
-              print(f"命令超时（{int(secs)}s）: {' '.join(cmd)}", file=sys.stderr)
-              sys.exit(124)
-          PY
-          }
-          # Release 资产上传必须直连 GitHub：本机代理能下不能上传（release upload 走代理会卡死），
-          # 这里显式清掉大小写所有代理变量，只对本次 gh 命令生效。
-          GH_DIRECT=(env -u http_proxy -u https_proxy -u all_proxy -u no_proxy \
-            -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u NO_PROXY gh)
-          upload_ok=0
-          for attempt in 1 2 3; do
-            if "${GH_DIRECT[@]}" release view latest >/dev/null 2>&1; then
-              if run_with_timeout 180 "${GH_DIRECT[@]}" release upload latest ./Kline.ipa --clobber; then
-                upload_ok=1
-                "${GH_DIRECT[@]}" release edit latest --title "CI Build #${GITHUB_RUN_NUMBER}" \
-                  --notes "Build #${GITHUB_RUN_NUMBER} · commit ${GITHUB_SHA:0:7}" || true
-                break
-              fi
-            elif run_with_timeout 180 "${GH_DIRECT[@]}" release create latest ./Kline.ipa --title "CI Build #${GITHUB_RUN_NUMBER}" \
-              --notes "Build #${GITHUB_RUN_NUMBER} · commit ${GITHUB_SHA:0:7}"; then
-              upload_ok=1
-              break
-            fi
-            echo "release 发布第 ${attempt} 次失败，5 秒后重试..."
-            sleep 5
-          done
-          if [ "$upload_ok" != "1" ]; then
-            echo "release 发布连续 3 次失败"
-            exit 1
-          fi
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-      # 说明：不再上传 Actions artifact（本机到 GitHub artifact 存储上传会长时间卡死，
-      # 而 App 更新只依赖上面的 latest Release；IPA 已在 Release 稳定地址提供）。
