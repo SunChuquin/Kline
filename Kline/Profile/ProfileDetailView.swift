@@ -78,8 +78,6 @@ struct ProfileDetailView: View {
     @State private var showPythonLab = false
     /// 通达信数据生成耗时测试（首次生成 / 增量更新）
     @State private var showTdxParserBench = false
-    /// 行情主库周更（CNB 周更主库下载 / 校验 / 原子替换）
-    @State private var showCnbWeeklySync = false
     /// 行情指数卡片样张（临时视觉验收页；接入真实数据后移除）
     @State private var showIndexCardGallery = false
     /// 启动预热档位选择弹窗开合（统一单选弹窗 SelectionPopover）
@@ -148,12 +146,6 @@ struct ProfileDetailView: View {
             // 通达信数据生成耗时测试：全屏页面（铺满，无遮罩），关闭走页内「返回」
             if showTdxParserBench {
                 ZStack { TdxParserBenchView(onClose: { showTdxParserBench = false }) }
-                    .transition(.opacity)
-                    .zIndex(1000)
-            }
-            // 行情主库周更（CNB）：全屏页面（铺满，无遮罩），关闭走页内「返回」
-            if showCnbWeeklySync {
-                ZStack { CnbWeeklySyncView(onClose: { showCnbWeeklySync = false }) }
                     .transition(.opacity)
                     .zIndex(1000)
             }
@@ -358,7 +350,7 @@ struct ProfileDetailView: View {
         }
     }
 
-    /// 数据与同步：行情缓存（启动预热开关）/ 本地更新 / 行情主库周更（CNB）+ 联机同步
+    /// 数据与同步：行情缓存（启动预热开关）/ 本地更新（含主库与指标缓存更新）/ 联机同步
     private var syncSection: some View {
         VStack(alignment: .leading, spacing: 24) {
             // 启动全市场行情行预热（持久化，默认关闭）：关闭时进入行情/自选页按需加载；
@@ -392,20 +384,6 @@ struct ProfileDetailView: View {
             }
 
             LocalUpdateView()
-
-            // 行情主库周更（CNB 每周六全量重建）：取代旧补缺口 / 清单日更入口
-            settingsCard("行情主库") {
-                linkRow("行情主库周更（CNB）", identifier: "profile.cnbWeeklySync.entry") {
-                    showThemePanel = false
-                    showFormulaCenter = false
-                    showLayoutEditor = false
-                    showPythonLab = false
-                    showLANSync = false
-                    showIndexCardGallery = false
-                    showTdxParserBench = false
-                    showCnbWeeklySync = true
-                }
-            }
 
             settingsCard("局域网") {
                 linkRow("联机同步", identifier: "profile.lansync.entry") { showLANSync = true }
@@ -519,7 +497,6 @@ struct ProfileDetailView: View {
                     showPythonLab = false
                     showLANSync = false
                     showIndexCardGallery = false
-                    showCnbWeeklySync = false
                     showTdxParserBench = true
                 }
                 insetDivider
@@ -530,7 +507,6 @@ struct ProfileDetailView: View {
                     showLayoutEditor = false
                     showPythonLab = false
                     showTdxParserBench = false
-                    showCnbWeeklySync = false
                     showLANSync = false
                     showIndexCardGallery = true
                 }

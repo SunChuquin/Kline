@@ -21,6 +21,10 @@ import UIKit
 ///    远程构建号取引擎 Release（prerelease 固定 tag）说明里的「构建：run #N」，
 ///    当前构建号取已安装 Engine.app Info.plist 的 CFBundleVersion（engine.yml 注入）。
 ///    点击有新版 = 下载 .tipa（sidecar + Release digest 双校验）→ 拉起 TrollStore 安装。
+/// 4. 更新主库（最新交易日 当前交易日）：CNB 周更主库（tdx-data 分支），结构同上——
+///    点击有新版 = 下载分片、校验并原子替换 Documents/tdx.db（旧库备份 tdx.db.bak）。
+/// 5. 更新指标缓存（最新生成日期 当前生成日期）：CNB 指标缓存（indicator-cache 分支），结构同上——
+///    点击有新版 = 若本地主库落后先自动更新主库，再下载 gzip 分片解压替换 Documents/IndicatorCache。
 ///
 /// 下载新版前会把沙盒内现有的 Kline.ipa 归档为 Kline_<当前构建号>.ipa（可回退手动安装），
 /// 归档只保留版本号最大的 10 个，避免磁盘被历史 IPA 占满。
@@ -62,6 +66,20 @@ struct LocalUpdateView: View {
     /// 引擎包下载进度 0~100（采样自 PythonEngineHost.downloadProgress）
     @State private var engineDownloadPercent = 0
 
+    /// 主库行（CNB 周更主库）：状态结构同上
+    @State private var mainDBState: RemoteState = .idle
+    @State private var mainDBRemoteTradeDate: Int? = nil
+    @State private var mainDBLocalTradeDate: Int = 0
+    @State private var mainDBDownloadPercent: Int = 0
+    @State private var mainDBManifest: CnbWeeklyManifest? = nil
+
+    /// 指标缓存行（CNB indicator-cache）：状态结构同上
+    @State private var cacheState: RemoteState = .idle
+    @State private var cacheRemoteIndex: CnbWeeklySync.CnbIndicatorCacheIndex? = nil
+    @State private var cacheRemoteGeneratedAt: Date? = nil
+    @State private var cacheLocalCreatedAt: Date? = nil
+    @State private var cacheDownloadPercent: Int = 0
+
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             localUpdateSection
@@ -72,6 +90,9 @@ struct LocalUpdateView: View {
             if !remoteBusy { checkGitHubUpdate() }
             // 引擎行同款：页面打开自动检查一次引擎 Release
             if !engineBusy { checkEngineUpdate() }
+            // 主库 / 指标缓存行同款：页面打开自动检查一次
+            if !mainDBBusy { checkMainDBUpdate() }
+            if !cacheBusy { checkCacheUpdate() }
         }
         // 回前台重新探测：服务器此时会自检并可能重建监听，界面要跟着显示真实结果
         .onChange(of: scenePhase) { phase in
@@ -104,6 +125,22 @@ struct LocalUpdateView: View {
                       enabled: engineTappable,
                       action: onEngineRowTap) {
                 engineStatusIcon
+            }
+
+            SettingsInsetDivider(leadingInset: 0, usesSystemDivider: true)
+
+            statusRow(title: mainDBTitle,
+                      enabled: mainDBTappable,
+                      action: onMainDBRowTap) {
+                remoteStateIcon(mainDBState, percent: mainDBDownloadPercent)
+            }
+
+            SettingsInsetDivider(leadingInset: 0, usesSystemDivider: true)
+
+            statusRow(title: cacheTitle,
+                      enabled: cacheTappable,
+                      action: onCacheRowTap) {
+                remoteStateIcon(cacheState, percent: cacheDownloadPercent)
             }
         }
     }
@@ -211,6 +248,37 @@ struct LocalUpdateView: View {
     }
 
     private var engineTappable: Bool { !engineBusy }
+
+    /// 主库行标题：远程取 CNB 主库 manifest.trade_date，当前取本地主库交易日
+    private var mainDBTitle: String {
+        let latest = mainDBRemoteTradeDate.map { "\($0)" } ?? "远程未知"
+        let current = mainDBLocalTradeDate > 0 ? "\(mainDBLocalTradeDate)" : "未知"
+        return "更新主库（最新 \(latest) 当前 \(current)）"
+    }
+
+    /// 指标缓存行标题：远程取 CNB indicator-cache 生成日期，当前取本地 IndicatorCache 生成日期
+    private var cacheTitle: String {
+        let latest = Self.shortDate(cacheRemoteGeneratedAt)
+        let current = Self.shortDate(cacheLocalCreatedAt)
+        return "更新指标缓存（最新 \(latest) 当前 \(current)）"
+    }
+
+    private var mainDBBusy: Bool {
+        switch mainDBState {
+        case .checking, .downloading: return true
+        default: return false
+        }
+    }
+
+    private var cacheBusy: Bool {
+        switch cacheState {
+        case .checking, .downloading: return true
+        default: return false
+        }
+    }
+
+    private var mainDBTappable: Bool { !mainDBBusy && !cacheBusy }
+    private var cacheTappable: Bool { !cacheBusy && !mainDBBusy }
 
     // MARK: - 在线服务（自动探测；离线点击重连）
 
@@ -436,5 +504,152 @@ struct LocalUpdateView: View {
             try? fm.removeItem(atPath: dir + "/" + item.name)
             DebugLogger.shared.log("清理旧归档 IPA：\(item.name)")
         }
+    }
+
+    // MARK: - 更新主库（CNB 周更主库）
+
+    private func onMainDBRowTap() {
+        switch mainDBState {
+        case .idle, .latest, .failed: checkMainDBUpdate()
+        case .outdated:               startMainDBUpdate()
+        case .checking, .downloading: break
+        }
+    }
+
+    private func refreshMainDBLocalTradeDate() {
+        mainDBLocalTradeDate = CnbWeeklySync.readLocalState()?.tradeDate ?? 0
+    }
+
+    private func checkMainDBUpdate() {
+        guard !mainDBBusy, !cacheBusy else { return }
+        refreshMainDBLocalTradeDate()
+        mainDBState = .checking
+        CnbWeeklySync.fetchManifest { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let msg):
+                    self.mainDBState = .failed
+                    DebugLogger.shared.log("检查主库更新失败：\(msg)")
+                case .success(let m):
+                    self.mainDBManifest = m
+                    self.mainDBRemoteTradeDate = m.tradeDate
+                    self.mainDBState = m.tradeDate > self.mainDBLocalTradeDate ? .outdated : .latest
+                }
+            }
+        }
+    }
+
+    private func startMainDBUpdate(completion: ((Bool) -> Void)? = nil) {
+        guard let m = mainDBManifest, mainDBState != .downloading else {
+            completion?(false)
+            return
+        }
+        mainDBState = .downloading
+        mainDBDownloadPercent = 0
+        CnbWeeklySync.performUpdate(manifest: m, log: { _ in }, progress: { fraction, _ in
+            self.mainDBDownloadPercent = min(100, max(0, Int((fraction * 100).rounded())))
+        }, completion: { result in
+            switch result {
+            case .failure:
+                self.mainDBState = .failed
+                completion?(false)
+            case .success:
+                self.mainDBState = .latest
+                self.refreshMainDBLocalTradeDate()
+                // 主库替换后旧指标缓存已清空：缓存行标记为需更新
+                self.cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
+                if self.cacheRemoteIndex != nil { self.cacheState = .outdated }
+                completion?(true)
+            }
+        })
+    }
+
+    // MARK: - 更新指标缓存（CNB indicator-cache）
+
+    private func onCacheRowTap() {
+        switch cacheState {
+        case .idle, .latest, .failed: checkCacheUpdate()
+        case .outdated:               startCacheUpdate()
+        case .checking, .downloading: break
+        }
+    }
+
+    private func checkCacheUpdate() {
+        guard !cacheBusy, !mainDBBusy else { return }
+        cacheState = .checking
+        cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
+        refreshMainDBLocalTradeDate()
+        CnbWeeklySync.fetchIndicatorCacheIndex { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let msg):
+                    self.cacheRemoteIndex = nil
+                    self.cacheRemoteGeneratedAt = nil
+                    self.cacheState = .failed
+                    DebugLogger.shared.log("检查指标缓存失败：\(msg)")
+                case .success(let idx):
+                    self.cacheRemoteIndex = idx
+                    let remoteDate = Self.parseISODate(idx.generatedAt)
+                        ?? idx.generatedAtUnix.map { Date(timeIntervalSince1970: $0) }
+                    self.cacheRemoteGeneratedAt = remoteDate
+                    let local = self.cacheLocalCreatedAt
+                    let localOK: Bool = {
+                        guard let local, let remoteDate else { return false }
+                        return local >= remoteDate
+                    }()
+                    let sourceTrade = idx.sourceMainTradeDate ?? 0
+                    let mainBehind = sourceTrade > 0 && self.mainDBLocalTradeDate > 0
+                        && self.mainDBLocalTradeDate < sourceTrade
+                    self.cacheState = (localOK && !mainBehind) ? .latest : .outdated
+                }
+            }
+        }
+    }
+
+    private func startCacheUpdate() {
+        guard let idx = cacheRemoteIndex, cacheState != .downloading else { return }
+        let sourceTrade = idx.sourceMainTradeDate ?? 0
+        let localTrade = CnbWeeklySync.readLocalState()?.tradeDate ?? 0
+        if sourceTrade > 0 && localTrade < sourceTrade {
+            // 本地主库落后：先自动更新主库，成功后再继续下载缓存
+            guard mainDBManifest != nil else {
+                cacheState = .failed
+                return
+            }
+            startMainDBUpdate { ok in
+                if ok { self.startCacheUpdate() } else { self.cacheState = .failed }
+            }
+            return
+        }
+        cacheState = .downloading
+        cacheDownloadPercent = 0
+        CnbIndicatorCacheSync.performUpdate(index: idx, log: { _ in }, progress: { fraction, _ in
+            self.cacheDownloadPercent = min(100, max(0, Int((fraction * 100).rounded())))
+        }, completion: { result in
+            switch result {
+            case .failure:
+                self.cacheState = .failed
+            case .success:
+                self.cacheState = .latest
+                self.cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
+            }
+        })
+    }
+
+    private static func parseISODate(_ s: String?) -> Date? {
+        guard let s, !s.isEmpty else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: s)
+    }
+
+    private static func shortDate(_ d: Date?) -> String {
+        guard let d else { return "未知" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: d)
     }
 }
