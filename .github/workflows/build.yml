@@ -231,16 +231,20 @@ jobs:
               sys.exit(124)
           PY
           }
+          # Release 资产上传必须直连 GitHub：本机代理能下不能上传（release upload 走代理会卡死），
+          # 这里显式清掉大小写所有代理变量，只对本次 gh 命令生效。
+          GH_DIRECT=(env -u http_proxy -u https_proxy -u all_proxy -u no_proxy \
+            -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u NO_PROXY gh)
           upload_ok=0
           for attempt in 1 2 3; do
-            if gh release view latest >/dev/null 2>&1; then
-              if run_with_timeout 180 gh release upload latest ./Kline.ipa --clobber; then
+            if "${GH_DIRECT[@]}" release view latest >/dev/null 2>&1; then
+              if run_with_timeout 180 "${GH_DIRECT[@]}" release upload latest ./Kline.ipa --clobber; then
                 upload_ok=1
-                gh release edit latest --title "CI Build #${GITHUB_RUN_NUMBER}" \
+                "${GH_DIRECT[@]}" release edit latest --title "CI Build #${GITHUB_RUN_NUMBER}" \
                   --notes "Build #${GITHUB_RUN_NUMBER} · commit ${GITHUB_SHA:0:7}" || true
                 break
               fi
-            elif run_with_timeout 180 gh release create latest ./Kline.ipa --title "CI Build #${GITHUB_RUN_NUMBER}" \
+            elif run_with_timeout 180 "${GH_DIRECT[@]}" release create latest ./Kline.ipa --title "CI Build #${GITHUB_RUN_NUMBER}" \
               --notes "Build #${GITHUB_RUN_NUMBER} · commit ${GITHUB_SHA:0:7}"; then
               upload_ok=1
               break
@@ -255,12 +259,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      # artifact 上传沿用开头检测到的系统代理（本机直连 github.com 超时，代理可达）。
+      # artifact 上传直连（清空大小写所有代理变量：本机代理上传会卡死）；
       # 存储偶发卡死时限制单步 2 分钟且失败不阻断 job；真正的发布源是上面的 latest Release。
       - name: Upload .ipa artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
         timeout-minutes: 2
+        env:
+          http_proxy: ""
+          https_proxy: ""
+          all_proxy: ""
+          no_proxy: "*"
+          HTTP_PROXY: ""
+          HTTPS_PROXY: ""
+          ALL_PROXY: ""
+          NO_PROXY: "*"
         with:
           name: Kline-unsigned-ipa
           path: Kline.ipa
@@ -270,6 +283,15 @@ jobs:
         uses: actions/upload-artifact@v4
         continue-on-error: true
         timeout-minutes: 2
+        env:
+          http_proxy: ""
+          https_proxy: ""
+          all_proxy: ""
+          no_proxy: "*"
+          HTTP_PROXY: ""
+          HTTPS_PROXY: ""
+          ALL_PROXY: ""
+          NO_PROXY: "*"
         with:
           name: Kline-unsigned-app
           path: ./build/Build/Products/Release-iphoneos/Kline.app
