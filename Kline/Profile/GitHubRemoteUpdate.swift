@@ -20,10 +20,13 @@ struct GitHubReleaseInfo {
     var ipaSHA256: String?
 }
 
-/// GitHub Release 查询与 IPA 下载（公开仓库，无需鉴权）。
+/// App 更新查询与 IPA 下载（公开仓库，无需鉴权）。
 ///
-/// CI（build.yml）每次构建后把 IPA 发布到单一 latest Release，
-/// App 端经 /releases/latest 拿到最新构建号（releases/latest/download/Kline.ipa 为免鉴权稳定地址）。
+/// CI（build.yml）每次构建后双写：
+/// - 主源：腾讯 CNB 仓库 sunchuquin/kline-data 的 app-builds 分支（manifest.json + Kline.ipa，
+///   孤儿提交强推只保留最新一份，境内直连）；
+/// - 备份：GitHub latest Release（/releases/latest 拿构建号 + releases/latest/download/Kline.ipa）。
+/// App 端优先 CNB，失败自动回退 GitHub。
 enum GitHubUpdateService {
     static let repoOwner = "SunChuquin"
     static let repoName = "Kline"
@@ -35,6 +38,17 @@ enum GitHubUpdateService {
     /// 最新 IPA 稳定下载地址（公开免鉴权，重定向到 CDN 签名 URL）
     static var latestIpaURL: URL {
         URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases/latest/download/Kline.ipa")!
+    }
+
+    // MARK: CNB 主源（sunchuquin/kline-data / app-builds 分支，匿名 raw 直链）
+
+    /// 最新构建清单（buildNumber / commit / builtAt / ipaSize / ipaSHA256）
+    static var cnbManifestURL: URL {
+        URL(string: "https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/manifest.json")!
+    }
+    /// 最新 IPA 直链（公开免鉴权）
+    static var cnbIpaURL: URL {
+        URL(string: "https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/Kline.ipa")!
     }
 
     // MARK: 引擎包 Release（prerelease 固定 tag，与 App 的 latest 通道互不干扰）
@@ -64,9 +78,66 @@ enum GitHubUpdateService {
         return docs + "/Downloads/Kline.ipa"
     }
 
-    /// 查询最新 App release。completion 在主线程回调：(info, errorMessage) 互斥，主线程无需再切。
+    /// 查询最新 App 构建：CNB 主源优先，失败自动回退 GitHub Release（备份）。
+    /// completion 在主线程回调：(info, errorMessage) 互斥，主线程无需再切。
     static func fetchLatestRelease(completion: @escaping (GitHubReleaseInfo?, String?) -> Void) {
-        fetchRelease(url: latestReleaseURL, assetName: "Kline.ipa", completion: completion)
+        fetchCNBRelease { info, cnbErr in
+            if let info {
+                completion(info, nil)
+                return
+            }
+            fetchRelease(url: latestReleaseURL, assetName: "Kline.ipa") { ghInfo, ghErr in
+                if let ghInfo {
+                    completion(ghInfo, nil)
+                } else {
+                    completion(nil, "CNB：\(cnbErr ?? "未知错误")；GitHub：\(ghErr ?? "未知错误")")
+                }
+            }
+        }
+    }
+
+    /// 查询 CNB manifest（主源）。字段与 CI 写入的 manifest.json 对齐：
+    /// { "schema":1, "buildNumber":N, "commit":"...", "builtAt":"ISO8601", "ipaSize":N, "ipaSHA256":"..." }
+    private static func fetchCNBRelease(completion: @escaping (GitHubReleaseInfo?, String?) -> Void) {
+        // 加时间戳穿透 CDN 缓存（孤儿强推覆盖后边缘节点可能仍回旧 manifest）
+        let busted = cnbManifestURL.absoluteString + "?t=\(Int(Date().timeIntervalSince1970))"
+        let url = URL(string: busted) ?? cnbManifestURL
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        req.httpMethod = "GET"
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            DispatchQueue.main.async {
+                if let err = err {
+                    completion(nil, err.localizedDescription)
+                    return
+                }
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                guard (200..<300).contains(status) else {
+                    completion(nil, "CNB HTTP \(status)")
+                    return
+                }
+                guard let data = data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    completion(nil, "CNB manifest 解析失败（HTTP \(status)）")
+                    return
+                }
+                // 2xx 但没有构建号：按失败处理，绝不能把"远程未知"当成"已是最新"
+                guard let buildNumber = (obj["buildNumber"] as? NSNumber)?.intValue, buildNumber > 0 else {
+                    completion(nil, "CNB manifest 缺少构建号")
+                    return
+                }
+                var sha = (obj["ipaSHA256"] as? String)?.lowercased()
+                if sha?.isEmpty == true { sha = nil }
+                var publishedText: String?
+                if let iso = obj["builtAt"] as? String,
+                   let d = ISO8601DateFormatter().date(from: iso) {
+                    let f = DateFormatter()
+                    f.dateFormat = "MM-dd HH:mm"
+                    publishedText = f.string(from: d)
+                }
+                completion(GitHubReleaseInfo(buildNumber: buildNumber, publishedText: publishedText, ipaSHA256: sha), nil)
+            }
+        }.resume()
     }
 
     /// 查询引擎包 release（固定 tag；构建号取说明里的「构建：run #N」）
@@ -149,14 +220,49 @@ enum GitHubUpdateService {
     }
 
     /// 下载最新 IPA 到沙盒 Documents/Downloads（App 容器内，必然可写）。
-    /// - URL 带时间戳穿透参数：--clobber 同名资产后 GitHub CDN 边缘可能仍回旧包/混合内容
-    ///   （引擎 .tipa 链路同款教训），`?t=` 强制回源。
-    /// - 落地后完整性校验：ZIP 魔数 + sha256（expectedSHA256 来自 release assets[].digest），
-    ///   不合格即删除报错，绝不把坏包递给 TrollStore（此前「failed to extract ipa file」的根因）。
+    /// 主源 CNB，失败（网络/HTTP/完整性校验）自动回退 GitHub Release 备份源。
+    /// - URL 带时间戳穿透参数：强推覆盖后 CDN 边缘可能仍回旧包/混合内容，`?t=` 强制回源。
+    /// - 落地后完整性校验：ZIP 魔数 + sha256（expectedSHA256 来自 manifest / release assets[].digest），
+    ///   不合格即删除并尝试下一源，绝不把坏包递给 TrollStore（此前「failed to extract ipa file」的根因）。
     /// progress 在主线程回调 0~1；completion:(sizeBytes, errorMessage) 互斥，主线程回调。
     static func downloadLatestIPA(expectedSHA256: String? = nil,
                                   progress: @escaping (Double) -> Void,
                                   completion: @escaping (Int64?, String?) -> Void) {
+        let sources: [(name: String, url: URL)] = [
+            ("CNB", cnbIpaURL),
+            ("GitHub", latestIpaURL)
+        ]
+        downloadFromSources(sources, index: 0, expectedSHA256: expectedSHA256,
+                            progress: progress, errors: [], completion: completion)
+    }
+
+    /// 按顺序尝试各下载源：任一源成功即完成；全部失败返回合并错误。
+    private static func downloadFromSources(_ sources: [(name: String, url: URL)], index: Int,
+                                            expectedSHA256: String?,
+                                            progress: @escaping (Double) -> Void,
+                                            errors: [String],
+                                            completion: @escaping (Int64?, String?) -> Void) {
+        guard index < sources.count else {
+            completion(nil, errors.joined(separator: "；"))
+            return
+        }
+        let source = sources[index]
+        downloadSingle(url: source.url, expectedSHA256: expectedSHA256, progress: progress) { size, err in
+            if let err = err {
+                downloadFromSources(sources, index: index + 1, expectedSHA256: expectedSHA256,
+                                    progress: progress, errors: errors + ["\(source.name)：\(err)"],
+                                    completion: completion)
+                return
+            }
+            completion(size, nil)
+        }
+    }
+
+    /// 单源下载 + 完整性校验。
+    private static func downloadSingle(url baseURL: URL,
+                                       expectedSHA256: String?,
+                                       progress: @escaping (Double) -> Void,
+                                       completion: @escaping (Int64?, String?) -> Void) {
         let target = targetIpaPath
         let parent = (target as NSString).deletingLastPathComponent
         if !FileManager.default.fileExists(atPath: parent) {
@@ -167,8 +273,8 @@ enum GitHubUpdateService {
         }
 
         // 稳定地址加时间戳穿透（重定向到 CDN 签名 URL，query 透传）
-        let busted = latestIpaURL.absoluteString + "?t=\(Int(Date().timeIntervalSince1970))"
-        let url = URL(string: busted) ?? latestIpaURL
+        let busted = baseURL.absoluteString + "?t=\(Int(Date().timeIntervalSince1970))"
+        let url = URL(string: busted) ?? baseURL
 
         // ephemeral 会话：不缓存 IPA；downloadTask 直接落盘临时文件
         let session = URLSession(configuration: .ephemeral)

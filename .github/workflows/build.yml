@@ -209,12 +209,101 @@ jobs:
           cp -R ./build/Build/Products/Release-iphoneos/Kline.app Payload/
           zip -r Kline.ipa Payload
 
-      # App 内远程更新的下载源：维护单一 latest Release（tag=latest）。
+      # App 内远程更新的主源：腾讯 CNB（境内直连，不受本机代理上传卡死影响）。
+      # 推到 sunchuquin/kline-data 的独立分支 app-builds：每次用孤儿提交强推，
+      # 分支上只保留最新一份 Kline.ipa + manifest.json（约 10MB，不累积历史、不碰数据分支）。
+      # 需在仓库 Secrets 配置 CNB_TOKEN（对 sunchuquin/kline-data 有写权限的访问令牌）；
+      # 未配置时自动跳过，仍由下面的 GitHub Release 备份通道发布。
+      # 下载地址（公开免鉴权）：
+      #   https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/manifest.json
+      #   https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/Kline.ipa
+      - name: Publish latest build to Tencent CNB (primary)
+        id: cnb_publish
+        timeout-minutes: 8
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CNB_TOKEN:-}" ]; then
+            echo "::warning::未配置 CNB_TOKEN secret，跳过 CNB 上传（仅保留 GitHub Release 备份）"
+            exit 0
+          fi
+          run_with_timeout() {
+            local secs="$1"; shift
+            python3 - "$secs" "$@" <<'PY'
+          import subprocess, sys
+          secs = float(sys.argv[1])
+          cmd = sys.argv[2:]
+          try:
+              sys.exit(subprocess.run(cmd, timeout=secs).returncode)
+          except subprocess.TimeoutExpired:
+              # 不打印完整命令：参数里带认证头，避免令牌编码泄露到日志
+              print(f"命令超时（{int(secs)}s）", file=sys.stderr)
+              sys.exit(124)
+          PY
+          }
+          WORK_DIR="$(mktemp -d /tmp/cnb-app-builds.XXXXXX)"
+          cp ./Kline.ipa "$WORK_DIR/Kline.ipa"
+          python3 - "$WORK_DIR/manifest.json" <<'PY'
+          import hashlib, json, os, sys, time
+
+          ipa_path = "Kline.ipa"
+          h = hashlib.sha256()
+          with open(ipa_path, "rb") as f:
+              for chunk in iter(lambda: f.read(1 << 20), b""):
+                  h.update(chunk)
+          manifest = {
+              "schema": 1,
+              "buildNumber": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "commit": os.environ["GITHUB_SHA"],
+              "builtAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "ipaSize": os.path.getsize(ipa_path),
+              "ipaSHA256": h.hexdigest(),
+              "runUrl": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, ensure_ascii=False))
+          PY
+          cd "$WORK_DIR"
+          git init -q -b app-builds
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Kline.ipa manifest.json
+          git commit -q -m "CI Build #${GITHUB_RUN_NUMBER} (${GITHUB_SHA:0:7})"
+          # 直连 CNB（清掉大小写全部代理变量，避免代理上传卡死）；令牌走 Authorization 头不进 URL
+          AUTH_B64="$(printf 'cnb:%s' "$CNB_TOKEN" | base64)"
+          GIT_DIRECT=(env -u http_proxy -u https_proxy -u all_proxy -u no_proxy \
+            -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u NO_PROXY \
+            GIT_TERMINAL_PROMPT=0 git -c credential.helper=)
+          push_ok=0
+          for attempt in 1 2 3; do
+            if run_with_timeout 180 "${GIT_DIRECT[@]}" \
+                -c "http.extraHeader=Authorization: Basic $AUTH_B64" \
+                -c http.postBuffer=104857600 \
+                push --force https://cnb.cool/sunchuquin/kline-data.git app-builds:app-builds; then
+              push_ok=1
+              break
+            fi
+            echo "CNB 上传第 ${attempt} 次失败，5 秒后重试..."
+            sleep 5
+          done
+          if [ "$push_ok" != "1" ]; then
+            echo "CNB 上传连续 3 次失败"
+            exit 1
+          fi
+          echo "已发布到 CNB：https://cnb.cool/sunchuquin/kline-data/-/git/raw/app-builds/manifest.json"
+
+      # App 内远程更新的备份源：维护单一 latest Release（tag=latest）。
       # 首次 create，之后 --clobber 覆盖 IPA 并刷新说明，避免删除重建的竞态；
       # Release 说明写入构建号（run number），App 端经 GET /releases/latest 解析出"最新版"，
       # 稳定下载地址：https://github.com/SunChuquin/Kline/releases/latest/download/Kline.ipa（公开免鉴权）
-      # 注意：放在 upload-artifact 之前——GitHub artifact 存储偶发卡住时，不影响 App 更新源发布。
-      - name: Publish latest build to GitHub Release
+      # CNB 为主源：CNB 成功或跳过时照常执行；CNB 失败（说明构建/打包已成功）时也执行，尽量保住备份。
+      # 备份失败不阻断主源发布（continue-on-error），避免 GitHub 上传网络问题把整条 CI 标红。
+      - name: Publish latest build to GitHub Release (backup)
+        if: ${{ success() || steps.cnb_publish.outcome == 'failure' }}
+        continue-on-error: true
         timeout-minutes: 8
         run: |
           # 单次 gh 命令限时 180 秒，避免网络卡死把整条 CI 挂住
