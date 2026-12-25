@@ -58,6 +58,9 @@ struct KlineApp: App {
 
         // 屏幕几何探针（设备兼容调试设施，常驻保留）：-screen-probe 门控，零生产开销
         ScreenGeometryProbe.installIfNeeded()
+
+        // 指标缓存生成专用入口：仅启动参数 -kline-generate-indicator-cache 触发（正常启动无副作用）
+        IndicatorCacheGenerator.shared.runIfRequested()
     }
 
     var body: some Scene {

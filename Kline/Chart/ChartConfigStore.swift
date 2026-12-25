@@ -238,6 +238,16 @@ final class ChartConfigStore: ObservableObject {
     @Published private(set) var indicatorConfigRevision: Int = 0
     func bumpIndicatorConfigRevision() { indicatorConfigRevision &+= 1 }
 
+    /// 缓存生成专用：把指标配置恢复为默认（主图 MA+CMK、副图 CDJ/COL/MACD、无自定义、非裸K），
+    /// 保证生成的缓存配置指纹与设备默认配置一致（仅由 IndicatorCacheGenerator 启动参数调用）。
+    func resetToDefaultsForCacheGeneration() {
+        mainIndicatorsByPeriod = [:]
+        activeCustomByPeriod = [:]
+        showBareK = false
+        subscriptByPeriod = [:]
+        bumpIndicatorConfigRevision()
+    }
+
     func indicatorSnapshot() -> IndicatorConfigSnapshot {
         var subs: [KlinePeriod: [SubChartSelection]] = [:]
         for p in KlinePeriod.allCases { subs[p] = subSelections(for: p) }
