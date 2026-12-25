@@ -924,172 +924,169 @@ final class SimStore: ObservableObject {
         }
     }
 
-    /// 重命名账户：交给 Python 引擎持久化 accounts 字段变更，引擎为状态权威后端。
-    func renameAccount(id: UUID, name: String) async {
-        guard let idx = accounts.firstIndex(where: { $0.id == id }) else { return }
-        guard accounts[idx].name != name else { return }
-        let now = Date()
-        // 先更新本地缓存
-        var arr = accounts
-        arr[idx].name = name
-        assignAccounts(arr)
-        // 增量同步到 Python 引擎（仅 accounts 字段）
-        do {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode([arr[idx]])
-            guard let accJSON = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            SimStateBridge.simStateApply(
-                filePath: fileURL.path,
-                changes: ["accounts": [accJSON]],
-                merge: ["accounts": "replace"]
-            ) { [weak self] r in
-                guard let self else { return }
-                if case .success(let state) = r {
-                    if let rev = state["revision"] as? Int {
-                        self.revision = rev
-                    }
-                } else if case .failure(let f) = r {
-                    DebugLogger.shared.log("[SimStore] renameAccount：Python 引擎失败 \(f)")
-                    // 回滚本地缓存
-                    arr[idx].name = accounts[idx].name
-                    self.assignAccounts(arr)
-                }
-            }
-        } catch {
-            DebugLogger.shared.log("[SimStore] renameAccount 编码失败 \(error)")
-        }
-        appendLog(ActionLog(id: UUID(), accountID: id, module: .account,
-                            content: "重命名账户为「\(name)」", result: "成功", occurredAt: now))
-        saveToDisk()
+    // MARK: - 账户资料 / 生命周期（全部落盘走 saveToDisk 全量状态，避免单账户替换整表丢其他账户）
+
+    private static func normalizeAccountName(_ raw: String, fallback: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? fallback : String(t.prefix(24))
     }
 
-    /// 归档账户：交给 Python 引擎持久化 accounts 字段变更。
+    private static func normalizeAccountBadge(_ raw: String, name: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = t.isEmpty ? name : t
+        let c = String(s.prefix(1))
+        return c.isEmpty ? "账" : c
+    }
+
+    private static func normalizeAccountColorHex(_ raw: String, fallback: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard t.hasPrefix("#"), t.count == 7, t.dropFirst().allSatisfy({ $0.isHexDigit }) else {
+            return fallback
+        }
+        return t
+    }
+
+    /// 修改账户资料（名称 / 徽标单字 / 主题色）；冻结（已归档）账户不可修改。
+    @discardableResult
+    func updateAccountProfile(id: UUID, name: String, badge: String, colorHex: String) async -> Bool {
+        guard let idx = accounts.firstIndex(where: { $0.id == id }), !accounts[idx].isArchived else {
+            return false
+        }
+        let old = accounts[idx]
+        let newName = Self.normalizeAccountName(name, fallback: old.name)
+        let newBadge = Self.normalizeAccountBadge(badge, name: newName)
+        let newColor = Self.normalizeAccountColorHex(colorHex, fallback: old.colorHex)
+        guard newName != old.name || newBadge != old.badge || newColor != old.colorHex else {
+            return true
+        }
+        var arr = accounts
+        arr[idx].name = newName
+        arr[idx].badge = newBadge
+        arr[idx].colorHex = newColor
+        assignAccounts(arr)
+        var changed: [String] = []
+        if newName != old.name { changed.append("名称→\(newName)") }
+        if newBadge != old.badge { changed.append("徽标→\(newBadge)") }
+        if newColor != old.colorHex { changed.append("主题色→\(newColor)") }
+        appendLog(ActionLog(id: UUID(), accountID: id, module: .account,
+                            content: "修改账户资料（\(changed.joined(separator: "，"))）",
+                            result: "成功", occurredAt: Date()))
+        saveToDisk()
+        return true
+    }
+
+    /// 重命名账户（保留原接口，内部走资料修改）。
+    func renameAccount(id: UUID, name: String) async {
+        guard let acc = account(id: id), !acc.isArchived else { return }
+        _ = await updateAccountProfile(id: id, name: name, badge: acc.badge, colorHex: acc.colorHex)
+    }
+
+    /// 冻结（归档）账户：归档后不再出现在账户卡/汇总，且不可修改；只允许恢复启用或注销。
     func archiveAccount(id: UUID) async {
-        guard let idx = accounts.firstIndex(where: { $0.id == id }) else { return }
-        guard !accounts[idx].isArchived else { return }
-        let now = Date()
+        guard let idx = accounts.firstIndex(where: { $0.id == id }), !accounts[idx].isArchived else { return }
+        let name = accounts[idx].name
         var arr = accounts
         arr[idx].isArchived = true
         assignAccounts(arr)
-        do {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode([arr[idx]])
-            guard let accJSON = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            SimStateBridge.simStateApply(
-                filePath: fileURL.path,
-                changes: ["accounts": [accJSON]],
-                merge: ["accounts": "replace"]
-            ) { [weak self] r in
-                guard let self else { return }
-                if case .success(let state) = r {
-                    if let rev = state["revision"] as? Int {
-                        self.revision = rev
-                    }
-                } else if case .failure(let f) = r {
-                    DebugLogger.shared.log("[SimStore] archiveAccount：Python 引擎失败 \(f)")
-                    arr[idx].isArchived = accounts[idx].isArchived
-                    self.assignAccounts(arr)
-                }
-            }
-        } catch {
-            DebugLogger.shared.log("[SimStore] archiveAccount 编码失败 \(error)")
+        if selectedAccountID == id {
+            selectedAccountID = activeAccounts.first?.id
+        }
+        if case .account(let sel) = MarketChartAccountStore.shared.selection, sel == id {
+            MarketChartAccountStore.shared.select(.off)
         }
         appendLog(ActionLog(id: UUID(), accountID: id, module: .account,
-                            content: "归档账户「\(arr[idx].name)」", result: "成功", occurredAt: now))
+                            content: "冻结账户「\(name)」", result: "成功", occurredAt: Date()))
         saveToDisk()
+        DebugLogger.shared.log("[SimStore] 冻结账户「\(name)」")
     }
 
-    /// 重置账户：交给 Python 引擎持久化多个字段变更（accounts/positions/orders/fills/ledger/conditionalOrders）。
+    /// 恢复启用已冻结账户。
+    func unarchiveAccount(id: UUID) async {
+        guard let idx = accounts.firstIndex(where: { $0.id == id }), accounts[idx].isArchived else { return }
+        let name = accounts[idx].name
+        var arr = accounts
+        arr[idx].isArchived = false
+        assignAccounts(arr)
+        appendLog(ActionLog(id: UUID(), accountID: id, module: .account,
+                            content: "恢复启用账户「\(name)」", result: "成功", occurredAt: Date()))
+        saveToDisk()
+        DebugLogger.shared.log("[SimStore] 恢复启用账户「\(name)」")
+    }
+
+    /// 重置账户：清空持仓/委托/成交/资金流水/条件单与关联预警，可用资金恢复初始资金。
     func resetAccount(id: UUID) async {
-        guard let idx = accounts.firstIndex(where: { $0.id == id }) else { return }
-        let now = Date()
+        guard let idx = accounts.firstIndex(where: { $0.id == id }), !accounts[idx].isArchived else { return }
+        let name = accounts[idx].name
         var arr = accounts
         arr[idx].cash = arr[idx].initialCapital
         assignAccounts(arr)
+        let removedCondIDs = Set(conditionalOrders.filter { $0.accountID == id }.map(\.id))
         assignPositions(positions.filter { $0.accountID != id })
         assignOrders(orders.filter { $0.accountID != id })
         assignFills(fills.filter { $0.accountID != id })
         assignLedger(ledger.filter { $0.accountID != id })
         assignConditionalOrders(conditionalOrders.filter { $0.accountID != id })
-        appendLog(ActionLog(id: UUID(), accountID: id, module: .account,
-                            content: "重置账户「\(arr[idx].name)」", result: "成功",
-                            occurredAt: now))
-        // 增量同步所有受影响字段到 Python 引擎
-        do {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            var changes: [String: Any] = [:]
-            var merge: [String: String] = [:]
-            // accounts
-            let accData = try encoder.encode([arr[idx]])
-            if let accJSON = try JSONSerialization.jsonObject(with: accData) as? [String: Any] {
-                changes["accounts"] = [accJSON]
-                merge["accounts"] = "replace"
-            }
-            // positions
-            let posData = try encoder.encode(positions.filter { $0.accountID != id })
-            if let posJSON = try JSONSerialization.jsonObject(with: posData) as? [[String: Any]] {
-                changes["positions"] = posJSON
-                merge["positions"] = "replace"
-            }
-            // orders
-            let ordData = try encoder.encode(orders.filter { $0.accountID != id })
-            if let ordJSON = try JSONSerialization.jsonObject(with: ordData) as? [[String: Any]] {
-                changes["orders"] = ordJSON
-                merge["orders"] = "replace"
-            }
-            // fills
-            let fillData = try encoder.encode(fills.filter { $0.accountID != id })
-            if let fillJSON = try JSONSerialization.jsonObject(with: fillData) as? [[String: Any]] {
-                changes["fills"] = fillJSON
-                merge["fills"] = "replace"
-            }
-            // ledger
-            let ledData = try encoder.encode(ledger.filter { $0.accountID != id })
-            if let ledJSON = try JSONSerialization.jsonObject(with: ledData) as? [[String: Any]] {
-                changes["ledger"] = ledJSON
-                merge["ledger"] = "replace"
-            }
-            // conditionalOrders
-            let condData = try encoder.encode(conditionalOrders.filter { $0.accountID != id })
-            if let condJSON = try JSONSerialization.jsonObject(with: condData) as? [[String: Any]] {
-                changes["conditionalOrders"] = condJSON
-                merge["conditionalOrders"] = "replace"
-            }
-            SimStateBridge.simStateApply(
-                filePath: fileURL.path,
-                changes: changes,
-                merge: merge
-            ) { [weak self] r in
-                guard let self else { return }
-                if case .success(let state) = r {
-                    if let rev = state["revision"] as? Int {
-                        self.revision = rev
-                    }
-                } else if case .failure(let f) = r {
-                    DebugLogger.shared.log("[SimStore] resetAccount：Python 引擎失败 \(f)")
-                }
-            }
-        } catch {
-            DebugLogger.shared.log("[SimStore] resetAccount 编码失败 \(error)")
+        if !removedCondIDs.isEmpty {
+            assignAlertRecords(alertRecords.filter { rec in
+                guard let cid = rec.condID else { return true }
+                return !removedCondIDs.contains(cid)
+            })
         }
+        appendLog(ActionLog(id: UUID(), accountID: id, module: .account,
+                            content: "重置账户「\(name)」：清空持仓/委托/成交/流水/条件单，可用资金恢复初始资金",
+                            result: "成功", occurredAt: Date()))
         saveToDisk()
+        DebugLogger.shared.log("[SimStore] 重置账户「\(name)」")
     }
 
-    /// 入金：交给 Python 引擎计算新余额并持久化，引擎为状态权威后端。
-    func deposit(accountID: UUID, amount: Double) async {
-        guard amount > 0, let idx = accounts.firstIndex(where: { $0.id == accountID }) else {
-            DebugLogger.shared.log("[SimStore] deposit：账户不存在或金额非法 \(accountID), \(amount)")
-            return
+    /// 注销账户（永久删除，不留痕迹）：删除账户及全部模拟数据、操作日志、关联交割单，
+    /// 并清理行情页 K 线买卖点账户筛选引用。
+    @discardableResult
+    func deleteAccount(id: UUID) async -> Bool {
+        guard let target = account(id: id) else { return false }
+        let name = target.name
+        let removedCondIDs = Set(conditionalOrders.filter { $0.accountID == id }.map(\.id))
+        assignAccounts(accounts.filter { $0.id != id })
+        assignPositions(positions.filter { $0.accountID != id })
+        assignOrders(orders.filter { $0.accountID != id })
+        assignFills(fills.filter { $0.accountID != id })
+        assignLedger(ledger.filter { $0.accountID != id })
+        assignLogs(logs.filter { $0.accountID != id })
+        assignConditionalOrders(conditionalOrders.filter { $0.accountID != id })
+        if !removedCondIDs.isEmpty {
+            assignAlertRecords(alertRecords.filter { rec in
+                guard let cid = rec.condID else { return true }
+                return !removedCondIDs.contains(cid)
+            })
+        }
+        if selectedAccountID == id {
+            selectedAccountID = activeAccounts.first?.id
+        }
+        if case .account(let sel) = MarketChartAccountStore.shared.selection, sel == id {
+            MarketChartAccountStore.shared.select(.off)
+        }
+        StatementStore.shared.deleteFills(forAccountID: id)
+        saveToDisk()
+        DebugLogger.shared.log("[SimStore] 注销账户「\(name)」：已删除账户及全部关联数据")
+        return true
+    }
+
+    /// 模拟银证转账转入（入金）：交给 Python 引擎计算新余额并持久化。
+    /// 冻结（归档）账户不可转账；返回是否成功。
+    @discardableResult
+    func deposit(accountID: UUID, amount: Double) async -> Bool {
+        guard amount.isFinite, amount > 0,
+              let idx = accounts.firstIndex(where: { $0.id == accountID }),
+              !accounts[idx].isArchived else {
+            DebugLogger.shared.log("[SimStore] deposit：账户不存在/已冻结或金额非法 \(accountID), \(amount)")
+            return false
         }
         let now = Date()
         let ledgerEntry: [String: Any] = [
             "id": UUID().uuidString,
             "accountID": accountID.uuidString,
             "kind": LedgerKind.deposit.rawValue,
-            "note": "银证转账入金",
+            "note": "模拟银证转账转入",
             "amount": amount,
             "balanceAfter": accounts[idx].cash + amount,
             "occurredAt": ISO8601DateFormatter().string(from: now),
@@ -1098,47 +1095,56 @@ final class SimStore: ObservableObject {
             "id": UUID().uuidString,
             "accountID": accountID.uuidString,
             "module": ActionModule.cash.rawValue,
-            "content": "入金 \(SimFormat.amount(amount))",
+            "content": "模拟银证转账转入 \(SimFormat.amount(amount))",
             "result": "成功",
             "occurredAt": ISO8601DateFormatter().string(from: now),
         ]
-        // 交给 Python 引擎计算并持久化，引擎返回更新后的完整状态 + revision
-        SimStateBridge.simStateDeposit(
-            filePath: fileURL.path,
-            accountID: accountID,
-            amount: amount,
-            note: "银证转账入金",
-            ledgerEntry: ledgerEntry,
-            logEntry: logEntry
-        ) { [weak self] r in
-            guard let self else { return }
-            switch r {
-            case .success(let state):
-                self.applyLoadedState(state)
-            case .failure(let f):
-                DebugLogger.shared.log("[SimStore] deposit：Python 引擎失败 \(f)")
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            SimStateBridge.simStateDeposit(
+                filePath: fileURL.path,
+                accountID: accountID,
+                amount: amount,
+                note: "模拟银证转账转入",
+                ledgerEntry: ledgerEntry,
+                logEntry: logEntry
+            ) { [weak self] r in
+                guard let self else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                switch r {
+                case .success(let state):
+                    self.applyLoadedState(state)
+                    continuation.resume(returning: true)
+                case .failure(let f):
+                    DebugLogger.shared.log("[SimStore] deposit：Python 引擎失败 \(f)")
+                    continuation.resume(returning: false)
+                }
             }
         }
     }
 
-    /// 出金：交给 Python 引擎计算新余额（受可用资金限制）并持久化。
-    func withdraw(accountID: UUID, amount: Double) async {
-        guard amount > 0, let idx = accounts.firstIndex(where: { $0.id == accountID }) else {
-            DebugLogger.shared.log("[SimStore] withdraw：账户不存在或金额非法 \(accountID), \(amount)")
-            return
+    /// 模拟银证转账转出（出金）：受可用资金限制并持久化；冻结账户不可转账。
+    @discardableResult
+    func withdraw(accountID: UUID, amount: Double) async -> Bool {
+        guard amount.isFinite, amount > 0,
+              let idx = accounts.firstIndex(where: { $0.id == accountID }),
+              !accounts[idx].isArchived else {
+            DebugLogger.shared.log("[SimStore] withdraw：账户不存在/已冻结或金额非法 \(accountID), \(amount)")
+            return false
         }
         let currentCash = accounts[idx].cash
-        let real = min(amount, currentCash)
-        guard real > 0 else {
-            DebugLogger.shared.log("[SimStore] withdraw：余额不足 \(accountID) cash=\(currentCash)")
-            return
+        guard amount <= currentCash + 0.000001 else {
+            DebugLogger.shared.log("[SimStore] withdraw：转出金额超过可用资金 \(accountID) amount=\(amount) cash=\(currentCash)")
+            return false
         }
+        let real = min(amount, currentCash)
         let now = Date()
         let ledgerEntry: [String: Any] = [
             "id": UUID().uuidString,
             "accountID": accountID.uuidString,
             "kind": LedgerKind.withdraw.rawValue,
-            "note": "银证转账出金",
+            "note": "模拟银证转账转出",
             "amount": -real,
             "balanceAfter": currentCash - real,
             "occurredAt": ISO8601DateFormatter().string(from: now),
@@ -1147,25 +1153,31 @@ final class SimStore: ObservableObject {
             "id": UUID().uuidString,
             "accountID": accountID.uuidString,
             "module": ActionModule.cash.rawValue,
-            "content": "出金 \(SimFormat.amount(real))",
+            "content": "模拟银证转账转出 \(SimFormat.amount(real))",
             "result": "成功",
             "occurredAt": ISO8601DateFormatter().string(from: now),
         ]
-        // 交给 Python 引擎计算并持久化，引擎返回更新后的完整状态 + revision
-        SimStateBridge.simStateWithdraw(
-            filePath: fileURL.path,
-            accountID: accountID,
-            amount: amount,
-            note: "银证转账出金",
-            ledgerEntry: ledgerEntry,
-            logEntry: logEntry
-        ) { [weak self] r in
-            guard let self else { return }
-            switch r {
-            case .success(let state):
-                self.applyLoadedState(state)
-            case .failure(let f):
-                DebugLogger.shared.log("[SimStore] withdraw：Python 引擎失败 \(f)")
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            SimStateBridge.simStateWithdraw(
+                filePath: fileURL.path,
+                accountID: accountID,
+                amount: real,
+                note: "模拟银证转账转出",
+                ledgerEntry: ledgerEntry,
+                logEntry: logEntry
+            ) { [weak self] r in
+                guard let self else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                switch r {
+                case .success(let state):
+                    self.applyLoadedState(state)
+                    continuation.resume(returning: true)
+                case .failure(let f):
+                    DebugLogger.shared.log("[SimStore] withdraw：Python 引擎失败 \(f)")
+                    continuation.resume(returning: false)
+                }
             }
         }
     }

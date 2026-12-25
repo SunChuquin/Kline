@@ -160,6 +160,14 @@ private struct SimConfigHost: View {
             .onChange(of: availableWidth) { width in
                 if !CompactWidth.isCompact(width) { model.accountDrawerActive = false }
             }
+            // 账户管理全屏页：挂在独立零尺寸背景视图上，避免与页面其它 fullScreenCover/alert 抢同一挂点
+            .background(
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .fullScreenCover(isPresented: $model.showAccountManager) {
+                        SimAccountManagerView(onClose: { model.showAccountManager = false })
+                    }
+            )
         }
     }
 

@@ -57,7 +57,8 @@ struct MarketChartAccountPickerOverlay: View {
     }
 
     private var choices: [Choice] {
-        [.off, .all] + sim.accounts.map { .account($0.id) }
+        // 已归档（冻结）账户只在账户管理页查看，不出现在正常买卖点账户筛选中
+        [.off, .all] + sim.activeAccounts.map { .account($0.id) }
     }
 
     private var selectedChoice: Choice {

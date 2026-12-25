@@ -61,6 +61,8 @@ final class SimulationPageModel: ObservableObject {
     @Published var showTrainingRecords = false
     /// 「交割单」管理页开合（手动填写 / 导入历史成交记录）
     @Published var showStatementFills = false
+    /// 「账户管理」全屏页开合（名称/徽标/主题色、模拟银证转账、冻结/重置/注销/恢复）
+    @Published var showAccountManager = false
     /// 新建账户弹窗
     @Published var showCreateAccount = false
     @Published var newAccountName = ""

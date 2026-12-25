@@ -705,8 +705,10 @@ struct SimAccountSidebarWidget: View {
                 model.sidebarHint = SimulationPageModel.rulesText
             }
             bottomActionRow(icon: "doc.text", title: "账户管理") {
-                model.sidebarHint = SimulationPageModel.accountHelpText
+                model.sidebarHint = nil
+                model.showAccountManager = true
             }
+            .accessibilityIdentifier("sim.account.manage")
         }
     }
 
@@ -945,8 +947,10 @@ struct SimAccountDrawerView: View {
                                 model.showToast(SimulationPageModel.rulesText)
                             }
                             footerButton("账户管理", icon: "doc.text") {
-                                model.showToast(SimulationPageModel.accountHelpText)
+                                model.accountDrawerActive = false
+                                model.showAccountManager = true
                             }
+                            .accessibilityIdentifier("sim.account.manage")
                         }
                     }
                     .padding(8)
@@ -998,34 +1002,57 @@ struct SimAccountCardsWidget: View {
     private let newCardWidth: CGFloat = 150
 
     var body: some View {
-        Group {
-            if isCompactWidth {
-                VStack(spacing: 12) {
-                    SimAccountSummaryCard(width: compactCardWidth, height: cardHeight)
-                    ForEach(store.activeAccounts) { account in
-                        SimAccountCard(account: account,
-                                       width: compactCardWidth, height: cardHeight)
+        VStack(spacing: 0) {
+            // 当前默认 B 布局没有独立侧栏，这里提供全屏「账户管理」入口（活跃/已归档账户管理）
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                Button(action: { model.showAccountManager = true }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.2")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("账户管理")
+                            .font(.system(size: 12.5, weight: .medium))
                     }
-                    if showsNewCard {
-                        SimNewAccountCard(width: compactCardWidth, height: cardHeight,
-                                          action: { model.showCreateAccount = true })
-                    }
+                    .foregroundColor(AppColors.accent)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .contentShape(Rectangle())
                 }
-                .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        SimAccountSummaryCard(width: cardWidth, height: cardHeight)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sim.account.manage")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+
+            Group {
+                if isCompactWidth {
+                    VStack(spacing: 12) {
+                        SimAccountSummaryCard(width: compactCardWidth, height: cardHeight)
                         ForEach(store.activeAccounts) { account in
                             SimAccountCard(account: account,
-                                           width: cardWidth, height: cardHeight)
+                                           width: compactCardWidth, height: cardHeight)
                         }
                         if showsNewCard {
-                            SimNewAccountCard(width: newCardWidth, height: cardHeight,
+                            SimNewAccountCard(width: compactCardWidth, height: cardHeight,
                                               action: { model.showCreateAccount = true })
                         }
                     }
-                    .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+                    .padding(EdgeInsets(top: 6, leading: 16, bottom: 12, trailing: 16))
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            SimAccountSummaryCard(width: cardWidth, height: cardHeight)
+                            ForEach(store.activeAccounts) { account in
+                                SimAccountCard(account: account,
+                                               width: cardWidth, height: cardHeight)
+                            }
+                            if showsNewCard {
+                                SimNewAccountCard(width: newCardWidth, height: cardHeight,
+                                                  action: { model.showCreateAccount = true })
+                            }
+                        }
+                        .padding(EdgeInsets(top: 6, leading: 16, bottom: 12, trailing: 16))
+                    }
                 }
             }
         }

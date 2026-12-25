@@ -169,6 +169,13 @@ final class StatementStore: ObservableObject {
         assign(next)
     }
 
+    /// 注销账户时清除该账户名下的全部交割单（不留痕迹）
+    func deleteFills(forAccountID accountID: UUID) {
+        let next = fills.filter { $0.accountID != accountID }
+        guard next.count != fills.count else { return }
+        assign(next)
+    }
+
     private func validateAndNormalize(accountID: UUID, meta: MetaItem,
                                       direction: SimOrderDirection, price: Decimal,
                                       qty: Int, fee: Decimal, tradedAt: Date)
