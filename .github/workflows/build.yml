@@ -60,23 +60,30 @@ jobs:
               except Exception:
                   return False
 
+          def normalize_proxy(host, port):
+              # 本机 v2rayN 内部端口是 10809，稳定常驻 xray 在 10808；
+              # 若系统代理恰好落在 v2rayN 更新瞬间的 10809，统一改用稳定的 10808
+              if host in ("127.0.0.1", "localhost") and str(port) == "10809":
+                  return host, "10808"
+              return host, port
+
           pairs = []
           targets = []
           http_url = None
           if value("HTTPEnable") == "1" and value("HTTPProxy") and value("HTTPPort"):
-              host, port = value("HTTPProxy"), value("HTTPPort")
+              host, port = normalize_proxy(value("HTTPProxy"), value("HTTPPort"))
               http_url = f"http://{host}:{port}"
               pairs += [("http_proxy", http_url)]
               targets.append((host, port))
           if value("HTTPSEnable") == "1" and value("HTTPSProxy") and value("HTTPSPort"):
-              host, port = value("HTTPSProxy"), value("HTTPSPort")
+              host, port = normalize_proxy(value("HTTPSProxy"), value("HTTPSPort"))
               url = f"http://{host}:{port}"
               pairs += [("https_proxy", url)]
               targets.append((host, port))
           elif http_url:
               pairs += [("https_proxy", http_url)]
           if not pairs and value("SOCKSEnable") == "1" and value("SOCKSProxy") and value("SOCKSPort"):
-              host, port = value("SOCKSProxy"), value("SOCKSPort")
+              host, port = normalize_proxy(value("SOCKSProxy"), value("SOCKSPort"))
               url = f"socks5h://{host}:{port}"
               pairs += [("all_proxy", url)]
               targets.append((host, port))
