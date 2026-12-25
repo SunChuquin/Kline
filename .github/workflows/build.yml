@@ -66,19 +66,19 @@ jobs:
           if value("HTTPEnable") == "1" and value("HTTPProxy") and value("HTTPPort"):
               host, port = value("HTTPProxy"), value("HTTPPort")
               http_url = f"http://{host}:{port}"
-              pairs += [("http_proxy", http_url), ("HTTP_PROXY", http_url)]
+              pairs += [("http_proxy", http_url)]
               targets.append((host, port))
           if value("HTTPSEnable") == "1" and value("HTTPSProxy") and value("HTTPSPort"):
               host, port = value("HTTPSProxy"), value("HTTPSPort")
               url = f"http://{host}:{port}"
-              pairs += [("https_proxy", url), ("HTTPS_PROXY", url)]
+              pairs += [("https_proxy", url)]
               targets.append((host, port))
           elif http_url:
-              pairs += [("https_proxy", http_url), ("HTTPS_PROXY", http_url)]
+              pairs += [("https_proxy", http_url)]
           if not pairs and value("SOCKSEnable") == "1" and value("SOCKSProxy") and value("SOCKSPort"):
               host, port = value("SOCKSProxy"), value("SOCKSPort")
               url = f"socks5h://{host}:{port}"
-              pairs += [("all_proxy", url), ("ALL_PROXY", url)]
+              pairs += [("all_proxy", url)]
               targets.append((host, port))
 
           # 端口健康检查：系统代理开着但本地代理进程挂了/正在重启时，
@@ -92,7 +92,9 @@ jobs:
                       break
 
           if pairs:
-              pairs += [("no_proxy", "localhost,127.0.0.1,::1"), ("NO_PROXY", "localhost,127.0.0.1,::1")]
+              # 只写小写代理变量：GitHub Actions 的 YAML/env 键大小写不敏感，
+              # 同时写 HTTP_PROXY/HTTPS_PROXY 会导致后续 step-level env 清空代理时出现重复键报错
+              pairs += [("no_proxy", "localhost,127.0.0.1,::1")]
               for k, v in pairs:
                   print(f"{k}={v}")
           PY
@@ -114,11 +116,7 @@ jobs:
           http_proxy: ""
           https_proxy: ""
           all_proxy: ""
-          HTTP_PROXY: ""
-          HTTPS_PROXY: ""
-          ALL_PROXY: ""
           no_proxy: "*"
-          NO_PROXY: "*"
 
       - name: Build .app (unsigned)
         run: |
@@ -217,11 +215,7 @@ jobs:
           http_proxy: ""
           https_proxy: ""
           all_proxy: ""
-          HTTP_PROXY: ""
-          HTTPS_PROXY: ""
-          ALL_PROXY: ""
           no_proxy: "*"
-          NO_PROXY: "*"
         with:
           name: Kline-unsigned-ipa
           path: Kline.ipa
@@ -232,11 +226,7 @@ jobs:
           http_proxy: ""
           https_proxy: ""
           all_proxy: ""
-          HTTP_PROXY: ""
-          HTTPS_PROXY: ""
-          ALL_PROXY: ""
           no_proxy: "*"
-          NO_PROXY: "*"
         with:
           name: Kline-unsigned-app
           path: ./build/Build/Products/Release-iphoneos/Kline.app
@@ -274,8 +264,4 @@ jobs:
           http_proxy: ""
           https_proxy: ""
           all_proxy: ""
-          HTTP_PROXY: ""
-          HTTPS_PROXY: ""
-          ALL_PROXY: ""
           no_proxy: "*"
-          NO_PROXY: "*"
