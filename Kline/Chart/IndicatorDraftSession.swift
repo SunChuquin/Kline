@@ -3,11 +3,10 @@
 //  Kline
 //
 //  指标试算草稿模式：给「调指标要试很多次」提供的隔离试算会话。
-//  - 默认关闭：指标改动直接走全量缓存（智能按周期/part 更新）。
 //  - 开启后：锁定当前标的，复制当前标的各周期的一份缓存副本；
 //    期间所有指标公式/选择/自定义指标改动只写内存与副本缓存，
-//    不写 UserDefaults / .tdx / 全量磁盘缓存（持久化被 gate 抑制）。
-//  - 再次点击按钮：确认提交 → 只重算变化周期/part 的全市场缓存并持久化配置；
+//    不写 UserDefaults / .tdx / 磁盘缓存（持久化被 gate 抑制）。
+//  - 再次点击按钮：确认提交 → 持久化配置并删除标的副本缓存（全市场缓存改由 CNB 下发，不再本地重算）；
 //    取消回退 → 丢弃副本缓存并把公式/选择/自定义指标恢复到开启前。
 //
 
@@ -37,10 +36,6 @@ final class IndicatorDraftSession: ObservableObject {
     private var baselineParts: [KlinePeriod: IndicatorConfigParts] = [:]
     private var customBaseline: [CustomIndicator] = []
 
-    private var observersStarted = false
-    private var cancellables = Set<AnyCancellable>()
-    private var configChangeTrigger = PassthroughSubject<Void, Never>()
-
     private init() {}
 
     // MARK: - 开启 / 取消 / 提交
@@ -48,7 +43,6 @@ final class IndicatorDraftSession: ObservableObject {
     @discardableResult
     func begin(metaID: Int, name: String, code: String) -> Bool {
         guard !isActive, !isCommitting else { return false }
-        guard !FullMarketIndicatorWarmup.shared.isRunning else { return false }
         guard DatabaseManager.shared.isLoaded else { return false }
         configSnapshot = ChartConfigStore.shared.indicatorSnapshot()
         baselineParts = Dictionary(uniqueKeysWithValues: KlinePeriod.allCases.map {
@@ -112,7 +106,7 @@ final class IndicatorDraftSession: ObservableObject {
                 ? "指标显示设置/自定义指标信息有变化，但未检测到需要重算缓存的部分。"
                 : "未检测到指标变化。"
         } else {
-            desc = "检测到变化：" + lines.joined(separator: "；") + "。\n提交后仅重算这些部分的全市场缓存，其余保持不动。"
+            desc = "检测到变化：" + lines.joined(separator: "；") + "。\n提交后仅持久化配置并删除当前标的副本缓存（全市场缓存改由 CNB 下发，不再本地重算）。"
         }
         return ChangeSummary(changedParts: changed,
                              hasOtherChange: cfgChanged || customChanged,
@@ -141,24 +135,19 @@ final class IndicatorDraftSession: ObservableObject {
         ChartConfigStore.shared.bumpIndicatorConfigRevision()
     }
 
-    /// 提交：先按变化周期/part 智能更新全市场缓存（带进度条），成功后持久化配置并删除副本缓存
+    /// 提交：持久化配置并删除标的副本缓存（全市场缓存改由 CNB 定时下发，不再本地重算）
     @discardableResult
     func commit() async -> Bool {
         guard isActive, !isCommitting else { return false }
         isCommitting = true
         defer { isCommitting = false }
-        let ok = await FullMarketIndicatorWarmup.shared.performDraftCommitUpdate()
-        guard ok else {
-            DebugLogger.shared.log("[Draft] 提交失败：保留试算状态，可重试或取消回退")
-            return false
-        }
-        // 缓存已按新配置落盘：持久化配置（绕过 gate）
+        // 持久化配置（绕过 gate）
         ChartConfigStore.shared.flushIndicatorPersistence()
         CustomIndicatorStore.shared.commitDraftChanges()
         SystemIndicatorStore.shared.commitDraft()
         IndicatorDraftGate.suppressPersistence = false
         ChartCacheStore.shared.endDraft()
-        DebugLogger.shared.log("[Draft] 提交完成：已更新全量缓存并删除标的副本")
+        DebugLogger.shared.log("[Draft] 提交完成：已持久化配置并删除标的副本缓存")
         isActive = false
         targetMetaID = nil
         targetName = ""
@@ -166,57 +155,7 @@ final class IndicatorDraftSession: ObservableObject {
         configSnapshot = nil
         baselineParts = [:]
         customBaseline = []
-        // 图表重新对齐到已更新后的全量缓存条目（与草稿曲线一致，无闪烁）
         ChartConfigStore.shared.bumpIndicatorConfigRevision()
         return true
-    }
-
-    // MARK: - 非试算态的配置变更监听（自动智能更新全量缓存）
-
-    /// 由 ContentView 启动时调用一次
-    func startObservingConfigIfNeeded() {
-        guard !observersStarted else { return }
-        observersStarted = true
-        ChartConfigStore.shared.objectWillChange
-            .sink { [weak self] _ in self?.configChangeTrigger.send() }
-            .store(in: &cancellables)
-        CustomIndicatorStore.shared.$indicators
-            .dropFirst()
-            .sink { [weak self] _ in self?.configChangeTrigger.send() }
-            .store(in: &cancellables)
-        SystemIndicatorStore.shared.$defs
-            .dropFirst()
-            .sink { [weak self] _ in self?.configChangeTrigger.send() }
-            .store(in: &cancellables)
-        configChangeTrigger
-            .debounce(for: .seconds(1.5), scheduler: RunLoop.main)
-            .sink { [weak self] in self?.handleConfigChangeDebounced() }
-            .store(in: &cancellables)
-        // 后台更新若因配置再次变化中止/完成，再排一次检查，避免最后一次修改被漏掉
-        FullMarketIndicatorWarmup.shared.$isRunning
-            .dropFirst()
-            .removeDuplicates()
-            .filter { !$0 }
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                // 仅当上一轮因配置途中变化中止时才自动重排；公式求值失败等不自动死循环重试
-                guard FullMarketIndicatorWarmup.shared.shouldRetryOnFinish else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                    self?.handleConfigChangeDebounced()
-                }
-            }
-            .store(in: &cancellables)
-    }
-
-    private func handleConfigChangeDebounced() {
-        guard DebugPerfSwitches.fullMarketCacheEnabled else { return }
-        guard !isActive, !isCommitting else { return }
-        guard DatabaseManager.shared.isLoaded, PythonEngineHost.shared.isLoaded else { return }
-        guard !FullMarketIndicatorWarmup.shared.isRunning else { return }
-        guard FullMarketIndicatorWarmup.shared.hasPendingCacheUpdate() else { return }
-        Task { @MainActor in
-            _ = await FullMarketIndicatorWarmup.shared.performBackgroundCacheUpdate()
-        }
     }
 }

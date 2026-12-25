@@ -498,16 +498,6 @@ struct ProfileDetailView: View {
                                   subtitleFontSize: 12,
                                   accessibilityIdentifier: "profile.debug.perf.chain6.toggle")
                 insetDivider
-                SettingsToggleRow(title: "持久化全量指标缓存（默认关闭）",
-                                  subtitle: "关闭：不预热全市场、不读写磁盘全量缓存，仅打开 K 线图时按需计算屏幕内标的；开启：启用全市场预热与持久化全量缓存（改动后建议重启对比）",
-                                  isOn: $debugPerfConfig.fullMarketCacheEnabled,
-                                  minHeight: 76,
-                                  horizontalPadding: 16,
-                                  verticalPadding: 12,
-                                  titleFontSize: 16,
-                                  subtitleFontSize: 12,
-                                  accessibilityIdentifier: "profile.debug.perf.fullMarketCache.toggle")
-                insetDivider
                 SettingsToggleRow(title: "图表指标预热（默认开启）",
                                   subtitle: "开启：打开图表先算可见窗口+50根快速上屏，再后台全历史替换；关闭：不做预热，打开图表直接一次计算完整历史（首屏更慢，但曲线一开始就最准）",
                                   isOn: $debugPerfConfig.chartWarmupEnabled,

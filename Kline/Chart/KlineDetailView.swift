@@ -994,7 +994,6 @@ struct KlineDetailView: View {
         GeometryReader { geometry in
             // 试算期间锁定当前标的；持久化全量缓存关闭时不做相邻页预取/预渲染（只计算屏幕内当前标的）
             let canPreloadNeighbors = neighborPagesReady && !draftSession.isActive
-                && DebugPerfSwitches.fullMarketCacheEnabled
             let prevPage = canPreloadNeighbors ? detailRouter.peekPage(-1).map(makeCardPage) : nil
             let nextPage = canPreloadNeighbors ? detailRouter.peekPage(1).map(makeCardPage) : nil
             let showsNeighborInfoBar = !showCustomEditor && !showSystemEditor
@@ -1107,7 +1106,7 @@ struct KlineDetailView: View {
                 previewHeaderCombo = nil
             }
             cardSwitch.neighborReady = { dir in
-                guard DebugPerfSwitches.fullMarketCacheEnabled, !draftSession.isActive,
+                guard !draftSession.isActive,
                       let page = detailRouter.peekPage(dir).map(makeCardPage) else { return false }
                 return isNeighborPageReady(page)
             }
@@ -1194,11 +1193,6 @@ struct KlineDetailView: View {
         // 这里只能换 cursorClearToken，而它走 .onChange、要到下一次渲染才生效，
         // 会把紧接着由主格放上去的新光标又擦掉；故改由每个 KlineChartView 同步订阅
         // FloatingAccessoryCoordinator.$clearAllCursorsSeq 自行清除（见 KlineChartView 内的同名注释）
-        .overlay {
-            if draftSession.isCommitting {
-                DraftCommitProgressOverlay()
-            }
-        }
         .alert(draftAlert == .commitFailed ? "更新失败" : "提交指标试算？",
                isPresented: Binding(get: { draftAlert != nil },
                                     set: { if !$0 { draftAlert = nil } })) {
@@ -1220,7 +1214,7 @@ struct KlineDetailView: View {
             }
         } message: {
             Text(draftAlert == .commitFailed
-                 ? "全市场指标缓存更新失败，试算状态已保留，可重试或取消回退。"
+                 ? "提交失败，试算状态已保留，可重试或取消回退。"
                  : draftSession.summarizeChanges().description)
         }
     }
@@ -1231,7 +1225,6 @@ struct KlineDetailView: View {
             draftAlert = .confirm
             return
         }
-        guard !FullMarketIndicatorWarmup.shared.isRunning else { return }
         _ = draftSession.begin(metaID: effectiveMetaID, name: effectiveName, code: effectiveCode)
     }
 
@@ -2580,7 +2573,7 @@ struct KlineDetailView: View {
     /// 避免后台提前把可见周期标记为完成、与可见视图的进行中计算产生竞态
     private func prefetchOtherPeriods(excluding finished: KlinePeriod) {
         // 试算期间只维护当前标的副本缓存；持久化全量缓存关闭时不做其它周期预取
-        guard !draftSession.isActive, DebugPerfSwitches.fullMarketCacheEnabled else { return }
+        guard !draftSession.isActive else { return }
         let metaId = item.id
         let visible = config.selectedPeriod
         for period in KlinePeriod.allCases where period != finished && period != visible {
@@ -2763,7 +2756,6 @@ private struct DraftModeToolbarButton: View {
     let onTap: () -> Void
 
     @ObservedObject private var draft = IndicatorDraftSession.shared
-    @State private var warmupRunning = false
 
     var body: some View {
         Button(action: onTap) {
@@ -2773,40 +2765,9 @@ private struct DraftModeToolbarButton: View {
                 .frame(width: width, height: btnH)
                 .contentShape(Rectangle())
         }
-        .disabled(warmupRunning || draft.isCommitting)
-        .opacity((warmupRunning || draft.isCommitting) ? 0.35 : 1)
+        .disabled(draft.isCommitting)
+        .opacity(draft.isCommitting ? 0.35 : 1)
         .accessibilityLabel(draft.isActive ? "指标试算中，点击提交或取消" : "开启指标试算")
         .accessibilityIdentifier("kline.draftModeButton")
-        .onReceive(FullMarketIndicatorWarmup.shared.$isRunning) { running in
-            if warmupRunning != running { warmupRunning = running }
-        }
-    }
-}
-
-/// 提交试算时的全屏进度遮罩：重算全市场缓存期间阻塞交互并显示进度条
-private struct DraftCommitProgressOverlay: View {
-    @ObservedObject private var warmup = FullMarketIndicatorWarmup.shared
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.35)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-            VStack(spacing: 10) {
-                Text("正在更新全市场指标缓存")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(AppColors.textPrimary)
-                TableCacheProgressBar(progress: warmup.progress ?? 0, label: "指标预热")
-                    .frame(width: 260)
-                Text("仅重算变更的周期/指标部分，完成后删除当前标的试算副本")
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
-                    .multilineTextAlignment(.center)
-            }
-            .padding(16)
-            .background(AppColors.cardBackground)
-            .cornerRadius(12)
-            .shadow(radius: 12)
-        }
     }
 }

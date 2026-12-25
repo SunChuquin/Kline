@@ -151,8 +151,6 @@ nonisolated enum DebugPerfSwitches {
     static let chain3Key = "kline.debug.perf.chain3Snapshot"
     static let chain4Key = "kline.debug.perf.chain4EngineWarmup"
     static let chain6Key = "kline.debug.perf.chain6LiveScan"
-    /// 持久化全量指标缓存总开关（默认关闭）：开启后才会执行全市场预热/磁盘缓存读写/智能更新
-    static let fullMarketCacheKey = "kline.debug.perf.fullMarketCache"
     /// 图表指标两段式预热开关（默认开启）：
     /// 开启 = 先算可见窗口+50根快速上屏，再后台全历史替换；
     /// 关闭 = 不做预热，打开图表直接一次计算完整历史（首屏更慢但一开始就最准）。
@@ -161,11 +159,6 @@ nonisolated enum DebugPerfSwitches {
     /// 读取布尔开关；未设置过默认 true（全部开启）
     private static func flag(_ key: String) -> Bool {
         (UserDefaults.standard.object(forKey: key) as? Bool) ?? true
-    }
-
-    /// 读取默认关闭的布尔开关
-    private static func flagDefaultFalse(_ key: String) -> Bool {
-        (UserDefaults.standard.object(forKey: key) as? Bool) ?? false
     }
 
     /// 链路 1：启动首屏预取（自选全分组主动预取 + 全市场预热 + 行缓存预取入口）
@@ -178,10 +171,6 @@ nonisolated enum DebugPerfSwitches {
     static var chain4EngineWarmupEnabled: Bool { flag(chain4Key) }
     /// 链路 6：增量库启动全量指纹与统计扫描（关闭后仅用 size/mtime 快速指纹并跳过统计查询）
     static var chain6LiveScanEnabled: Bool { flag(chain6Key) }
-    /// 持久化全量指标缓存总开关（默认关闭）：
-    /// - 关闭：不启动全市场预热、不读写磁盘全量缓存、不做全市场智能更新；仅打开 K 线图时按需计算屏幕内标的；
-    /// - 开启：启用原有全市场预热 + 沙盒磁盘全量缓存 + 配置变更智能更新。
-    static var fullMarketCacheEnabled: Bool { flagDefaultFalse(fullMarketCacheKey) }
     /// 图表指标两段式预热开关（默认开启）；关闭后图表直接一次全历史计算
     static var chartWarmupEnabled: Bool { flag(chartWarmupKey) }
 
@@ -215,16 +204,6 @@ final class DebugPerfConfigStore: ObservableObject {
         didSet { guard chain6LiveScanEnabled != oldValue else { return }
             DebugPerfSwitches.set(DebugPerfSwitches.chain6Key, chain6LiveScanEnabled) }
     }
-    @Published var fullMarketCacheEnabled: Bool {
-        didSet {
-            guard fullMarketCacheEnabled != oldValue else { return }
-            DebugPerfSwitches.set(DebugPerfSwitches.fullMarketCacheKey, fullMarketCacheEnabled)
-            // 运行中开启：若启动时被跳过（hasStarted 仍为 false）则立即补起全市场预热
-            if fullMarketCacheEnabled {
-                FullMarketIndicatorWarmup.shared.startIfNeeded()
-            }
-        }
-    }
     @Published var chartWarmupEnabled: Bool {
         didSet { guard chartWarmupEnabled != oldValue else { return }
             DebugPerfSwitches.set(DebugPerfSwitches.chartWarmupKey, chartWarmupEnabled) }
@@ -236,7 +215,6 @@ final class DebugPerfConfigStore: ObservableObject {
         chain3SnapshotEnabled = DebugPerfSwitches.chain3SnapshotEnabled
         chain4EngineWarmupEnabled = DebugPerfSwitches.chain4EngineWarmupEnabled
         chain6LiveScanEnabled = DebugPerfSwitches.chain6LiveScanEnabled
-        fullMarketCacheEnabled = DebugPerfSwitches.fullMarketCacheEnabled
         chartWarmupEnabled = DebugPerfSwitches.chartWarmupEnabled
     }
 }

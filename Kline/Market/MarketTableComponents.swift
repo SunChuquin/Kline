@@ -37,16 +37,12 @@ struct TableCacheProgressBar: View {
     }
 }
 
-/// 表头进度条宿主：启动全市场指标预热进行中时优先显示整体预热进度，
-/// 结束后回落为行缓存进度条（只由本视图观察预热进度，避免每任务刷新整张表）。
+/// 表头进度条宿主：显示行缓存预取进度（全市场指标预热已移除，不再合并预热进度）。
 struct TableProgressBarHost: View {
     let rowProgress: Double?
-    @ObservedObject private var fullWarmup = FullMarketIndicatorWarmup.shared
 
     var body: some View {
-        if let p = fullWarmup.progress {
-            TableCacheProgressBar(progress: p, label: "指标预热")
-        } else if let progress = rowProgress {
+        if let progress = rowProgress {
             TableCacheProgressBar(progress: progress)
         }
     }

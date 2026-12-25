@@ -82,8 +82,7 @@ final class ChartCacheStore {
         let e: Entry
         if let existing = entries[key] {
             e = existing
-        } else if DebugPerfSwitches.fullMarketCacheEnabled,
-                  let diskEntry = IndicatorDiskCache.shared.loadEntry(
+        } else if let diskEntry = IndicatorDiskCache.shared.loadEntry(
             metaId: metaId, period: period,
             currentFingerprint: KlineChartView.currentConfigFingerprint(period: period)) {
             entries[key] = diskEntry
@@ -98,7 +97,7 @@ final class ChartCacheStore {
 
     /// 预取某标的各周期指标缓存到内存 LRU（供相邻标的点击切换时首帧直接命中）
     func prewarm(metaId: Int, periods: [KlinePeriod]) {
-        guard DebugPerfSwitches.fullMarketCacheEnabled, draftMetaID == nil else { return }
+        guard draftMetaID == nil else { return }
         for p in periods {
             _ = entry(for: metaId, period: p)
         }
@@ -116,8 +115,7 @@ final class ChartCacheStore {
             let src: Entry?
             if let existing = entries[key] {
                 src = existing
-            } else if DebugPerfSwitches.fullMarketCacheEnabled,
-                      let disk = IndicatorDiskCache.shared.loadEntry(metaId: metaId, period: p,
+            } else if let disk = IndicatorDiskCache.shared.loadEntry(metaId: metaId, period: p,
                                                                      currentFingerprint: fp) {
                 src = disk
             } else {
@@ -189,54 +187,12 @@ final class ChartCacheStore {
     }
 
     /// 清空全部缓存（数据源切换 / 底层行情数据整体更新时调用，防止旧配置曲线残留）
-    /// 持久化全量缓存开启时同步清掉沙盒磁盘缓存；关闭时只清内存，不触碰磁盘缓存。
+    /// 同时清掉沙盒磁盘缓存（缓存由 CNB 下发，主库变化后旧缓存失效，下次按需重新获取）。
     func clearAll() {
         entries.removeAll()
         metaOrder.removeAll()
         draftEntries.removeAll()
         draftMetaID = nil
-        if DebugPerfSwitches.fullMarketCacheEnabled {
-            IndicatorDiskCache.shared.clearAll()
-        }
-    }
-
-    // MARK: - 全市场磁盘缓存委托（供 FullMarketIndicatorWarmup / 草稿提交使用）
-
-    /// 校验并加载磁盘缓存（数据源变化才整体失效；配置变化按周期/part 增量更新）
-    @discardableResult
-    func prepareDiskCache() -> Bool {
-        guard DebugPerfSwitches.fullMarketCacheEnabled else { return false }
-        return IndicatorDiskCache.shared.ensurePrepared()
-    }
-
-    /// 单周期更新计划：clean / partial(变更 part) / full
-    func periodUpdatePlan(for metas: [MetaItem], period: KlinePeriod) -> IndicatorPeriodUpdate {
-        IndicatorDiskCache.shared.periodUpdatePlan(metas: metas, period: period)
-    }
-
-    /// 读取旧条目（不校验配置指纹，供按 part 增量重写复用未变更曲线）
-    func loadRawDiskEntry(metaId: Int, period: KlinePeriod) -> Entry? {
-        IndicatorDiskCache.shared.loadRawEntry(metaId: metaId, period: period)
-    }
-
-    @discardableResult
-    func beginDiskRewrite(periods: [KlinePeriod]) -> Bool {
-        IndicatorDiskCache.shared.beginRewrite(periods: periods)
-    }
-
-    @discardableResult
-    func appendDiskRewriteEntry(_ entry: Entry, metaId: Int, period: KlinePeriod) -> Bool {
-        IndicatorDiskCache.shared.appendRewriteEntry(entry, metaId: metaId, period: period)
-    }
-
-    @discardableResult
-    func finishDiskRewrite(newConfigFingerprints: [String: String],
-                           newPartFingerprints: [String: IndicatorConfigParts]) -> Bool {
-        IndicatorDiskCache.shared.finishRewrite(newConfigFingerprints: newConfigFingerprints,
-                                                newPartFingerprints: newPartFingerprints)
-    }
-
-    func cancelDiskRewrite() {
-        IndicatorDiskCache.shared.cancelRewrite()
+        IndicatorDiskCache.shared.clearAll()
     }
 }
