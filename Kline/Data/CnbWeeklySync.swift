@@ -173,7 +173,7 @@ nonisolated enum CnbWeeklySync {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = "GET"
         req.setValue("Kline-iOS", forHTTPHeaderField: "User-Agent")
-        let session = URLSession(configuration: .ephemeral)
+        let session = URLSession(configuration: makeDirectEphemeralConfig())
         session.dataTask(with: req) { data, resp, err in
             session.finishTasksAndInvalidate()
             let result: Result<CnbWeeklyManifest, String>
@@ -232,7 +232,7 @@ nonisolated enum CnbWeeklySync {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.httpMethod = "GET"
         req.setValue("Kline-iOS", forHTTPHeaderField: "User-Agent")
-        let session = URLSession(configuration: .ephemeral)
+        let session = URLSession(configuration: makeDirectEphemeralConfig())
         session.dataTask(with: req) { data, resp, err in
             session.finishTasksAndInvalidate()
             let result: Result<IndicatorCacheRemoteInfo, String>
@@ -303,7 +303,7 @@ nonisolated enum CnbWeeklySync {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.httpMethod = "GET"
         req.setValue("Kline-iOS", forHTTPHeaderField: "User-Agent")
-        let session = URLSession(configuration: .ephemeral)
+        let session = URLSession(configuration: makeDirectEphemeralConfig())
         session.dataTask(with: req) { data, resp, err in
             session.finishTasksAndInvalidate()
             let result: Result<CnbIndicatorCacheIndex, String>
@@ -983,6 +983,14 @@ private nonisolated final class GzipChunkSink {
 
 // MARK: - URLSession 分片下载器（后台串行 delegate 队列）
 
+/// CNB 是境内直连服务：显式清空代理，避免模拟器/开发机继承系统代理（如 127.0.0.1:10808）
+/// 导致大文件下载变慢或卡顿。真机无系统代理时行为不变。
+private func makeDirectEphemeralConfig() -> URLSessionConfiguration {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.connectionProxyDictionary = [:]
+    return cfg
+}
+
 private nonisolated final class ChunkDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let url: URL
     private let expectedBytes: Int64
@@ -1013,7 +1021,7 @@ private nonisolated final class ChunkDownloader: NSObject, URLSessionDataDelegat
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .userInitiated
-        let cfg = URLSessionConfiguration.ephemeral
+        let cfg = makeDirectEphemeralConfig()
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 900
