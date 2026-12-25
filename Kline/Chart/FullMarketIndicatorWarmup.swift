@@ -146,6 +146,15 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         }
     }
 
+    /// 等系统指标模板校准完成（最多 2 秒；引擎未就绪时校准会立即跳过，不会卡住）
+    private func waitForTemplateCalibrationIfNeeded() async {
+        _ = SystemIndicatorStore.shared
+        let deadline = Date().addingTimeInterval(2.0)
+        while SystemIndicatorStore.shared.isCalibrationInFlight, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
     private func partDescription(_ c: IndicatorChangedParts) -> String {
         var items: [String] = []
         if c.main { items.append("主图") }
@@ -166,6 +175,9 @@ final class FullMarketIndicatorWarmup: ObservableObject {
             return true
         }
         if reason == "startup" { Self.resetMetricsFile() }
+        // 等待模板 Python 校准落地后再快照配置指纹，避免校准在预热途中改写 defs
+        // 导致 finalConfigParts != configParts 而每轮都中止、永远写不进 manifest
+        await waitForTemplateCalibrationIfNeeded()
         let tStart = CFAbsoluteTimeGetCurrent()
         let memStart = Self.residentMemoryMB()
         shouldRetryOnFinish = false
@@ -284,9 +296,19 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                             if failures <= 5 {
                                 trace("[FullWarmup] 增量求值失败示例 meta=\(meta.code) \(meta.name) period=\(period.rawValue) parts=\(partDescription(changed))")
                             }
+                            // 单条失败不放弃整轮缓存：写空占位（当前指纹、prefetchDone=false），
+                            // 打开该标的时按需重算；否则每次启动都会因个别公式失败而整库重算
+                            entry.configFingerprint = fp
+                            entry.prefetchDone = false
+                            entry.isPrefetching = false
+                            computedOK = true
                         }
                     } else {
                         failures += 1
+                        entry.configFingerprint = fp
+                        entry.prefetchDone = false
+                        entry.isPrefetching = false
+                        computedOK = true
                     }
                 } else {
                     // ===== 整周期/该标的全量求值 =====
@@ -302,7 +324,10 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                             if failures <= 5 {
                                 trace("[FullWarmup] 求值失败示例 meta=\(meta.code) \(meta.name) period=\(period.rawValue) bars=\(data.count)")
                             }
+                            entry.configFingerprint = fp
+                            entry.prefetchDone = false
                             entry.isPrefetching = false
+                            computedOK = true
                         } else {
                             let tCommit0 = CFAbsoluteTimeGetCurrent()
                             KlineChartView.commitToCache(req, result, entry: entry,
@@ -314,7 +339,10 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                         }
                     } else {
                         failures += 1
+                        entry.configFingerprint = fp
+                        entry.prefetchDone = false
                         entry.isPrefetching = false
+                        computedOK = true
                     }
                 }
 
@@ -382,7 +410,7 @@ final class FullMarketIndicatorWarmup: ObservableObject {
             && finalDatasetFP == datasetFP
             && finalConfigParts == configParts
         var diskPersisted = false
-        if !aborted && failures == 0 && cacheStillValid {
+        if !aborted && cacheStillValid && !diskWriteFailed {
             let newConfigFPs = Dictionary(uniqueKeysWithValues: dirtyPeriods.map {
                 ($0.rawValue, configParts[$0]!.fullFingerprint)
             })
@@ -393,12 +421,15 @@ final class FullMarketIndicatorWarmup: ObservableObject {
                                                     newPartFingerprints: newPartFPs)
             if diskPersisted {
                 ChartCacheStore.shared.discardMemoryEntries(forPeriods: Set(dirtyPeriods))
+                if failures > 0 {
+                    trace("[FullWarmup] 注意：\(failures) 条指标求值失败已写入空占位，缓存仍生效，打开对应标的时按需重算")
+                }
             } else {
                 diskWriteFailed = true
             }
         } else {
             cache.cancelDiskRewrite()
-            if !aborted && failures == 0 && !cacheStillValid {
+            if !aborted && !diskWriteFailed && !cacheStillValid {
                 trace("[FullWarmup] 更新期间数据或指标配置变化，放弃写入磁盘缓存")
                 shouldRetryOnFinish = true
             }

@@ -389,16 +389,25 @@ final class SystemIndicatorStore: ObservableObject {
             let t0 = CFAbsoluteTimeGetCurrent()
             KlinePythonBridge.shared.call(script: "template_parse", input: ["items": items], timeout: 5.0) { [weak self] r in
                 guard let self else { return }
-                self.calibrateLock.lock()
-                self.calibrateInFlight = false
-                self.calibrateLock.unlock()
                 // defs 为 @Published：对拍与变更一律回主线程（call 的早期前置失败可能同步回调在后台线程）
-                let work = { self.applyTemplateCalibration(result: r, keys: keys,
-                                                           inputCount: items.count,
-                                                           elapsed: CFAbsoluteTimeGetCurrent() - t0) }
+                let work = {
+                    self.applyTemplateCalibration(result: r, keys: keys,
+                                                  inputCount: items.count,
+                                                  elapsed: CFAbsoluteTimeGetCurrent() - t0)
+                    self.calibrateLock.lock()
+                    self.calibrateInFlight = false
+                    self.calibrateLock.unlock()
+                }
                 if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
             }
         }
+    }
+
+    /// 当前是否有一轮 Python 模板校准在途（含主线程应用结果阶段）
+    var isCalibrationInFlight: Bool {
+        calibrateLock.lock()
+        defer { calibrateLock.unlock() }
+        return calibrateInFlight
     }
 
     /// 把 Python 校准结果对拍进 defs（必须在主线程执行）：以 Python accepted 结果为权威
