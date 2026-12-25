@@ -171,10 +171,6 @@ final class FullMarketIndicatorWarmup: ObservableObject {
         let configParts = Dictionary(uniqueKeysWithValues: periods.map {
             ($0, KlineChartView.currentConfigParts(period: $0))
         })
-        let configFPs = Dictionary(uniqueKeysWithValues: periods.map {
-            ($0.rawValue, configParts[$0]!.fullFingerprint)
-        })
-
         // 1) 加载磁盘缓存（数据变化时内部已清空旧缓存）并计算逐周期更新计划
         let prepared = cache.prepareDiskCache()
         if !prepared {

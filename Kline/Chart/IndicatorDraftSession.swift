@@ -63,6 +63,8 @@ final class IndicatorDraftSession: ObservableObject {
         SystemIndicatorStore.shared.beginDraft()
         ChartCacheStore.shared.beginDraftCopy(metaId: metaID, periods: KlinePeriod.allCases)
         isActive = true
+        // 让现有图表把 computation 状态（尤其 mainCache 引用）切到副本条目，避免草稿改指标污染全量缓存
+        ChartConfigStore.shared.bumpIndicatorConfigRevision()
         DebugLogger.shared.log("[Draft] 开启试算：meta=\(metaID) \(name) \(code)")
         return true
     }

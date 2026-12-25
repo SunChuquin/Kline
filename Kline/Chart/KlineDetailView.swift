@@ -144,6 +144,8 @@ final class KlineCardSwipeController: ObservableObject {
     var canMove: ((Int) -> Bool)?
     /// 吸附切换时回调（由 KlineDetailView 执行实际换页）
     var onSwitch: ((Int) -> Void)?
+    /// 锁定卡片手势（指标试算期间锁定当前标的）：拖拽/轻点都不产生位移与切换
+    var isLocked: Bool = false
 
     private var dragAxisHorizontal: Bool? = nil
     private var isSwitching = false
@@ -152,7 +154,7 @@ final class KlineCardSwipeController: ObservableObject {
 
     /// 手势移动：主轴锁定为横向后实时跟随手指；分组边界方向加阻尼；最多滑出一整页（邻卡贴齐）
     func handleChanged(translation: CGSize, pageWidth: CGFloat) {
-        guard !isSwitching, pageWidth > 1 else { return }
+        guard !isLocked, !isSwitching, pageWidth > 1 else { return }
         if dragAxisHorizontal == nil {
             guard abs(translation.width) > 4 || abs(translation.height) > 4 else { return }
             dragAxisHorizontal = abs(translation.width) > abs(translation.height)
@@ -171,7 +173,7 @@ final class KlineCardSwipeController: ObservableObject {
     func handleEnded(predictedEndTranslation: CGFloat, pageWidth: CGFloat) {
         let wasHorizontal = dragAxisHorizontal == true
         dragAxisHorizontal = nil
-        guard !isSwitching, pageWidth > 1 else { return }
+        guard !isLocked, !isSwitching, pageWidth > 1 else { return }
         guard wasHorizontal else {
             if offset != 0 { offset = 0 }
             return
@@ -201,7 +203,7 @@ final class KlineCardSwipeController: ObservableObject {
     /// 副图整体区域轻点：以整屏中线为界，左半区瞬间切换上一张卡片，右半区瞬间切换下一张卡片。
     /// 不播放卡片位移动画（与左右滑动的跟手吸附动画互斥：轻点不走 handleChanged/handleEnded）。
     func handleSubAreaTap(atX x: CGFloat, pageWidth: CGFloat) {
-        guard !isSwitching, pageWidth > 1 else { return }
+        guard !isLocked, !isSwitching, pageWidth > 1 else { return }
         let dir: Int = x < pageWidth / 2 ? -1 : 1
         guard canMove?(dir) ?? false else { return }
         isSwitching = true
@@ -942,6 +944,7 @@ struct KlineDetailView: View {
             cardSwipe.onSwitch = { dir in
                 applyPageMove(dir)
             }
+            cardSwipe.isLocked = draftSession.isActive
             if databaseManager.isLoaded {
                 loadData()
             } else {
@@ -989,6 +992,11 @@ struct KlineDetailView: View {
             if draftSession.isActive && !draftSession.isCommitting {
                 draftSession.cancelAndRollback()
             }
+        }
+        .onChange(of: draftSession.isActive) { active in
+            cardSwipe.isLocked = active
+            if active { showSearch = false; searchText = ""; searchFocused = false }
+            cardSwipe.reset()
         }
         .onChange(of: isDetailViewLoaded) { loaded in
             guard loaded, !didFinishInitialLoad else { return }
