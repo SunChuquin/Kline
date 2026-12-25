@@ -215,17 +215,32 @@ jobs:
       # 稳定下载地址：https://github.com/SunChuquin/Kline/releases/latest/download/Kline.ipa（公开免鉴权）
       # 注意：放在 upload-artifact 之前——GitHub artifact 存储偶发卡住时，不影响 App 更新源发布。
       - name: Publish latest build to GitHub Release
+        timeout-minutes: 8
         run: |
+          # 单次 gh 命令限时 180 秒，避免网络卡死把整条 CI 挂住
+          run_with_timeout() {
+            local secs="$1"; shift
+            python3 - "$secs" "$@" <<'PY'
+          import subprocess, sys
+          secs = float(sys.argv[1])
+          cmd = sys.argv[2:]
+          try:
+              sys.exit(subprocess.run(cmd, timeout=secs).returncode)
+          except subprocess.TimeoutExpired:
+              print(f"命令超时（{int(secs)}s）: {' '.join(cmd)}", file=sys.stderr)
+              sys.exit(124)
+          PY
+          }
           upload_ok=0
           for attempt in 1 2 3; do
             if gh release view latest >/dev/null 2>&1; then
-              if gh release upload latest ./Kline.ipa --clobber; then
+              if run_with_timeout 180 gh release upload latest ./Kline.ipa --clobber; then
                 upload_ok=1
                 gh release edit latest --title "CI Build #${GITHUB_RUN_NUMBER}" \
                   --notes "Build #${GITHUB_RUN_NUMBER} · commit ${GITHUB_SHA:0:7}" || true
                 break
               fi
-            elif gh release create latest ./Kline.ipa --title "CI Build #${GITHUB_RUN_NUMBER}" \
+            elif run_with_timeout 180 gh release create latest ./Kline.ipa --title "CI Build #${GITHUB_RUN_NUMBER}" \
               --notes "Build #${GITHUB_RUN_NUMBER} · commit ${GITHUB_SHA:0:7}"; then
               upload_ok=1
               break
@@ -239,26 +254,13 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
-          # Release 发布同样直连 GitHub，绕开本地代理重启窗口
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
 
-      # artifact 上传直连 GitHub（清空代理变量 + NO_PROXY=*）：
-      # Mac mini 的本地代理会按订阅更新周期短暂重启，上传若走代理可能长时间卡重试；
-      # 本机实测 GitHub 相关上传/API 直连更快（~0.5s），且不受代理重启窗口影响。
-      # artifact 存储偶发卡死（Upload progress stalled）：限制单步 3 分钟且失败不阻断 job，
-      # 真正的发布源是上面的 latest Release；artifact 仅作附加产物。
+      # artifact 上传沿用开头检测到的系统代理（本机直连 github.com 超时，代理可达）。
+      # 存储偶发卡死时限制单步 2 分钟且失败不阻断 job；真正的发布源是上面的 latest Release。
       - name: Upload .ipa artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        timeout-minutes: 3
-        env:
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
+        timeout-minutes: 2
         with:
           name: Kline-unsigned-ipa
           path: Kline.ipa
@@ -267,12 +269,7 @@ jobs:
       - name: Upload .app artifact
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        timeout-minutes: 3
-        env:
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
+        timeout-minutes: 2
         with:
           name: Kline-unsigned-app
           path: ./build/Build/Products/Release-iphoneos/Kline.app
