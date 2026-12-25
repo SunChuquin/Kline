@@ -209,35 +209,11 @@ jobs:
           cp -R ./build/Build/Products/Release-iphoneos/Kline.app Payload/
           zip -r Kline.ipa Payload
 
-      # artifact 上传直连 GitHub（清空代理变量 + NO_PROXY=*）：
-      # Mac mini 的本地代理会按订阅更新周期短暂重启，上传若走代理可能长时间卡重试；
-      # 本机实测 GitHub 相关上传/API 直连更快（~0.5s），且不受代理重启窗口影响。
-      - name: Upload .ipa artifact
-        uses: actions/upload-artifact@v4
-        env:
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
-        with:
-          name: Kline-unsigned-ipa
-          path: Kline.ipa
-
-      - name: Upload .app artifact
-        uses: actions/upload-artifact@v4
-        env:
-          http_proxy: ""
-          https_proxy: ""
-          all_proxy: ""
-          no_proxy: "*"
-        with:
-          name: Kline-unsigned-app
-          path: ./build/Build/Products/Release-iphoneos/Kline.app
-
       # App 内远程更新的下载源：维护单一 latest Release（tag=latest）。
       # 首次 create，之后 --clobber 覆盖 IPA 并刷新说明，避免删除重建的竞态；
       # Release 说明写入构建号（run number），App 端经 GET /releases/latest 解析出"最新版"，
       # 稳定下载地址：https://github.com/SunChuquin/Kline/releases/latest/download/Kline.ipa（公开免鉴权）
+      # 注意：放在 upload-artifact 之前——GitHub artifact 存储偶发卡住时，不影响 App 更新源发布。
       - name: Publish latest build to GitHub Release
         run: |
           upload_ok=0
@@ -268,3 +244,36 @@ jobs:
           https_proxy: ""
           all_proxy: ""
           no_proxy: "*"
+
+      # artifact 上传直连 GitHub（清空代理变量 + NO_PROXY=*）：
+      # Mac mini 的本地代理会按订阅更新周期短暂重启，上传若走代理可能长时间卡重试；
+      # 本机实测 GitHub 相关上传/API 直连更快（~0.5s），且不受代理重启窗口影响。
+      # artifact 存储偶发卡死（Upload progress stalled）：限制单步 3 分钟且失败不阻断 job，
+      # 真正的发布源是上面的 latest Release；artifact 仅作附加产物。
+      - name: Upload .ipa artifact
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          http_proxy: ""
+          https_proxy: ""
+          all_proxy: ""
+          no_proxy: "*"
+        with:
+          name: Kline-unsigned-ipa
+          path: Kline.ipa
+          compression-level: 0
+
+      - name: Upload .app artifact
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          http_proxy: ""
+          https_proxy: ""
+          all_proxy: ""
+          no_proxy: "*"
+        with:
+          name: Kline-unsigned-app
+          path: ./build/Build/Products/Release-iphoneos/Kline.app
+          compression-level: 0
