@@ -1117,10 +1117,11 @@ nonisolated enum CnbIndicatorCacheSync {
         workQueue.async {
             let startedAt = Date()
             do {
-                let decoded = try runPrepare(index: index, log: log, progress: progress)
+                let prepared = try runPrepare(index: index, log: log, progress: progress)
                 DispatchQueue.main.async {
-                    applyReplacement(index: index, decodedBytes: decoded, startedAt: startedAt,
-                                     log: log, progress: progress, completion: completion)
+                    applyReplacement(index: index, decodedBytes: prepared.decodedBytes,
+                                     datasetFingerprint: prepared.datasetFingerprint,
+                                     startedAt: startedAt, log: log, progress: progress, completion: completion)
                 }
             } catch {
                 cleanupStaging()
@@ -1134,7 +1135,7 @@ nonisolated enum CnbIndicatorCacheSync {
     /// 后台：磁盘检查 → 下载 manifest + 各 pack 的 gzip 分片（流式解压到 staging）→ 分片 sha256 / 解压大小校验。
     private static func runPrepare(index: CnbWeeklySync.CnbIndicatorCacheIndex,
                                    log: @escaping (String) -> Void,
-                                   progress: @escaping (Double, String) -> Void) throws -> Int64 {
+                                   progress: @escaping (Double, String) -> Void) throws -> (decodedBytes: Int64, datasetFingerprint: String?) {
         let fm = FileManager.default
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
         cleanupStaging()
@@ -1162,7 +1163,8 @@ nonisolated enum CnbIndicatorCacheSync {
             throw CnbSyncError("manifest.json sha256 不符（期望 \(manifestFile.sha256.prefix(12))…，实际 \(manifestSHA.prefix(12))…）")
         }
         postLog(log, "manifest.json 下载完成，sha256 校验通过")
-        let packMaxEnd = parsePackMaxEnd(manifestPath: manifestPath)
+        let manifestInfo = parseManifestInfo(manifestPath: manifestPath)
+        let packMaxEnd = manifestInfo.maxEnd
 
         let packNames = index.packs.keys.sorted()
         guard !packNames.isEmpty else { throw CnbSyncError("缓存索引未声明任何 pack") }
@@ -1207,17 +1209,30 @@ nonisolated enum CnbIndicatorCacheSync {
             postLog(log, "\(pack.originalPack) 解压完成（\(CnbWeeklySync.formatBytes(decodedBytes))）")
         }
         postProgress(progress, 0.96, "指标缓存下载与校验完成，准备替换…")
-        return decodedTotal
+        return (decodedTotal, manifestInfo.datasetFingerprint)
     }
 
-    /// 主线程：原子替换 Documents/IndicatorCache（旧目录暂存 → 换入 → 删除旧目录；失败回滚）并重载磁盘索引。
+    /// 主线程：先校验缓存数据指纹与本地主库一致（忽略 build/baseline），再原子替换 Documents/IndicatorCache
+    /// （旧目录暂存 → 换入 → 删除旧目录；失败回滚）并重载磁盘索引。
     @MainActor
     private static func applyReplacement(index: CnbWeeklySync.CnbIndicatorCacheIndex,
                                          decodedBytes: Int64,
+                                         datasetFingerprint: String?,
                                          startedAt: Date,
                                          log: @escaping (String) -> Void,
                                          progress: @escaping (Double, String) -> Void,
                                          completion: @escaping (Result<UpdateSummary, String>) -> Void) {
+        // 先比对数据指纹：缓存若与本地主库不是同一份数据（例如 CNB 缓存对应旧主库），直接拒绝、不替换本地缓存
+        if let remoteFP = datasetFingerprint {
+            let localFP = IndicatorDiskCache.computeDatasetFingerprint()
+            guard IndicatorDiskCache.dataFingerprintMatches(local: localFP, remote: remoteFP) else {
+                cleanupStaging()
+                let msg = "CNB 指标缓存与本地主库数据不匹配（缓存与本地主库不是同一份数据），未替换本地缓存；请先更新主库或等待 CNB 重算缓存"
+                postLog(log, msg)
+                completion(.failure(msg))
+                return
+            }
+        }
         postProgress(progress, 0.97, "替换本地指标缓存…")
         let fm = FileManager.default
         let targetDir = cacheDir
@@ -1235,7 +1250,13 @@ nonisolated enum CnbIndicatorCacheSync {
                 throw error
             }
             if hadOld { try? fm.removeItem(at: old) }
-            ChartCacheStore.shared.reloadFromDiskAfterExternalReplace()
+            let reloaded = ChartCacheStore.shared.reloadFromDiskAfterExternalReplace()
+            guard reloaded else {
+                let msg = "指标缓存替换后校验失败（缓存已被清理）：请确认主库与缓存匹配"
+                postLog(log, msg)
+                completion(.failure(msg))
+                return
+            }
             let elapsed = Date().timeIntervalSince(startedAt)
             let entryCount = index.entryCount ?? 0
             postProgress(progress, 1.0, "指标缓存已更新")
@@ -1290,12 +1311,13 @@ nonisolated enum CnbIndicatorCacheSync {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// 从缓存 manifest 计算每个 pack 需要的最大字节（entries 的 offset+length 最大值）
-    private static func parsePackMaxEnd(manifestPath: String) -> [String: Int64] {
+    /// 从缓存 manifest 取数据指纹，并计算每个 pack 需要的最大字节（entries 的 offset+length 最大值）
+    private static func parseManifestInfo(manifestPath: String) -> (maxEnd: [String: Int64], datasetFingerprint: String?) {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: manifestPath)),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let packFiles = obj["packFiles"] as? [String: String],
-              let entries = obj["entries"] as? [[String: Any]] else { return [:] }
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ([:], nil) }
+        let fp = obj["datasetFingerprint"] as? String
+        guard let packFiles = obj["packFiles"] as? [String: String],
+              let entries = obj["entries"] as? [[String: Any]] else { return ([:], fp) }
         var out: [String: Int64] = [:]
         for e in entries {
             guard let period = e["period"] as? String,
@@ -1304,7 +1326,7 @@ nonisolated enum CnbIndicatorCacheSync {
                   let length = (e["length"] as? NSNumber)?.int64Value else { continue }
             out[file] = max(out[file] ?? 0, offset + length)
         }
-        return out
+        return (out, fp)
     }
 
     private static func cleanupStaging() {

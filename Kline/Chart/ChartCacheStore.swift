@@ -197,11 +197,12 @@ final class ChartCacheStore {
     }
 
     /// 外部替换磁盘缓存（CNB 下载）后：清内存 LRU（不删磁盘）并让 IndicatorDiskCache 重新加载。
-    func reloadFromDiskAfterExternalReplace() {
+    @discardableResult
+    func reloadFromDiskAfterExternalReplace() -> Bool {
         entries.removeAll()
         metaOrder.removeAll()
         draftEntries.removeAll()
         draftMetaID = nil
-        IndicatorDiskCache.shared.reloadAfterExternalReplace()
+        return IndicatorDiskCache.shared.reloadAfterExternalReplace()
     }
 }

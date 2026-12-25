@@ -277,8 +277,8 @@ struct LocalUpdateView: View {
         }
     }
 
-    private var mainDBTappable: Bool { !mainDBBusy && !cacheBusy }
-    private var cacheTappable: Bool { !cacheBusy && !mainDBBusy }
+    private var mainDBTappable: Bool { !mainDBBusy }
+    private var cacheTappable: Bool { !cacheBusy }
 
     // MARK: - 在线服务（自动探测；离线点击重连）
 
@@ -521,7 +521,7 @@ struct LocalUpdateView: View {
     }
 
     private func checkMainDBUpdate() {
-        guard !mainDBBusy, !cacheBusy else { return }
+        guard !mainDBBusy else { return }
         refreshMainDBLocalTradeDate()
         mainDBState = .checking
         CnbWeeklySync.fetchManifest { result in
@@ -575,7 +575,7 @@ struct LocalUpdateView: View {
     }
 
     private func checkCacheUpdate() {
-        guard !cacheBusy, !mainDBBusy else { return }
+        guard !cacheBusy else { return }
         cacheState = .checking
         cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
         refreshMainDBLocalTradeDate()
@@ -612,8 +612,15 @@ struct LocalUpdateView: View {
         let localTrade = CnbWeeklySync.readLocalState()?.tradeDate ?? 0
         if sourceTrade > 0 && localTrade < sourceTrade {
             // 本地主库落后：先自动更新主库，成功后再继续下载缓存
+            if mainDBState == .downloading {
+                // 主库正在下载中：保持待更新态，等主库完成后再点即可，不置红叉
+                cacheState = .outdated
+                return
+            }
             guard mainDBManifest != nil else {
-                cacheState = .failed
+                // 主库 manifest 尚未拉取：先触发检查，缓存保持待更新态
+                cacheState = .outdated
+                checkMainDBUpdate()
                 return
             }
             startMainDBUpdate { ok in
