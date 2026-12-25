@@ -143,6 +143,10 @@ final class KlineCardSwitchController: ObservableObject {
     var onSwitch: ((Int) -> Void)?
     /// 目标方向邻卡是否已预渲染就绪（数据已写入共享槽、图表已挂载）
     var neighborReady: ((Int) -> Bool)?
+    /// 预览帧回调：设置 previewOffset 的同一事务里调用，供外层把顶部标题同步切到目标页
+    var onPreviewSwitch: ((Int) -> Void)?
+    /// 预览取消（reset）回调：清空预览标题
+    var onPreviewCancel: (() -> Void)?
     /// 锁定切换（指标试算期间锁定当前标的）
     var isLocked: Bool = false
 
@@ -152,7 +156,7 @@ final class KlineCardSwitchController: ObservableObject {
     private var isProcessing = false
     private var pendingDirections: [Int] = []
     private var generation = 0
-    private let previewDelay: TimeInterval = 0.02
+    private let previewDelay: TimeInterval = 0.03
     private let neighborWaitTimeout: TimeInterval = 0.8
     private let neighborPollInterval: TimeInterval = 0.025
 
@@ -209,6 +213,8 @@ final class KlineCardSwitchController: ObservableObject {
         t.disablesAnimations = true
         withTransaction(t) {
             previewOffset = dir > 0 ? -pageWidth : pageWidth
+            // 预览帧同时通知外层切换顶部标题，避免当前页重建阻塞期间标题仍停留在旧标的
+            onPreviewSwitch?(dir)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + previewDelay) { [weak self] in
             guard let self, self.generation == gen else { return }
@@ -242,7 +248,10 @@ final class KlineCardSwitchController: ObservableObject {
         pendingDirections.removeAll()
         var t = Transaction()
         t.disablesAnimations = true
-        withTransaction(t) { previewOffset = 0 }
+        withTransaction(t) {
+            previewOffset = 0
+            onPreviewCancel?()
+        }
     }
 }
 
@@ -602,7 +611,8 @@ private struct KlineNeighborSingleChart: View {
                                pinEnabled: .constant(false),
                                suppressCrosshair: true,
                                showSubTwoSearchButton: false,
-                               linkSync: dummyLinkSync)
+                               linkSync: dummyLinkSync,
+                               initialVisibleCount: config.visibleCount(for: period))
                     .allowsHitTesting(false)
             } else {
                 VStack(spacing: 12) {
@@ -784,6 +794,9 @@ struct KlineDetailView: View {
     @State private var cardSwitch = KlineCardSwitchController()
     /// 邻卡预渲染就绪（当前页首屏加载完成后稍等再挂左右邻卡，避免首屏抢算力）
     @State private var neighborPagesReady = false
+    /// 预览切换的目标页标题（让顶部标题在邻卡预览帧同步切换，不等当前页重建完成）
+    @State private var previewHeaderMeta: MetaItem? = nil
+    @State private var previewHeaderCombo: ChartCombo? = nil
     /// 设置面板当前活动的底部选择器。
     /// ⚠️ 用单一状态驱动**唯一一个** confirmationDialog，而不是在同一视图上叠 3 个
     /// presentation modifier —— iPad（regular width）上它会以 popover 呈现，多 modifier
@@ -1077,6 +1090,21 @@ struct KlineDetailView: View {
             }
             cardSwitch.onSwitch = { dir in
                 applyPageMove(dir)
+            }
+            cardSwitch.onPreviewSwitch = { dir in
+                guard let target = detailRouter.peekPage(dir) else { return }
+                switch target {
+                case .meta(let meta):
+                    previewHeaderMeta = meta
+                    previewHeaderCombo = nil
+                case .combo(let combo):
+                    previewHeaderCombo = combo
+                    previewHeaderMeta = combo.views.first.map(DetailRouter.metaItem(for:))
+                }
+            }
+            cardSwitch.onPreviewCancel = {
+                previewHeaderMeta = nil
+                previewHeaderCombo = nil
             }
             cardSwitch.neighborReady = { dir in
                 guard DebugPerfSwitches.fullMarketCacheEnabled, !draftSession.isActive,
@@ -1479,17 +1507,18 @@ struct KlineDetailView: View {
 
             // 单图（普通单图 or 钻取单图）：在返回按钮右侧直接显示「标的名称 + 标的代码」，替代原先的独立信息栏
             if !compact {
-                Text(effectiveName)
+                // 预览切换时用目标页标题，避免等当前页重建完成才更新（钻取单图切标不再滞后）
+                Text(previewHeaderMeta?.name ?? effectiveName)
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(1)
-                Text(effectiveCode)
+                Text(previewHeaderMeta?.displayCode ?? effectiveCode)
                     .font(.system(size: 11))
                     .foregroundColor(AppColors.textTertiary)
                     .lineLimit(1)
             } else {
                 // 联动多图：返回按钮右侧显示「联动模式 - 组合名/主标的名称 + 代码/视图数」
-                if let combo = detailRouter.activeCombo {
+                if let combo = previewHeaderCombo ?? detailRouter.activeCombo {
                     (Text("联动模式 - ")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(AppColors.textPrimary)
@@ -1504,10 +1533,10 @@ struct KlineDetailView: View {
                     (Text("联动模式 - ")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(AppColors.textPrimary)
-                    + Text(item.name)
+                    + Text(previewHeaderMeta?.name ?? item.name)
                         .font(.system(size: 12, weight: .bold))
                         .foregroundColor(AppColors.textPrimary)
-                    + Text("  \(item.code)")
+                    + Text("  \(previewHeaderMeta?.code ?? item.code)")
                         .font(.system(size: 10))
                         .foregroundColor(AppColors.textTertiary))
                         .lineLimit(1)
@@ -1919,6 +1948,8 @@ struct KlineDetailView: View {
         let inDrill = drillIn != nil
         guard let page = detailRouter.movePage(dir) else { return }
         clearPageSwitchStates()
+        previewHeaderMeta = nil
+        previewHeaderCombo = nil
         switch page {
         case .combo:
             // 组合分组：整页切到下一个组合的联动多图（钻取态先退出钻取）

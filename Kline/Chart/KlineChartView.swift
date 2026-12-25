@@ -316,6 +316,10 @@ struct KlineChartView: View {
         self.baseOpens = all.map(\.open)
         self.baseVolumes = all.map(\.volume)
         self.baseTurnovers = all.map(\.turnover)
+        // 首帧就用配置的 K 线数量初始化，避免 @State 默认 100 根在 onAppear 前闪一帧
+        // （钻取单图切换/邻卡预览曾出现「先 100 根再变 40 根」）
+        let initialVisible = initialVisibleCount.map { min(max($0, 20), CGFloat(all.count)) }
+        self._visibleCount = State(initialValue: initialVisible ?? Self.defaultVisibleCount)
         // 指标/预计算状态域：缺口一次性计算 + (标的, 周期) 缓存恢复在 store init 内完成
         self._computation = StateObject(wrappedValue: IndicatorComputationStore(
             all: all, metaId: metaId, period: period))
