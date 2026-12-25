@@ -457,8 +457,9 @@ private struct KlineNeighborCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppColors.pageBackground)
         .allowsHitTesting(false)
-        // 邻卡是纯静态预览：预栅格化成单层 Metal 纹理，点击切换预览时只移动图片层
-        .drawingGroup(opaque: true, colorMode: .nonLinear)
+        // 注意：不要在这里加 .drawingGroup()。
+        // 实测 iPad mini 4（A8 / iOS 15）上 Canvas 放进 drawingGroup 后，主图与部分副图
+        // 会被替换成黄底红色禁止符号占位（邻卡预览期间整片异常），去掉后恢复正常渲染。
     }
 
     private var linkedBody: some View {
