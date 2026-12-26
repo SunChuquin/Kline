@@ -844,7 +844,10 @@ private nonisolated final class GzipStreamDecoder {
                     throw CnbSyncError("gzip 解压失败（流无进展）")
                 }
             } else {
-                if produced < Self.outCap { return }
+                // FINALIZE 可能先返回 OK 并吐出残余输出（produced > 0），下一次调用才返回 END；
+                // 不能因单次 produced < outCap 就提前返回，否则会把完整流误判为“压缩流不完整”
+                // （年线等小包实测：FINALIZE 第一次 OK 输出 64KB，第二次才 END）。
+                if produced == 0 { return }
             }
         }
     }
