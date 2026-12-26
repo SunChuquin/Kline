@@ -460,8 +460,16 @@ extension KlineChartView {
     func axisQuoteRow(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             // 光标出现时取光标所在K线，否则取屏幕最右边那根K线
-            // （联动复盘/范围框视图里本地「第二个十字光标」存在时取第二光标所指K线）
-            let quoteIndex = legendCursorIndex ?? endIndex
+            // （联动复盘/范围框视图里本地「第二个十字光标」存在时取第二光标所指K线）。
+            // 光标索引不在当前可见窗口内（如自动播放推进窗口后旧光标越界）时回落到最右一根，
+            // 避免行情信息栏整行空白。
+            let candidate = legendCursorIndex
+            let quoteIndex: Int
+            if let c = candidate, c >= startIndex, c <= endIndex, c >= 0, c < sortedData.count {
+                quoteIndex = c
+            } else {
+                quoteIndex = endIndex
+            }
             if quoteIndex >= startIndex, quoteIndex <= endIndex, quoteIndex >= 0, quoteIndex < sortedData.count {
                 // 第二光标一律读真实K线；联动复盘光标索引处才读合成K线（开收高低/量额随合成变化）
                 let item = legendFollowsSecondCursor ? sortedData[quoteIndex] : cursorDisplayItem(at: quoteIndex)

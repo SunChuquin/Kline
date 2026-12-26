@@ -799,8 +799,9 @@ extension KlineChartView {
 
     /// 非来源复盘 / 范围框视图中本地第二光标已存在：指标数值栏与底部行情行一律读
     /// 第二光标所指 K 线的**真实数据**（复盘视图此时不读联动复盘光标的合成 as-of 值）。
+    /// 自动播放期间隐藏所有联动光标（含本地第二光标），读数不再跟随第二光标，避免读到旧位置/越界为空。
     var legendFollowsSecondCursor: Bool {
-        isLinkedSecondCursorView && secondCursorIndex != nil
+        isLinkedSecondCursorView && secondCursorIndex != nil && !hideLinkedCursors
     }
 
     /// 指标数值栏 / 底部行情行读数所用光标索引：
