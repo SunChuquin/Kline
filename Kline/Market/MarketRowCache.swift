@@ -167,14 +167,14 @@ final class MarketRowCache: ObservableObject {
             .sink { [weak self] _ in
                 self?.prewarmMarketData(isLoaded: true)
                 Task { @MainActor [weak self] in
-                    await self?.refreshTradingQuotes(for: SimStore.shared.positions.map(\.metaID), force: true)
+                    await self?.refreshTradingQuotes(for: SimStore.shared.positions(accountID: nil).map(\.metaID), force: true)
                 }
             }
         // 若先于本对象创建时数据库已就绪，立即补一次
         if db.isLoaded {
             prewarmMarketData(isLoaded: true)
             Task { @MainActor [weak self] in
-                await self?.refreshTradingQuotes(for: SimStore.shared.positions.map(\.metaID), force: true)
+                await self?.refreshTradingQuotes(for: SimStore.shared.positions(accountID: nil).map(\.metaID), force: true)
             }
         }
         // 持仓集合变化后，按需补取交易口径（周线）快照；数量通常只覆盖实际持仓。
@@ -386,6 +386,35 @@ final class MarketRowCache: ObservableObject {
         DebugLogger.shared.log("[Cache] 主库整库替换 → 已清空按 metaID 的行缓存（新 meta \(db.metaList.count) 只）")
     }
 
+    /// 数据截止日期变化：清空所有派生缓存并按现有行重新预取（行情表格/迷你走势/公式历史/交易快照同步截断）
+    func reloadForCutoffChange() {
+        guard db.isLoaded else { notifyRowsChanged(); return }
+        let metas = rows.values.map { $0.meta }
+        inFlight.removeAll()
+        pythonSnapshotPending.removeAll()
+        pythonSnapshotTimer?.invalidate()
+        pythonSnapshotTimer = nil
+        tradingValues.removeAll()
+        tradingQuoteLoaded.removeAll()
+        tradingQuoteInFlight.removeAll()
+        sparklineLoaded.removeAll()
+        sparklineInFlight.removeAll()
+        formulaHistory.removeAll()
+        formulaHistoryInFlight.removeAll()
+        didEmergencyRetry = false
+        prewarmedLevel = nil
+        refresh(metas: metas)
+        let tradingIDs = Array(Set(
+            SimStore.shared.positions(accountID: nil).map(\.metaID)
+            + SimStore.shared.condOrders(accountID: nil).map(\.metaID)
+        ))
+        if !tradingIDs.isEmpty {
+            Task { @MainActor [weak self] in
+                await self?.refreshTradingQuotes(for: tradingIDs, force: true)
+            }
+        }
+    }
+
     /// 整体刷新：清空缓存并为给定列表重建空壳后重新预取（仅用户主动下拉刷新/DB 重建后调用）
     func refresh(metas: [MetaItem]) {
         rows.removeAll()
@@ -443,7 +472,7 @@ final class MarketRowCache: ObservableObject {
         // 基础数据变化 → 公式历史与迷你走势缓存失效（下次使用时按需重取）
         formulaHistory.removeAll()
         sparklineLoaded.removeAll()
-        let tradingMetaIDs = SimStore.shared.positions.map(\.metaID)
+        let tradingMetaIDs = SimStore.shared.positions(accountID: nil).map(\.metaID)
         DebugLogger.shared.log("[Cache] dataVersion 变化 → 重取行 n=\(affected.count) coveredFile=\(covered.count)")
         if !affected.isEmpty { prefetch(metas: affected) }
         Task { @MainActor [weak self] in

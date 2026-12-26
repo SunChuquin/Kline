@@ -268,7 +268,7 @@ final class FavoritesStore: ObservableObject {
     func currentHoldingMetaIDs() -> [Int] {
         var seen = Set<Int>()
         var out: [Int] = []
-        for p in SimStore.shared.positions where p.qty > 0 {
+        for p in SimStore.shared.visiblePositions where p.qty > 0 {
             if seen.insert(p.metaID).inserted { out.append(p.metaID) }
         }
         for id in StatementStore.shared.currentHoldingMetaIDs() where id > 0 {
@@ -281,12 +281,12 @@ final class FavoritesStore: ObservableObject {
     func historicalHoldingMetaIDs() -> [Int] {
         let current = Set(currentHoldingMetaIDs())
         var lastBuyAt: [Int: Date] = [:]
-        for f in SimStore.shared.fills where f.direction == .buy && f.metaID > 0 {
+        for f in SimStore.shared.visibleFills where f.direction == .buy && f.metaID > 0 {
             guard !current.contains(f.metaID) else { continue }
             if let prev = lastBuyAt[f.metaID], prev >= f.tradedAt { continue }
             lastBuyAt[f.metaID] = f.tradedAt
         }
-        for f in StatementStore.shared.fills where f.direction == .buy && f.metaID > 0 {
+        for f in StatementStore.shared.visibleFills where f.direction == .buy && f.metaID > 0 {
             guard !current.contains(f.metaID) else { continue }
             if let prev = lastBuyAt[f.metaID], prev >= f.tradedAt { continue }
             lastBuyAt[f.metaID] = f.tradedAt
@@ -1017,7 +1017,7 @@ final class FavoritesStore: ObservableObject {
 
     /// 更新持仓状态（模拟持仓 + 交割单净持仓）
     func updatePositionedMetaIDs() {
-        positionedMetaIDs = Set(SimStore.shared.positions.map { $0.metaID })
+        positionedMetaIDs = Set(SimStore.shared.visiblePositions.map { $0.metaID })
             .union(StatementStore.shared.currentHoldingMetaIDs())
     }
 

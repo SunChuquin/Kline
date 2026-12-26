@@ -57,7 +57,7 @@ enum WidgetParamCandidateProvider {
                                title: "全部账户",
                                subtitle: "汇总所有账户")
             ]
-            result.append(contentsOf: sim.accounts.map { account in
+            result.append(contentsOf: sim.visibleAccounts.map { account in
                 ParamCandidate(id: account.id.uuidString,
                                title: account.name,
                                subtitle: account.isArchived ? "已归档" : nil)

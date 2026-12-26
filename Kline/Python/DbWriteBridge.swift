@@ -57,6 +57,7 @@ enum DbWriteBridge {
     /// 只返回**主库原始行**（各自 DESC），增量库读与 live/main 合并仍由 Swift 完成。
     static func dbQueryBatch(dbPath: String, table: String,
                              requests: [(metaID: Int, limit: Int?)],
+                             maxDate: Int? = nil,
                              timeout: TimeInterval = 120) -> Result<[Int: [[Any]]], Failure> {
         guard KlinePythonBridge.shared.isReady else { return .failure(.engineNotReady) }
         let symbols: [[String: Any]] = requests.map { r in
@@ -64,8 +65,9 @@ enum DbWriteBridge {
             if let limit = r.limit { d["limit"] = limit }
             return d
         }
-        let input: [String: Any] = ["op": "db_query_batch", "dbPath": dbPath,
+        var input: [String: Any] = ["op": "db_query_batch", "dbPath": dbPath,
                                     "table": table, "symbols": symbols]
+        if let maxDate { input["maxDate"] = maxDate }
         // 出参走 `__bin_out__`（键 = metaID，值 = 行扁平化的 double 序列）→ 必须用 bin 通道读回
         switch KlinePythonBridge.shared.blockingCallBin(script: "db_write", input: input,
                                                         seriesBin: [:], seriesInto: "",

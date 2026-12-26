@@ -836,12 +836,42 @@ final class SimStore: ObservableObject {
 
     // MARK: - 账户
 
+    /// 数据截止日期过滤（全局设置；nil = 最新）
+    private var cutoffEnd: Date? { DataCutoffStore.shared.cutoffEndOfDay }
+    private func isVisible(_ date: Date) -> Bool { DataCutoffStore.shared.isTimeVisible(date) }
+
+    /// 账户列表（账户容器始终可见；其资金/持仓/委托等状态按截止日期过滤为历史时点状态）
+    var visibleAccounts: [SimAccount] { accounts }
+
+    /// 截止日期下可见的持仓（由当前持仓倒推截止日后的成交变化）
+    var visiblePositions: [SimPosition] { positions(accountID: nil) }
+
+    /// 截止日期下可见的成交
+    var visibleFills: [SimFill] { fills.filter { isVisible($0.tradedAt) } }
+
+    /// 截止日期变化后通知观察者重算（过滤结果依赖全局截止日）
+    func notifyCutoffChanged() {
+        objectWillChange.send()
+    }
+
     var activeAccounts: [SimAccount] {
-        accounts.filter { !$0.isArchived }
+        visibleAccounts.filter { !$0.isArchived }
     }
 
     func account(id: UUID) -> SimAccount? {
         accounts.first { $0.id == id }
+    }
+
+    /// 截止日期下的账户可用资金：取截止日前最后一笔资金流水的 balanceAfter
+    private func visibleCash(for account: SimAccount, end: Date) -> Double {
+        if end < account.createdAt { return account.initialCapital }
+        let all = ledger.filter { $0.accountID == account.id }
+        if all.isEmpty { return account.cash }
+        let visible = all.filter { $0.occurredAt <= end }
+        if let last = visible.max(by: { $0.occurredAt < $1.occurredAt }) {
+            return last.balanceAfter
+        }
+        return account.initialCapital
     }
 
     /// 账户展示名（nil / 全部汇总 id → "全部账户汇总"）
@@ -1555,59 +1585,110 @@ final class SimStore: ObservableObject {
         return filter == accountID
     }
 
+    /// 截止日期下的持仓：无截止日时原样返回；有截止日时按「当前持仓 - 截止日后的成交净变化」
+    /// 还原历史数量，并对已清仓标的按截止日前成交净额补回历史持仓。
+    private func filteredPositions() -> [SimPosition] {
+        guard let end = cutoffEnd else { return positions }
+        var futureNet: [String: Int] = [:]
+        for f in fills where f.tradedAt > end {
+            let k = "\(f.accountID.uuidString)-\(f.metaID)"
+            futureNet[k, default: 0] += (f.direction == .buy ? f.qty : -f.qty)
+        }
+        var result: [SimPosition] = []
+        var seen = Set<String>()
+        for p in positions where p.openedAt <= end {
+            let k = "\(p.accountID.uuidString)-\(p.metaID)"
+            let histQty = p.qty - (futureNet[k] ?? 0)
+            if histQty > 0 {
+                var q = p
+                q.qty = histQty
+                q.availableQty = histQty
+                result.append(q)
+                seen.insert(k)
+            }
+        }
+        let cal = Calendar.current
+        let endDayStart = cal.startOfDay(for: end)
+        var state: [String: (qty: Int, first: Date, buyAmount: Double, buyToday: Int, sample: SimFill)] = [:]
+        for f in fills.sorted(by: { $0.tradedAt < $1.tradedAt }) where f.tradedAt <= end {
+            let k = "\(f.accountID.uuidString)-\(f.metaID)"
+            if seen.contains(k) { continue }
+            var st = state[k] ?? (0, f.tradedAt, 0, 0, f)
+            if f.direction == .buy {
+                st.qty += f.qty
+                st.buyAmount += f.amount + f.fee
+                if cal.isDate(f.tradedAt, inSameDayAs: endDayStart) { st.buyToday += f.qty }
+            } else {
+                st.qty -= f.qty
+            }
+            st.sample = f
+            state[k] = st
+        }
+        for (_, st) in state where st.qty > 0 {
+            let f = st.sample
+            let cost = st.qty > 0 ? max(0, st.buyAmount / Double(max(1, st.qty))) : f.price
+            result.append(SimPosition(id: f.id, accountID: f.accountID, metaID: f.metaID,
+                                      code: f.code, name: f.name, qty: st.qty,
+                                      availableQty: max(0, st.qty - st.buyToday),
+                                      costPrice: cost, openedAt: st.first))
+        }
+        return result
+    }
+
     func positions(accountID: UUID?) -> [SimPosition] {
-        guard let filter = accountID, filter != Self.allAccountID else { return positions }
-        return positions.filter { $0.accountID == filter }
+        let source = filteredPositions()
+        guard let filter = accountID, filter != Self.allAccountID else { return source }
+        return source.filter { $0.accountID == filter }
     }
 
     func position(accountID: UUID, metaID: Int) -> SimPosition? {
-        positions.first { $0.accountID == accountID && $0.metaID == metaID }
+        positions(accountID: accountID).first { $0.metaID == metaID }
     }
 
     func orders(accountID: UUID?) -> [SimOrder] {
-        orders.filter { matches(accountID, $0.accountID) }
+        orders.filter { matches(accountID, $0.accountID) && isVisible($0.createdAt) }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
     func activeOrders(accountID: UUID?) -> [SimOrder] {
-        orders.filter { $0.status.isActive && matches(accountID, $0.accountID) }
+        orders.filter { $0.status.isActive && matches(accountID, $0.accountID) && isVisible($0.createdAt) }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
     func fills(accountID: UUID?) -> [SimFill] {
-        fills.filter { matches(accountID, $0.accountID) }
+        fills.filter { matches(accountID, $0.accountID) && isVisible($0.tradedAt) }
             .sorted { $0.tradedAt > $1.tradedAt }
     }
 
     func ledgerEntries(accountID: UUID?) -> [LedgerEntry] {
-        ledger.filter { matches(accountID, $0.accountID) }
+        ledger.filter { matches(accountID, $0.accountID) && isVisible($0.occurredAt) }
             .sorted { $0.occurredAt > $1.occurredAt }
     }
 
     func actionLogs(accountID: UUID?) -> [ActionLog] {
         let result: [ActionLog]
         if let filter = accountID, filter != Self.allAccountID {
-            result = logs.filter { $0.accountID == filter }
+            result = logs.filter { $0.accountID == filter && isVisible($0.occurredAt) }
         } else {
-            result = logs
+            result = logs.filter { isVisible($0.occurredAt) }
         }
         return result.sorted { $0.occurredAt > $1.occurredAt }
     }
 
     func order(id: UUID) -> SimOrder? {
-        orders.first { $0.id == id }
+        orders(accountID: nil).first { $0.id == id }
     }
 
     // MARK: - 条件单（查询与写入口；落盘在方法内部完成，与 createAccount / deposit 风格一致）
 
-    /// 条件单列表（accountID == nil 表示全部账户聚合），按创建时间倒序
+    /// 条件单列表（accountID == nil 表示全部账户聚合），按创建时间倒序；截止日后的未来条件单隐藏
     func condOrders(accountID: UUID?) -> [SimCondOrder] {
-        conditionalOrders.filter { matches(accountID, $0.accountID) }
+        conditionalOrders.filter { matches(accountID, $0.accountID) && isVisible($0.createdAt) }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
     func condOrder(id: UUID) -> SimCondOrder? {
-        conditionalOrders.first { $0.id == id }
+        condOrders(accountID: nil).first { $0.id == id }
     }
 
     /// 按分段过滤（监控中 / 已触发含已完成 / 已失效含撤销·过期·被拒）
@@ -1800,13 +1881,14 @@ final class SimStore: ObservableObject {
         await syncAlertRecords(alertRecords: [])
     }
 
-    /// 按触发时间倒序（预警记录页直接展示用）
+    /// 按触发时间倒序（预警记录页直接展示用；截止日后的记录隐藏）
     var alertRecordsSorted: [SimAlertRecord] {
-        alertRecords.sorted { $0.occurredAt > $1.occurredAt }
+        alertRecords.filter { isVisible($0.occurredAt) }
+            .sorted { $0.occurredAt > $1.occurredAt }
     }
 
     /// 预警记录条数
-    var alertRecordCount: Int { alertRecords.count }
+    var alertRecordCount: Int { alertRecords.filter { isVisible($0.occurredAt) }.count }
 
     // MARK: - 汇总
 
@@ -1830,12 +1912,15 @@ final class SimStore: ObservableObject {
             scope = activeAccounts
         }
         let initialCapital = scope.reduce(0) { $0 + $1.initialCapital }
-        let cash = scope.reduce(0) { $0 + $1.cash }
+        let end = cutoffEnd
+        let cash = scope.reduce(0) { sum, acc in
+            sum + (end.map { visibleCash(for: acc, end: $0) } ?? acc.cash)
+        }
         let scopeIDs = Set(scope.map { $0.id })
 
         var marketValue = 0.0
         var dayProfit = 0.0
-        for p in positions where scopeIDs.contains(p.accountID) {
+        for p in positions(accountID: nil) where scopeIDs.contains(p.accountID) {
             let last = SimQuoteCenter.lastPrice(metaID: p.metaID)
             let prev = SimQuoteCenter.prevClose(metaID: p.metaID)
             marketValue += Double(p.qty) * (last ?? p.costPrice)
@@ -1885,7 +1970,8 @@ final class SimStore: ObservableObject {
     func netValueSeries(accountID: UUID?, days: Int) -> [Double] {
         let count = max(days, 1)
         let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
+        let referenceDate = DataCutoffStore.shared.cutoffEndOfDay ?? Date()
+        let todayStart = cal.startOfDay(for: referenceDate)
         guard let windowStart = cal.date(byAdding: .day, value: -(count - 1), to: todayStart) else {
             return fallbackSeries(accountID: accountID)
         }

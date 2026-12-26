@@ -115,6 +115,21 @@ final class StatementStore: ObservableObject {
         fills.sorted { $0.tradedAt > $1.tradedAt }
     }
 
+    /// 截止日期下可见的交割单（成交时间晚于截止日的未来记录隐藏）
+    var visibleFills: [StatementFill] {
+        fills.filter { DataCutoffStore.shared.isTimeVisible($0.tradedAt) }
+    }
+
+    /// 截止日期下可见的交割单（成交时间倒序）
+    var visibleFillsSorted: [StatementFill] {
+        fillsSorted.filter { DataCutoffStore.shared.isTimeVisible($0.tradedAt) }
+    }
+
+    /// 截止日期变化后通知观察者重算
+    func notifyCutoffChanged() {
+        objectWillChange.send()
+    }
+
     func fill(id: UUID) -> StatementFill? {
         fills.first { $0.id == id }
     }
@@ -223,7 +238,7 @@ final class StatementStore: ObservableObject {
     func currentHoldingMetaIDs() -> [Int] {
         var net: [Int: Int] = [:]
         var lastAt: [Int: Date] = [:]
-        for f in fills where f.metaID > 0 {
+        for f in visibleFills where f.metaID > 0 {
             net[f.metaID, default: 0] += f.direction.isBuy ? f.qty : -f.qty
             if let prev = lastAt[f.metaID] {
                 if f.tradedAt > prev { lastAt[f.metaID] = f.tradedAt }
@@ -277,10 +292,10 @@ enum SimTradeMarkBuilder {
             result[day] = signal
         }
 
-        for f in SimStore.shared.fills where f.metaID == metaID {
+        for f in SimStore.shared.visibleFills where f.metaID == metaID {
             add(accountID: f.accountID, direction: f.direction, date: f.tradedAt)
         }
-        for f in StatementStore.shared.fills where f.metaID == metaID {
+        for f in StatementStore.shared.visibleFills where f.metaID == metaID {
             add(accountID: f.accountID, direction: f.direction, date: f.tradedAt)
         }
         return result

@@ -203,7 +203,7 @@ final class HomePageModel: ObservableObject {
     var simSummary: SimStore.SimAccountSummary { sim.summary(accountID: nil) }
 
     /// 持仓前 5
-    var simTopPositions: [SimPosition] { Array(sim.positions.prefix(5)) }
+    var simTopPositions: [SimPosition] { Array(sim.positions(accountID: nil).prefix(5)) }
 
     /// 单笔持仓快照（现价 / 市值 / 盈亏）
     func simSnapshot(for p: SimPosition) -> SimStore.SimPositionSnapshot { sim.snapshot(for: p) }

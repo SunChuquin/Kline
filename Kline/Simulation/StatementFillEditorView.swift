@@ -60,7 +60,7 @@ struct StatementFillEditorView: View {
     }
 
     private var accountOptions: [AccountOption] {
-        var options = sim.accounts
+        var options = sim.visibleAccounts
             .filter { !$0.isArchived }
             .map { AccountOption(id: $0.id, name: $0.name, archived: false) }
         // 编辑归档账户的历史记录时保留该账户选项，避免回显丢失

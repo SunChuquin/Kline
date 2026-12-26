@@ -26,7 +26,7 @@ struct StatementFillsView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if store.fills.isEmpty {
+            if store.visibleFills.isEmpty {
                 emptyState
             } else {
                 listContent
@@ -118,7 +118,7 @@ struct StatementFillsView: View {
     // MARK: - 列表
 
     private var listContent: some View {
-        let rows = store.fillsSorted
+        let rows = store.visibleFillsSorted
         let buyCount = rows.filter { $0.direction == .buy }.count
         let sellCount = rows.count - buyCount
         return ScrollView {

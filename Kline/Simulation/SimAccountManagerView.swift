@@ -91,7 +91,7 @@ struct SimAccountManagerView: View {
     @State private var toastToken = UUID()
 
     private var archivedAccounts: [SimAccount] {
-        store.accounts.filter { $0.isArchived }
+        store.visibleAccounts.filter { $0.isArchived }
     }
 
     var body: some View {

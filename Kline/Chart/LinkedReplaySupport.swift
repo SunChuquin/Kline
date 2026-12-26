@@ -64,6 +64,15 @@ final class LinkSourceBarCache: ObservableObject {
     private var inflight = Set<Key>()
     private let lock = NSLock()
 
+    /// 数据截止日期变化后清空来源周期缓存，避免继续使用旧的完整周线数据
+    func clearAll() {
+        lock.lock()
+        storage.removeAll()
+        inflight.removeAll()
+        lock.unlock()
+        DispatchQueue.main.async { self.revision += 1 }
+    }
+
     /// 同步读取已缓存的来源周期K线（升序）；未加载返回空数组（不区分"无数据"与"加载中"，
     /// 两种情况下调用方都先按真实K线绘制，request 完成后经 revision 刷新为合成形态）
     func bars(metaID: Int, period: KlinePeriod) -> [KlineItem] {
@@ -192,6 +201,13 @@ final class AsOfValueCache {
             }
         }
         storage[key] = result
+    }
+
+    func clear() {
+        lock.lock()
+        storage.removeAll()
+        order.removeAll()
+        lock.unlock()
     }
 }
 

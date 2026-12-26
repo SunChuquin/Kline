@@ -412,6 +412,18 @@ class DatabaseManager: ObservableObject {
         DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（主库整库替换）")
     }
 
+    /// 全局数据截止日期变化 → 通知全 App 重查 K 线（图表/行情/公式/回测/训练等统一走本类取数）
+    func notifyDataCutoffChanged() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.notifyDataCutoffChanged() }
+            return
+        }
+        guard isLoaded else { return }
+        dataVersion += 1
+        ChartCacheStore.shared.clearAll()
+        DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（数据截止日期变化：\(DataCutoffStore.shared.cutoffDate.map(String.init) ?? "最新")）")
+    }
+
     /// 批量更新主库 meta.name（仅传入真正变化的行；事务内逐行 UPDATE，带 file + oldName 校验防主库重排误写）。
     /// 无变更调用方不会调用此处（避免无意义写库）。成功后主线程刷新 metaList，并通知行情行缓存原地刷新名称，
     /// 不触发 dataVersion / 图表重算（名称变更不影响 K 线数值）。
@@ -563,12 +575,15 @@ class DatabaseManager: ObservableObject {
     ///   故按 date 集合去重后再整体降序重排。
     /// 增量库不可用 / 未覆盖该 code / 该表无增量行 → 走纯主库路径，结果与改动前完全一致。
     private func fetchPeriodTable(metaId: Int, table: String) -> [KlineItem] {
+        let cutoff = DataCutoffStore.currentCutoffDate
         if let live = liveSlice(metaId: metaId, table: table) {
             let main: [KlineItem] = dbQueue.sync {
                 guard let db = db else { return [] }
                 return runBarsQuery(db: db, table: table, metaId: metaId, limit: nil)
             }
-            return merge(live: live, main: main)
+            let merged = merge(live: live, main: main)
+            guard let cutoff else { return merged }
+            return merged.filter { $0.date <= cutoff }
         }
         return dbQueue.sync {
             guard let db = db else { return [] }
@@ -602,7 +617,9 @@ class DatabaseManager: ObservableObject {
     /// - Parameter limit: 非 nil 时追加 `LIMIT ?`
     private func runBarsQuery(db: OpaquePointer, table: String,
                               metaId: Int, limit: Int?) -> [KlineItem] {
+        let cutoff = DataCutoffStore.currentCutoffDate
         var query = "SELECT date, open, high, low, close, vol, amo FROM \(table) WHERE meta_id = ?"
+        if cutoff != nil { query += " AND date <= ?" }
         query += " ORDER BY date DESC"
         if limit != nil { query += " LIMIT ?" }
         query += ";"
@@ -614,6 +631,9 @@ class DatabaseManager: ObservableObject {
         }
         var index: Int32 = 1
         sqlite3_bind_int64(statement, index, Int64(metaId)); index += 1
+        if let cutoff {
+            sqlite3_bind_int64(statement, index, Int64(cutoff)); index += 1
+        }
         if let limit = limit {
             sqlite3_bind_int64(statement, index, Int64(Swift.max(1, limit))); index += 1
         }
@@ -658,21 +678,25 @@ class DatabaseManager: ObservableObject {
             return [:]
         }
         // 逐只算主库读数上限：增量库会顶掉 live.items.count 行，多取这么多以保证合并后仍够 wanted 条
+        let cutoff = DataCutoffStore.currentCutoffDate
         var lives: [Int: LiveSlice] = [:]
         var engineRequests: [(metaID: Int, limit: Int?)] = []
         engineRequests.reserveCapacity(requests.count)
         for r in requests {
             let wanted = Swift.max(1, r.limit)
             if let live = liveSlice(metaId: r.metaID, table: table) {
-                lives[r.metaID] = live
-                engineRequests.append((r.metaID, wanted + live.items.count))
+                var visibleLive = live
+                if let cutoff { visibleLive.items = live.items.filter { $0.date <= cutoff } }
+                if !visibleLive.isEmpty { lives[r.metaID] = visibleLive }
+                engineRequests.append((r.metaID, wanted + visibleLive.items.count))
             } else {
                 engineRequests.append((r.metaID, wanted))
             }
         }
 
         let rowsByMeta = dbQueue.sync {
-            Self.mainRowsViaEngineBatch(dbPath: Self.writableDBPath, table: table, requests: engineRequests)
+            Self.mainRowsViaEngineBatch(dbPath: Self.writableDBPath, table: table,
+                                        requests: engineRequests, maxDate: cutoff)
         }
 
         var out: [Int: [KlineItem]] = [:]
@@ -692,13 +716,14 @@ class DatabaseManager: ObservableObject {
     /// 一批标的的主库行（引擎 `db_query_batch`，列序同 `runBarsQuery`，各自 DESC）。
     /// 失败 → 空字典 + 落日志（显式空态，不回退 Swift 读）；主线程调用 → 同样拦下并记错日志。
     static func mainRowsViaEngineBatch(dbPath: String, table: String,
-                                       requests: [(metaID: Int, limit: Int?)]) -> [Int: [[Any]]] {
+                                       requests: [(metaID: Int, limit: Int?)],
+                                       maxDate: Int? = nil) -> [Int: [[Any]]] {
         guard !Thread.isMainThread else {
             DebugLogger.shared.log("[DB][错误] mainRowsViaEngineBatch 在主线程被调用 → 返回空"
                                    + "（不在主线程等 Python） table=\(table) n=\(requests.count)")
             return [:]
         }
-        switch DbWriteBridge.dbQueryBatch(dbPath: dbPath, table: table, requests: requests) {
+        switch DbWriteBridge.dbQueryBatch(dbPath: dbPath, table: table, requests: requests, maxDate: maxDate) {
         case .success(let rowsByMeta):
             return rowsByMeta
         case .failure(let f):

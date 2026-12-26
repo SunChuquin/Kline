@@ -46,7 +46,7 @@ struct BacktestParamView: View {
         self.onClose = onClose
         self.onRun = onRun
         let fallback = doc.trade.accountIDs
-            .compactMap { id in SimStore.shared.accounts.first { $0.id == id } }
+            .compactMap { id in SimStore.shared.visibleAccounts.first { $0.id == id } }
             .first?.initialCapital ?? 100000
         _capitalText = State(initialValue: Self.plainNumber(fallback))
     }

@@ -578,7 +578,7 @@ enum FavoritesAlertKit {
 
     /// 该标的当前监控中的「仅提醒」条件单（nil = 未设置预警）
     static func activeAlert(metaID: Int) -> SimCondOrder? {
-        SimStore.shared.conditionalOrders.first {
+        SimStore.shared.condOrders(accountID: nil).first {
             $0.metaID == metaID && $0.directive.isAlertOnly && $0.status == .monitoring
         }
     }

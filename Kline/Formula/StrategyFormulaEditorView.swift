@@ -771,7 +771,7 @@ struct StrategyFormulaEditorView: View {
                     .foregroundColor(AppColors.statusWarning)
             }
 
-            if sim.accounts.isEmpty {
+            if sim.visibleAccounts.isEmpty {
                 Text("还没有模拟账户，请先到模拟页创建")
                     .font(.system(size: 12))
                     .foregroundColor(AppColors.textTertiary)
@@ -781,7 +781,7 @@ struct StrategyFormulaEditorView: View {
                     .cornerRadius(10)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(sim.accounts) { account in
+                    ForEach(sim.visibleAccounts) { account in
                         accountRow(account)
                     }
                 }
@@ -852,7 +852,7 @@ struct StrategyFormulaEditorView: View {
     /// 已绑定但已归档 / 已不存在的账户数（生成条件单时会被跳过）
     private var staleAccountCount: Int {
         trade.accountIDs.filter { id in
-            guard let account = sim.accounts.first(where: { $0.id == id }) else { return true }
+            guard let account = sim.visibleAccounts.first(where: { $0.id == id }) else { return true }
             return account.isArchived
         }.count
     }

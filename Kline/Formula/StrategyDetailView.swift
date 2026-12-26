@@ -515,12 +515,12 @@ struct StrategyDetailView: View {
 
     /// 绑定的账户（按 accountIDs 顺序解析；找不到的为失效，不计入）
     private var boundAccounts: [SimAccount] {
-        doc.trade.accountIDs.compactMap { id in sim.accounts.first { $0.id == id } }
+        doc.trade.accountIDs.compactMap { id in sim.visibleAccounts.first { $0.id == id } }
     }
 
     /// 绑定了但已不存在的账户数
     private var missingAccountCount: Int {
-        doc.trade.accountIDs.filter { id in !sim.accounts.contains { $0.id == id } }.count
+        doc.trade.accountIDs.filter { id in !sim.visibleAccounts.contains { $0.id == id } }.count
     }
 
     /// 绑定账户文案：前 3 个账户名，多于 3 个补「+N」

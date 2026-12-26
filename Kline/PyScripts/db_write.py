@@ -20,18 +20,22 @@ def _int(v):
     return int(v or 0)
 
 
-_SQL_BARS = ("SELECT date, open, high, low, close, vol, amo FROM %s WHERE meta_id = ? "
-             "ORDER BY date DESC")
+_SQL_BARS = ("SELECT date, open, high, low, close, vol, amo FROM %s WHERE meta_id = ?")
 
 
-def _bars_for(cur, table, meta_id, limit):
+def _bars_for(cur, table, meta_id, limit, max_date=None):
     """取某只标的的主库原始行（DESC）；表不存在 / prepare 失败 → 空数组（非错误）。
 
     口径逐字对齐 Swift `DatabaseManager.runBarsQuery`：
-      · `vol` / `amo` **只有 REAL 类型才取列值，其余（含 INTEGER / NULL）取 0**。
+      · `vol` / `amo` **只有 REAL 类型才取列值，其余（含 INTEGER / NULL）取 0**；
+      · `max_date` 非空时只取 date <= max_date（全局数据截止日期截断）。
     """
     sql = _SQL_BARS % table
     args = [meta_id]
+    if max_date is not None:
+        sql += " AND date <= ?"
+        args.append(_int(max_date))
+    sql += " ORDER BY date DESC"
     if limit is not None:
         sql += " LIMIT ?"
         args.append(max(1, _int(limit)))
@@ -47,7 +51,7 @@ def _bars_for(cur, table, meta_id, limit):
 def _op_db_query_batch(inp):
     """主库 K 线**按批读**（§11.42 按批摊薄；§11.45 出参改走 **bin 通道**）。
 
-    输入：{"dbPath", "table", "symbols": [{"metaID": 1, "limit": 80|None}, ...]}
+    输入：{"dbPath", "table", "symbols": [{"metaID": 1, "limit": 80|None}, ...], "maxDate": YYYYMMDD|None}
     输出：{"ok": true, "__bin_out__": {"<metaID>": [date,open,high,low,close,vol,amo, <下一行>…]}}
           每个被请求的 metaID 都出现（无行 → 空序列）。
     """
@@ -61,6 +65,9 @@ def _op_db_query_batch(inp):
     symbols = inp.get("symbols")
     if not isinstance(symbols, list):
         return _err("symbols 须为数组")
+    max_date = inp.get("maxDate")
+    if max_date is not None:
+        max_date = _int(max_date)
 
     conn = sqlite3.connect(db_path, timeout=30.0)
     try:
@@ -74,7 +81,7 @@ def _op_db_query_batch(inp):
                 continue
             key = str(_int(meta_id))
             try:
-                rows = _bars_for(cur, table, _int(meta_id), sym.get("limit"))
+                rows = _bars_for(cur, table, _int(meta_id), sym.get("limit"), max_date)
             except Exception:  # noqa: BLE001 —— 与逐只读的「prepare 失败返回空」同口径
                 rows = []
             flat = []

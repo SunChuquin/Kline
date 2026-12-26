@@ -29,7 +29,7 @@ struct AlertRecordView: View {
     var body: some View {
         VStack(spacing: 0) {
             navBar
-            if store.alertRecords.isEmpty {
+            if store.alertRecordsSorted.isEmpty {
                 emptyState
             } else {
                 recordList
@@ -61,7 +61,7 @@ struct AlertRecordView: View {
                               style: .destructive) {
                 showClearConfirm = true
             }
-            .disabled(store.alertRecords.isEmpty)
+            .disabled(store.alertRecordsSorted.isEmpty)
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
