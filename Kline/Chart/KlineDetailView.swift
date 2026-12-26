@@ -271,15 +271,20 @@ private struct KlineCardCarouselHost: View {
                 if let prev {
                     prev
                         .frame(width: w, height: h, alignment: .topLeading)
+                        // 每页先按页面宽度裁剪再平移：当前页被平移到屏幕外时，
+                        // 其内部最右侧视图溢出的指标信息栏不会露到屏幕内（切标闪烁）
+                        .clipped()
                         .offset(x: -w + controller.previewOffset)
                 }
                 if let next {
                     next
                         .frame(width: w, height: h, alignment: .topLeading)
+                        .clipped()
                         .offset(x: w + controller.previewOffset)
                 }
                 current
                     .frame(width: w, height: h, alignment: .topLeading)
+                    .clipped()
                     .offset(x: controller.previewOffset)
             }
             .frame(width: w, height: h, alignment: .topLeading)
