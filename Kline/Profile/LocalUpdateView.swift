@@ -79,6 +79,8 @@ struct LocalUpdateView: View {
     @State private var cacheRemoteGeneratedAt: Date? = nil
     @State private var cacheLocalCreatedAt: Date? = nil
     @State private var cacheDownloadPercent: Int = 0
+    /// 缓存更新失败原因（显示在行标题，便于直接看到失败点）
+    @State private var cacheErrorMessage: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -258,6 +260,9 @@ struct LocalUpdateView: View {
 
     /// 指标缓存行标题：远程取 CNB indicator-cache 生成日期，当前取本地 IndicatorCache 生成日期
     private var cacheTitle: String {
+        if let err = cacheErrorMessage {
+            return "更新指标缓存（失败：\(err)）"
+        }
         let latest = Self.shortDate(cacheRemoteGeneratedAt)
         let current = Self.shortDate(cacheLocalCreatedAt)
         return "更新指标缓存（最新 \(latest) 当前 \(current)）"
@@ -577,6 +582,7 @@ struct LocalUpdateView: View {
     private func checkCacheUpdate() {
         guard !cacheBusy else { return }
         cacheState = .checking
+        cacheErrorMessage = nil
         cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
         refreshMainDBLocalTradeDate()
         CnbWeeklySync.fetchIndicatorCacheIndex { result in
@@ -634,10 +640,13 @@ struct LocalUpdateView: View {
             self.cacheDownloadPercent = min(100, max(0, Int((fraction * 100).rounded())))
         }, completion: { result in
             switch result {
-            case .failure:
+            case .failure(let msg):
                 self.cacheState = .failed
+                self.cacheErrorMessage = msg
+                DebugLogger.shared.log("更新指标缓存失败：\(msg)")
             case .success:
                 self.cacheState = .latest
+                self.cacheErrorMessage = nil
                 self.cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
             }
         })

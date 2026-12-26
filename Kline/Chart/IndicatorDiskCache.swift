@@ -1174,19 +1174,14 @@ final class IndicatorDiskCache {
     // MARK: 本地缓存日期（供 CNB 主库/缓存日期对照）
 
     /// 读取本地 IndicatorCache/manifest.json 的生成时间（createdAt）。
-    /// 只读文件尾部 4KB 解析，避免为取一个时间戳解析 16MB 全量 manifest。
+    /// 不同生成端（App / macOS CLI）的 JSON 字段顺序不同，createdAt 不一定在尾部 4KB，
+    /// 因此改为直接读完整 manifest 搜索（16MB 读取一次，频率很低）。
     static func readLocalCacheCreatedAt() -> Date? {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let url = docs.appendingPathComponent("IndicatorCache", isDirectory: true)
             .appendingPathComponent("manifest.json")
-        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? fh.close() }
-        let size = fh.seekToEndOfFile()
-        let tailLen: UInt64 = 4096
-        let start = size > tailLen ? size - tailLen : 0
-        do { try fh.seek(toOffset: start) } catch { return nil }
-        let data = fh.readDataToEndOfFile()
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        guard let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8) else { return nil }
         guard let r = text.range(of: #""createdAt"\s*:\s*([0-9]+(?:\.[0-9]+)?)"#,
                                  options: .regularExpression) else { return nil }
         let token = String(text[r])

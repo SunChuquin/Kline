@@ -1344,6 +1344,25 @@ nonisolated enum CnbIndicatorCacheSync {
 
     private static func postLog(_ log: @escaping (String) -> Void, _ message: String) {
         DebugLogger.shared.log("[CNB指标缓存] \(message)")
+        // 缓存更新日志始终写入 metrics 文件：DebugLogger 文件日志开关默认关闭，
+        // 失败时也能在沙盒 full_warmup_metrics.log 里看到具体卡在哪一步。
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm:ss.SSS"
+        let line = "\(f.string(from: Date())) [CNB指标缓存] \(message)\n"
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let url = docs.appendingPathComponent("full_warmup_metrics.log")
+        if let data = line.data(using: .utf8) {
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let h = try? FileHandle(forWritingTo: url) {
+                    defer { try? h.close() }
+                    h.seekToEndOfFile()
+                    h.write(data)
+                }
+            } else {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
         DispatchQueue.main.async { log(message) }
     }
 
