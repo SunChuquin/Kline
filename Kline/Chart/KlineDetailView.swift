@@ -439,6 +439,8 @@ private struct KlineNeighborDataPrewarmer: View {
 private struct KlineNeighborCard: View {
     let page: KlineCardPage
     let showsInfoBar: Bool
+    /// 是否显示副图二 🔍 搜索按钮（与当前页条件一致，避免切换预览时按钮消失再出现造成闪烁）
+    let allowsSearch: Bool
     let tradeSignalsForMeta: (Int) -> [Int: SimTradeSignal]
 
     @ObservedObject private var config = ChartConfigStore.shared
@@ -446,10 +448,11 @@ private struct KlineNeighborCard: View {
     @State private var dummyLinkSync = DualLinkSync()
     @State private var dummyToken = UUID()
 
-    init(page: KlineCardPage, showsInfoBar: Bool,
+    init(page: KlineCardPage, showsInfoBar: Bool, allowsSearch: Bool,
          tradeSignalsForMeta: @escaping (Int) -> [Int: SimTradeSignal]) {
         self.page = page
         self.showsInfoBar = showsInfoBar
+        self.allowsSearch = allowsSearch
         self.tradeSignalsForMeta = tradeSignalsForMeta
         let count = max(1, page.views.count)
         _portals = State(initialValue: (0..<count).map { _ in MainLegendPortal(hideInChart: true) })
@@ -549,7 +552,7 @@ private struct KlineNeighborCard: View {
                                         tradeSignals: tradeSignalsForMeta(v.metaID),
                                         rangeLinkEnabled: false,
                                         isRangeBaseTile: false,
-                                        allowsSearch: false,
+                                        allowsSearch: allowsSearch,
                                         cardSwitch: nil,
                                         cardSwitchPageWidth: 0,
                                         onSelectMainMeta: nil,
@@ -577,7 +580,8 @@ private struct KlineNeighborCard: View {
     private var singleBody: some View {
         KlineNeighborSingleChart(meta: page.meta,
                                  period: page.drillPeriod ?? page.singlePeriod ?? config.selectedPeriod,
-                                 tradeSignals: tradeSignalsForMeta(page.meta.id))
+                                 tradeSignals: tradeSignalsForMeta(page.meta.id),
+                                 showSearchButton: allowsSearch)
     }
 }
 
@@ -586,6 +590,7 @@ private struct KlineNeighborSingleChart: View {
     let meta: MetaItem
     let period: KlinePeriod
     let tradeSignals: [Int: SimTradeSignal]
+    let showSearchButton: Bool
 
     @ObservedObject private var db = DatabaseManager.shared
     @ObservedObject private var config = ChartConfigStore.shared
@@ -610,7 +615,7 @@ private struct KlineNeighborSingleChart: View {
                                cursorLinkEnabled: false,
                                pinEnabled: .constant(false),
                                suppressCrosshair: true,
-                               showSubTwoSearchButton: false,
+                               showSubTwoSearchButton: showSearchButton,
                                linkSync: dummyLinkSync,
                                initialVisibleCount: config.visibleCount(for: period))
                     .allowsHitTesting(false)
@@ -1022,6 +1027,7 @@ struct KlineDetailView: View {
                             AnyView(
                                 KlineNeighborCard(page: page,
                                                   showsInfoBar: showsNeighborInfoBar,
+                                                  allowsSearch: trainingMaxDateValue == nil && detailRouter.activeCombo == nil && !draftSession.isActive,
                                                   tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
                                     .id(page.id)
                             )
@@ -1030,6 +1036,7 @@ struct KlineDetailView: View {
                             AnyView(
                                 KlineNeighborCard(page: page,
                                                   showsInfoBar: showsNeighborInfoBar,
+                                                  allowsSearch: trainingMaxDateValue == nil && detailRouter.activeCombo == nil && !draftSession.isActive,
                                                   tradeSignalsForMeta: { metaID in tradeSignals(for: metaID) })
                                     .id(page.id)
                             )
