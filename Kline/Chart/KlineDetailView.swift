@@ -833,8 +833,9 @@ struct KlineDetailView: View {
     @State private var cursorLinkEnabled = false
     /// 光标联动自动播放控制器（速度档位持久化；开始需屏幕已有光标，按光标所在视图周期推进）
     @StateObject private var linkedPlayback = LinkedPlaybackController()
-    /// 隐藏未来数据（不看未来）：开启后各视图右缘截断到当前光标日期并右对齐，像最新数据一样铺满
-    @State private var hideFutureData = false
+    /// 隐藏未来数据（不看未来）：开启后各视图右缘截断到当前光标日期并右对齐，像最新数据一样铺满。
+    /// 全市场全局持久化（UserDefaults），默认开启：光标联动开启时默认按隐藏未来数据运行。
+    @AppStorage("kline.linked.hideFutureData") private var hideFutureData = true
     /// 传给 tile 的未来截断日期（仅隐藏未来开启且有光标时非 nil；光标清除时恢复 nil）
     @State private var futureHideDate: Int? = nil
     /// 当前是否存在联动光标（驱动开始/隐藏按钮可用状态；只在 nil↔非nil 切换时触发重绘）
@@ -1182,7 +1183,7 @@ struct KlineDetailView: View {
                       let page = detailRouter.peekPage(dir).map(makeCardPage) else { return false }
                 return isNeighborPageReady(page)
             }
-            cardSwitch.isLocked = draftSession.isActive
+            cardSwitch.isLocked = draftSession.isActive || linkedPlayback.isPlaying
             if databaseManager.isLoaded {
                 loadData()
             } else {
@@ -1232,29 +1233,36 @@ struct KlineDetailView: View {
                 draftSession.cancelAndRollback()
             }
         }
-        // 联动光标变化：同步按钮可用状态；隐藏未来开启时把截断日期跟随光标推进；
-        // 光标被清除（取消/关闭联动/退出）时停止播放并恢复显示未来数据。
+        // 联动光标变化：同步按钮可用状态；隐藏未来（或自动播放期间）把截断日期跟随光标推进；
+        // 光标被清除（取消/关闭联动/退出）时停止播放并恢复显示未来数据（持久化偏好保持不变）。
         .onReceive(linkSync.$cursorDate) { date in
             let has = date != nil
             if has != hasLinkCursor { hasLinkCursor = has }
-            if hideFutureData { futureHideDate = date }
+            if hideFutureData || linkedPlayback.isPlaying { futureHideDate = date }
             if date == nil {
                 linkedPlayback.stop()
-                if hideFutureData {
-                    hideFutureData = false
-                    futureHideDate = nil
-                }
+                futureHideDate = nil
             }
         }
         .onChange(of: cursorLinkEnabled) { on in
             if !on {
                 linkedPlayback.stop()
-                hideFutureData = false
+                futureHideDate = nil
+            }
+        }
+        // 自动播放期间锁定副图点击切标手势；暂停/停止后恢复。
+        // 自动播放统一按「隐藏未来数据」推进（各视图右缘钉在光标日期），暂停后恢复用户选择的显示/隐藏状态。
+        .onChange(of: linkedPlayback.isPlaying) { playing in
+            cardSwitch.isLocked = draftSession.isActive || playing
+            if playing { cardSwitch.reset() }
+            if let date = linkSync.cursorDate {
+                futureHideDate = (playing || hideFutureData) ? date : nil
+            } else {
                 futureHideDate = nil
             }
         }
         .onChange(of: draftSession.isActive) { active in
-            cardSwitch.isLocked = active
+            cardSwitch.isLocked = active || linkedPlayback.isPlaying
             if active { showSearch = false; searchText = ""; searchFocused = false }
             cardSwitch.reset()
         }
@@ -1557,11 +1565,12 @@ struct KlineDetailView: View {
         linkedPlayback.start(interval: Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].interval)
     }
 
-    /// 切换隐藏/显示未来数据：隐藏以当前光标日期为右缘，无光标时不可用
+    /// 切换隐藏/显示未来数据：隐藏以当前光标日期为右缘，无光标时不可用。
+    /// 自动播放期间始终按隐藏未来推进，暂停后按切换后的持久化状态恢复。
     private func toggleHideFutureData() {
         guard cursorLinkEnabled, linkSync.cursorDate != nil else { return }
         hideFutureData.toggle()
-        futureHideDate = hideFutureData ? linkSync.cursorDate : nil
+        futureHideDate = (hideFutureData || linkedPlayback.isPlaying) ? linkSync.cursorDate : nil
     }
 
     /// 播放 tick：按来源视图（光标所在视图）的日期序列推进到下一根；到末尾自动暂停
@@ -1575,7 +1584,10 @@ struct KlineDetailView: View {
             linkedPlayback.stop()
             return
         }
-        linkSync.cursorDate = dates[i + 1]
+        let next = dates[i + 1]
+        // 同步更新来源周期范围：小周期视图的范围框/联动定位随播放进度推进
+        linkSync.sourceRange = KlinePeriod.periodDateRange(linkSync.sourcePeriod, date: next)
+        linkSync.cursorDate = next
     }
 
     private func toolbarRow(compactWidth: Bool) -> some View {
@@ -2104,15 +2116,31 @@ struct KlineDetailView: View {
         applyLinkedMainItemChange(meta)
     }
 
-    /// 卡片切换页面前的光标 / 联动残留清理（与旧切标逻辑同口径）
-    private func clearPageSwitchStates() {
+    /// 卡片切换页面前的光标 / 联动残留清理（与旧切标逻辑同口径）。
+    /// preserveDate 非 nil（光标联动播放进度中）时保留光标日期与来源信息，
+    /// 新标的的各 tile 在 onAppear 按该日期重新定位，实现「切标保持播放进度日期位置」。
+    private func clearPageSwitchStates(preserveDate: Int? = nil) {
         pinEnabled = false
         cursorClearToken = UUID()
-        linkSync.cursorDate = nil
-        linkSync.sourceRange = nil
-        linkSync.sourceID = nil
+        if let date = preserveDate {
+            linkSync.cursorDate = date
+            futureHideDate = (hideFutureData || linkedPlayback.isPlaying) ? date : nil
+        } else {
+            linkSync.cursorDate = nil
+            linkSync.sourceRange = nil
+            linkSync.sourceID = nil
+        }
         linkedCursorTiles.removeAll()
         chartHasCursor = false
+    }
+
+    /// 切标后按新页面视图校正来源视图身份/周期/范围（来源日期序列由来源 tile 在 onAppear 刷新）
+    private func reconcileLinkSource(with views: [LinkedViewConfig], date: Int) {
+        guard !views.isEmpty else { return }
+        let target = views.first(where: { $0.index == linkSync.sourceID }) ?? views[0]
+        linkSync.sourceID = target.index
+        linkSync.sourcePeriod = target.period
+        linkSync.sourceRange = KlinePeriod.periodDateRange(target.period, date: date)
     }
 
     /// 副图整体手势卡片切换：同分组内上一个 / 下一个标的或标的组合
@@ -2120,12 +2148,14 @@ struct KlineDetailView: View {
         guard !trainingActive, !draftSession.isActive else { return }
         let wasCombo = detailRouter.activeCombo != nil
         let inDrill = drillIn != nil
+        // 光标联动开启且有光标日期时保留播放进度日期（切换标的保持当前日期位置）
+        let preserveDate: Int? = (effectiveDual && cursorLinkEnabled) ? linkSync.cursorDate : nil
         guard let page = detailRouter.movePage(dir) else { return }
-        clearPageSwitchStates()
+        clearPageSwitchStates(preserveDate: preserveDate)
         previewHeaderMeta = nil
         previewHeaderCombo = nil
         switch page {
-        case .combo:
+        case .combo(let combo):
             // 组合分组：整页切到下一个组合的联动多图（钻取态先退出钻取）
             drillIn = nil
             drillInSeries = nil
@@ -2137,6 +2167,9 @@ struct KlineDetailView: View {
             linkSync.rangeSelection = nil
             dualLink = true
             if let next = detailRouter.item { item = next }
+            if let date = preserveDate {
+                reconcileLinkSource(with: combo.views.sorted { $0.index < $1.index }, date: date)
+            }
             // 邻卡已预加载联动 tile，当前页直接无缝接管；静默刷新单图基础数据
             loadData(showLoading: false)
         case .meta(let next):
@@ -2157,21 +2190,37 @@ struct KlineDetailView: View {
                 loadData(showLoading: false)
             } else {
                 item = next
+                if let date = preserveDate {
+                    let hint = (name: next.name, code: next.code, type: next.type)
+                    reconcileLinkSource(with: linkedStore.configs(for: next.id, nameHint: hint), date: date)
+                }
                 // 邻卡已预加载联动 tile：保持 isLoading 不重置，避免切换瞬间闪加载态
                 loadData(showLoading: false)
             }
         }
     }
 
-    /// 联动模式下切换主标的：清掉旧标的的光标残留 + 切 item（各 tile 按新标的重新建槽加载）
+    /// 联动模式下切换主标的：清掉旧标的的光标残留 + 切 item（各 tile 按新标的重新建槽加载）；
+    /// 光标联动有进度日期时保留该日期位置。
     private func applyLinkedMainItemChange(_ next: MetaItem) {
+        let preserveDate: Int? = (effectiveDual && cursorLinkEnabled) ? linkSync.cursorDate : nil
         pinEnabled = false
         cursorClearToken = UUID()
-        linkSync.cursorDate = nil
-        linkSync.sourceRange = nil
-        linkSync.sourceID = nil
+        if let date = preserveDate {
+            linkSync.cursorDate = date
+            futureHideDate = (hideFutureData || linkedPlayback.isPlaying) ? date : nil
+        } else {
+            linkSync.cursorDate = nil
+            linkSync.sourceRange = nil
+            linkSync.sourceID = nil
+        }
         linkedCursorTiles.removeAll()
+        chartHasCursor = false
         item = next
+        if let date = preserveDate {
+            let hint = (name: next.name, code: next.code, type: next.type)
+            reconcileLinkSource(with: linkedStore.configs(for: next.id, nameHint: hint), date: date)
+        }
     }
 
     /// 当前页卡片内容（信息栏 + 图表区域）
@@ -2336,6 +2385,8 @@ struct KlineDetailView: View {
                         trainingMaxDate: trainingMaxDateValue,
                         // 隐藏未来数据：各格右缘截断到当前光标日期并右对齐（训练态优先）
                         futureHideMaxDate: futureHideDate,
+                        // 自动播放期间隐藏所有联动光标（暂停后恢复显示）
+                        hideLinkedCursors: linkedPlayback.isPlaying,
                         // 训练态：各格主图同样绘制 B/S/T 信号标记（图表内部按本格周期做区间聚合）
                         trainingSignalMarks: trainingActive ? trainer.signalMarks : [:],
                         // 训练态：各格主图同样画出训练起始日竖轴（图表内部按本格周期聚合）
@@ -2660,6 +2711,7 @@ struct KlineDetailView: View {
                        // 联动：此处 helper 仅单图分支在使用 → 传 false；tile 分支自己传 cursorLinkEnabled
                        cursorLinkEnabled: linked && cursorLinkEnabled,
                        cursorClearToken: cursorClearToken,
+                       isTrainingMode: trainingMaxDateValue != nil,
                        // 单图：保留"额"字段显示；联动 tile 分支传入 true 隐藏
                        hideQuoteTurnover: false,
                        // 训练态右边界：右缘钳制到训练日（nil = 正常模式）

@@ -25,11 +25,14 @@ extension KlineChartView {
                             })
                 .equatable()
             // 最新价：只保留虚线（在 Canvas 中绘制），不显示数值，避免与虚线重叠
-            // 可交互光标（pin 开启时即第二个光标）与固定光标的竖线/标签都绘制
-            mainCursorVLine(index: renderCursorIndex, compare: pinnedIndex, width: width, candleSpacing: candleSpacing, height: height)
-            mainCursorVLine(index: pinnedIndex, compare: nil, width: width, candleSpacing: candleSpacing, height: height)
+            // 可交互光标（pin 开启时即第二个光标）与固定光标的竖线/标签都绘制；
+            // 自动播放期间隐藏所有联动光标
+            mainCursorVLine(index: hideLinkedCursors ? nil : renderCursorIndex,
+                            compare: hideLinkedCursors ? nil : pinnedIndex,
+                            width: width, candleSpacing: candleSpacing, height: height)
+            mainCursorVLine(index: hideLinkedCursors ? nil : pinnedIndex, compare: nil, width: width, candleSpacing: candleSpacing, height: height)
             // 联动小周期范围框视图的本地「第二个十字光标」：蓝色、只保留顶部日期标签（纯装饰，不参与命中测试）
-            mainCursorVLine(index: secondCursorIndex, compare: nil, width: width, candleSpacing: candleSpacing, height: height,
+            mainCursorVLine(index: hideLinkedCursors ? nil : secondCursorIndex, compare: nil, width: width, candleSpacing: candleSpacing, height: height,
                             secondary: true)
                 .allowsHitTesting(false)
         }
@@ -259,15 +262,20 @@ extension KlineChartView {
                             })
                 .equatable()
 
-            // 可交互光标（pin 开启时即第二个光标）与固定光标的副图竖线都绘制
-            SubCursorVLine(startIndex: startIndex, endIndex: endIndex, index: renderCursorIndex, compare: pinnedIndex,
+            // 可交互光标（pin 开启时即第二个光标）与固定光标的副图竖线都绘制；
+            // 自动播放期间隐藏所有联动光标
+            SubCursorVLine(startIndex: startIndex, endIndex: endIndex,
+                           index: hideLinkedCursors ? nil : renderCursorIndex,
+                           compare: hideLinkedCursors ? nil : pinnedIndex,
                            candleSpacing: candleSpacing, height: height)
                 .equatable()
-            SubCursorVLine(startIndex: startIndex, endIndex: endIndex, index: pinnedIndex, compare: nil,
+            SubCursorVLine(startIndex: startIndex, endIndex: endIndex,
+                           index: hideLinkedCursors ? nil : pinnedIndex, compare: nil,
                            candleSpacing: candleSpacing, height: height)
                 .equatable()
             // 联动小周期范围框视图的本地「第二个十字光标」副图竖线（蓝色，纯装饰不参与命中测试）
-            SubCursorVLine(startIndex: startIndex, endIndex: endIndex, index: secondCursorIndex, compare: nil,
+            SubCursorVLine(startIndex: startIndex, endIndex: endIndex,
+                           index: hideLinkedCursors ? nil : secondCursorIndex, compare: nil,
                            candleSpacing: candleSpacing, height: height, secondary: true)
                 .equatable()
                 .allowsHitTesting(false)

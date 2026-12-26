@@ -350,7 +350,7 @@ extension KlineChartView {
                       let controller = cardSwitch,
                       cardSwitchPageWidth > 1,
                       !menuIsOpen,
-                      trainingMaxDate == nil else { return }
+                      !isTrainingMode else { return }
                 let isTap = abs(value.translation.width) < 6 && abs(value.translation.height) < 6
                 guard isTap else { return }
                 let localY = value.startLocation.y - chartOriginY

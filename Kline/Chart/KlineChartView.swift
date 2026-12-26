@@ -91,6 +91,10 @@ struct KlineChartView: View {
     /// 清光标广播令牌（外层切换 cursorLinkEnabled 或整体退出联动时更新 UUID，
     /// 本视图 onChange 清空自身 selectedIndex/pinnedIndex 等所有光标状态）
     let cursorClearToken: UUID
+    /// 自动播放期间隐藏所有联动光标（仅隐藏十字光标绘制，不影响联动日期/as-of/隐藏未来逻辑）
+    let hideLinkedCursors: Bool
+    /// 是否为训练态（隐藏未来数据也复用 trainingMaxDate 截断机制，但只有训练态禁止副图点击切标）
+    let isTrainingMode: Bool
     /// 联动复盘：本视图显示标的的 metaID（tile 传入；单图为 nil）。
     /// 大周期视图合成"形成中K线"时，用它取**本标的**的来源周期数据（跨标的互不借用）。
     let linkedMetaID: Int?
@@ -248,6 +252,8 @@ struct KlineChartView: View {
          linkAutoCenter: Bool = false,
          cursorLinkEnabled: Bool = false,
          cursorClearToken: UUID = UUID(),
+         hideLinkedCursors: Bool = false,
+         isTrainingMode: Bool = false,
          linkedMetaID: Int? = nil,
          hideQuoteTurnover: Bool = false,
          trainingMaxDate: Int? = nil,
@@ -280,6 +286,8 @@ struct KlineChartView: View {
         self.linkAutoCenter = linkAutoCenter
         self.cursorLinkEnabled = cursorLinkEnabled
         self.cursorClearToken = cursorClearToken
+        self.hideLinkedCursors = hideLinkedCursors
+        self.isTrainingMode = isTrainingMode
         self.linkedMetaID = linkedMetaID
         self.hideQuoteTurnover = hideQuoteTurnover
         self.trainingMaxDate = trainingMaxDate
@@ -420,14 +428,12 @@ struct KlineChartView: View {
     var maxVisibleCount: Int { sortedData.count }
     /// 可见 K 线数上限：非放大与放大模式都允许显示全部 K 线（不限制）
     var capVisibleCount: Int { maxVisibleCount }
-    /// 训练态右边界：训练日在该周期 sortedData 中「最近且不超过」的索引（nil = 非训练态 / 训练日早于本周期第一根）
+    /// 训练态右边界：包含训练日的本周期 K 线索引（nil = 非训练态 / 无数据）。
+    /// 通达信口径下周期 K 线 date 为周期末（周线周五/月末），因此取「所属周期区间包含训练日」的那根，
+    /// 而不是按 date <= 训练日取前一根（否则月中训练日会丢掉当月的形成中 K 线）。
     var trainingEndIndex: Int? {
         guard let maxDate = trainingMaxDate, !sortedData.isEmpty else { return nil }
-        guard let idx = nearestIndex(to: maxDate) else { return nil }
-        if sortedData[idx].date <= maxDate { return idx }
-        // nearest 可能落在训练日之后（如周线存的是当周最后交易日）：退一根回到「≤ 训练日」
-        let prev = idx - 1
-        return prev >= 0 && sortedData[prev].date <= maxDate ? prev : nil
+        return containingIndex(to: maxDate)
     }
     /// 右缘（endIndex）的硬上界：训练态取训练日索引，否则取最后一根
     var maxEndIndexUpperBound: Int { trainingEndIndex ?? (sortedData.count - 1) }
@@ -675,17 +681,17 @@ struct KlineChartView: View {
                     // 十字光标出现时显示光标所在K线 开/收/高/低/涨/额，无光标时显示最右边K线数据
                     axisQuoteRow(width: width, height: quoteHeight)
                     mainChart(width: width, candleSpacing: candleSpacing, height: mainHeight,
-                              secondCursorIndex: isLinkedSecondCursorView ? secondCursorIndex : nil)
+                              secondCursorIndex: (isLinkedSecondCursorView && !hideLinkedCursors) ? secondCursorIndex : nil)
                     if !mainFullscreen {
                         subLegendRow(model: subTop, height: legendHeight).zIndex(30)
                         subChart(model: subTop, width: width, candleSpacing: candleSpacing, height: sub1Height,
-                                 slot: .top, secondCursorIndex: isLinkedSecondCursorView ? secondCursorIndex : nil)
+                                 slot: .top, secondCursorIndex: (isLinkedSecondCursorView && !hideLinkedCursors) ? secondCursorIndex : nil)
                         subLegendRow(model: subBottom, height: legendHeight).zIndex(30)
                         subChart(model: subBottom, width: width, candleSpacing: candleSpacing, height: sub2Height,
-                                 slot: .bottom, secondCursorIndex: isLinkedSecondCursorView ? secondCursorIndex : nil)
+                                 slot: .bottom, secondCursorIndex: (isLinkedSecondCursorView && !hideLinkedCursors) ? secondCursorIndex : nil)
                         subLegendRow(model: subThird, height: legendHeight).zIndex(30)
                         subChart(model: subThird, width: width, candleSpacing: candleSpacing, height: sub3Height,
-                                 slot: .third, secondCursorIndex: isLinkedSecondCursorView ? secondCursorIndex : nil)
+                                 slot: .third, secondCursorIndex: (isLinkedSecondCursorView && !hideLinkedCursors) ? secondCursorIndex : nil)
                     }
                     // 底部仅剩时间轴一行（贴底）
                     timeAxis(width: width, candleSpacing: candleSpacing, height: timeHeight)
@@ -717,7 +723,8 @@ struct KlineChartView: View {
                     // 范围框：光标联动模式用旧的双竖轴（来源大周期→本视图小周期）；
                     // 多周期联动范围框模式用共享选区按日期映射出的可编辑范围框。
                     // 两模式互斥：cursorLinkEnabled 与 rangeLinkEnabled 不会同时为真。
-                    if let rg = activeRangeIndices {
+                    // 自动播放期间隐藏所有联动光标（含小周期视图的范围框）
+                    if !hideLinkedCursors, let rg = activeRangeIndices {
                         LinkRangeAxisOverlay(startIndex: startIndex, endIndex: endIndex,
                                              left: rg.left, right: rg.right, candleSpacing: candleSpacing,
                                              panOffset: panOffset,
@@ -735,7 +742,7 @@ struct KlineChartView: View {
                     let interactiveCY = linkedCursorClose.map {
                         priceToY($0, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight)
                     } ?? crosshairY ?? mainCenterY
-                    cursorOverlay(index: renderCursorIndex, y: interactiveCY, compare: pinnedIndex, fixedPrice: linkedCursorClose, width: width, height: geometry.size.height,
+                    cursorOverlay(index: hideLinkedCursors ? nil : renderCursorIndex, y: interactiveCY, compare: pinnedIndex, fixedPrice: linkedCursorClose, width: width, height: geometry.size.height,
                                   candleSpacing: candleSpacing,
                                   mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight,
                                   s1Top: s1Top, s1Bottom: s1Bottom, s1Height: sub1Height,
@@ -743,7 +750,7 @@ struct KlineChartView: View {
                                   s3Top: s3Top, s3Bottom: s3Bottom, s3Height: sub3Height)
                     // 固定光标：横线 y 用固定价格反算（主图），平移/缩放后价格不随可见窗口变化
                     let pinnedCY = pinnedPrice.map { priceToY($0, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight) } ?? pinnedY
-                    cursorOverlay(index: pinnedIndex, y: pinnedCY, compare: nil, fixedPrice: pinnedPrice, width: width, height: geometry.size.height,
+                    cursorOverlay(index: hideLinkedCursors ? nil : pinnedIndex, y: pinnedCY, compare: nil, fixedPrice: pinnedPrice, width: width, height: geometry.size.height,
                                   candleSpacing: candleSpacing,
                                   mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight,
                                   s1Top: s1Top, s1Bottom: s1Bottom, s1Height: sub1Height,
@@ -752,7 +759,7 @@ struct KlineChartView: View {
                     // 非来源的小周期范围框 / 大周期复盘视图的本地「第二个十字光标」：横线 + 左侧数值标签。
                     // 竖线（分段贯穿主图/副图）与顶部日期标签由各面板内 secondary 竖线绘制；
                     // 不发布联动、不影响来源与其他视图（复盘画面下与联动复盘十字光标并存）
-                    if isLinkedSecondCursorView, let sIdx = secondCursorIndex, let sY = secondCursorY {
+                    if !hideLinkedCursors, isLinkedSecondCursorView, let sIdx = secondCursorIndex, let sY = secondCursorY {
                         let cy = min(max(sY, 0), geometry.size.height)
                         let valueText = crosshairValueText(at: cy, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight,
                                                            s1Top: s1Top, s1Bottom: s1Bottom, s1Height: sub1Height,
@@ -857,6 +864,17 @@ struct KlineChartView: View {
             }
             // 训练态：打开即以训练日为右缘（endOffset 取锚定值，使 endIndex 落在训练日）
             if trainingMaxDate != nil { endOffset = maxEndOffset }
+            // 切标/视图重建后若光标联动仍保留进度日期（切换标的保持日期位置）：
+            // 按该日期重新定位视口；来源视图同步刷新来源周期/范围/日期序列（自动播放按新标的周期推进）
+            if cursorLinkEnabled, let date = linkSync.cursorDate {
+                if linkSync.sourceID == selfIndex {
+                    linkSync.sourcePeriod = period
+                    linkSync.sourceRange = KlinePeriod.periodDateRange(period, date: date)
+                    let dates = sortedData.map(\.date)
+                    if linkSync.sourceDates != dates { linkSync.sourceDates = dates }
+                }
+                applyLinkCursor(date)
+            }
             // 记录当前图表配置状态（周期/主图/副图/自定义），供外部读取 debug_log.txt 做自动化校验
             logChartState()
             // 周期一致性校验（单图模式）：联动态下真正的校验在 LinkedKlineTile.loadData 的
@@ -954,8 +972,13 @@ struct KlineChartView: View {
         // 因此不会出现"整屏白屏转圈 / 图表重建"的闪烁。
         .onChange(of: trainingMaxDate) { newValue in
             guard newValue != nil else {
-                // 隐藏未来 / 训练结束：恢复显示完整数据（回到最新）
-                endOffset = 0
+                // 隐藏未来 / 自动播放结束（显示未来）/ 训练结束：恢复显示完整数据；
+                // 光标联动仍有光标时以光标日期为中心重新定位（保持播放进度位置），否则回到最新
+                if cursorLinkEnabled, let date = linkSync.cursorDate {
+                    applyLinkCursor(date, force: true)
+                } else {
+                    endOffset = 0
+                }
                 return
             }
             ensureTrainingSourceBars()

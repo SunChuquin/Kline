@@ -25,6 +25,7 @@ import UIKit
 ///    点击有新版 = 下载分片、校验并原子替换 Documents/tdx.db（旧库备份 tdx.db.bak）。
 /// 5. 更新指标缓存（最新生成日期 当前生成日期）：CNB 指标缓存（indicator-cache 分支），结构同上——
 ///    点击有新版 = 若本地主库落后先自动更新主库，再下载 gzip 分片解压替换 Documents/IndicatorCache。
+/// 6. 一键更新（先主库后缓存）：依次检查并拉取最新主库，主库完成后自动拉取指标缓存。
 ///
 /// 下载新版前会把沙盒内现有的 Kline.ipa 归档为 Kline_<当前构建号>.ipa（可回退手动安装），
 /// 归档只保留版本号最大的 10 个，避免磁盘被历史 IPA 占满。
@@ -81,6 +82,11 @@ struct LocalUpdateView: View {
     @State private var cacheDownloadPercent: Int = 0
     /// 缓存更新失败原因（显示在行标题，便于直接看到失败点）
     @State private var cacheErrorMessage: String? = nil
+
+    /// 一键更新行（先主库后缓存）：状态 / 进度 / 失败原因
+    @State private var oneClickState: RemoteState = .idle
+    @State private var oneClickPercent: Int = 0
+    @State private var oneClickErrorMessage: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -143,6 +149,14 @@ struct LocalUpdateView: View {
                       enabled: cacheTappable,
                       action: onCacheRowTap) {
                 remoteStateIcon(cacheState, percent: cacheDownloadPercent)
+            }
+
+            SettingsInsetDivider(leadingInset: 0, usesSystemDivider: true)
+
+            statusRow(title: oneClickTitle,
+                      enabled: oneClickTappable,
+                      action: onOneClickRowTap) {
+                remoteStateIcon(oneClickState, percent: oneClickPercent)
             }
         }
     }
@@ -282,8 +296,27 @@ struct LocalUpdateView: View {
         }
     }
 
-    private var mainDBTappable: Bool { !mainDBBusy }
-    private var cacheTappable: Bool { !cacheBusy }
+    /// 一键更新行标题（失败时显示原因）
+    private var oneClickTitle: String {
+        if oneClickState == .failed, let err = oneClickErrorMessage, !err.isEmpty {
+            return "一键更新（失败：\(err)）"
+        }
+        return "一键更新（主库 → 指标缓存）"
+    }
+
+    private var oneClickBusy: Bool {
+        switch oneClickState {
+        case .checking, .downloading: return true
+        default: return false
+        }
+    }
+
+    private var oneClickTappable: Bool {
+        !oneClickBusy && !mainDBBusy && !cacheBusy
+    }
+
+    private var mainDBTappable: Bool { !mainDBBusy && !oneClickBusy }
+    private var cacheTappable: Bool { !cacheBusy && !oneClickBusy }
 
     // MARK: - 在线服务（自动探测；离线点击重连）
 
@@ -514,6 +547,7 @@ struct LocalUpdateView: View {
     // MARK: - 更新主库（CNB 周更主库）
 
     private func onMainDBRowTap() {
+        guard !oneClickBusy else { return }
         switch mainDBState {
         case .idle, .latest, .failed: checkMainDBUpdate()
         case .outdated:               startMainDBUpdate()
@@ -544,7 +578,8 @@ struct LocalUpdateView: View {
         }
     }
 
-    private func startMainDBUpdate(completion: ((Bool) -> Void)? = nil) {
+    private func startMainDBUpdate(onProgress: ((Double) -> Void)? = nil,
+                                   completion: ((Bool) -> Void)? = nil) {
         guard let m = mainDBManifest, mainDBState != .downloading else {
             completion?(false)
             return
@@ -553,6 +588,7 @@ struct LocalUpdateView: View {
         mainDBDownloadPercent = 0
         CnbWeeklySync.performUpdate(manifest: m, log: { _ in }, progress: { fraction, _ in
             self.mainDBDownloadPercent = min(100, max(0, Int((fraction * 100).rounded())))
+            onProgress?(fraction)
         }, completion: { result in
             switch result {
             case .failure:
@@ -569,9 +605,115 @@ struct LocalUpdateView: View {
         })
     }
 
+    // MARK: - 一键更新（先主库，完成后自动拉取指标缓存）
+
+    private func onOneClickRowTap() {
+        guard oneClickTappable else { return }
+        startOneClickUpdate()
+    }
+
+    private func startOneClickUpdate() {
+        guard !oneClickBusy, !mainDBBusy, !cacheBusy else { return }
+        oneClickState = .checking
+        oneClickPercent = 0
+        oneClickErrorMessage = nil
+        refreshMainDBLocalTradeDate()
+        CnbWeeklySync.fetchManifest { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let msg):
+                    self.oneClickState = .failed
+                    self.oneClickErrorMessage = msg
+                    DebugLogger.shared.log("一键更新：检查主库失败：\(msg)")
+                case .success(let m):
+                    self.mainDBManifest = m
+                    self.mainDBRemoteTradeDate = m.tradeDate
+                    let needsMain = m.tradeDate > self.mainDBLocalTradeDate
+                    self.mainDBState = needsMain ? .outdated : .latest
+                    if needsMain {
+                        self.oneClickState = .downloading
+                        self.startMainDBUpdate(onProgress: { fraction in
+                            self.oneClickState = .downloading
+                            self.oneClickPercent = min(100, max(0, Int((fraction * 100).rounded())))
+                        }, completion: { ok in
+                            if ok {
+                                self.continueOneClickToCache()
+                            } else {
+                                self.oneClickState = .failed
+                                self.oneClickErrorMessage = "主库更新失败"
+                                DebugLogger.shared.log("一键更新：主库更新失败")
+                            }
+                        })
+                    } else {
+                        self.continueOneClickToCache()
+                    }
+                }
+            }
+        }
+    }
+
+    /// 主库完成后的第二步：检查并拉取指标缓存
+    private func continueOneClickToCache() {
+        oneClickState = .checking
+        oneClickPercent = 0
+        cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
+        refreshMainDBLocalTradeDate()
+        CnbWeeklySync.fetchIndicatorCacheIndex { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let msg):
+                    self.cacheRemoteIndex = nil
+                    self.cacheRemoteGeneratedAt = nil
+                    self.cacheState = .failed
+                    self.oneClickState = .failed
+                    self.oneClickErrorMessage = msg
+                    DebugLogger.shared.log("一键更新：检查指标缓存失败：\(msg)")
+                case .success(let idx):
+                    self.cacheRemoteIndex = idx
+                    let remoteDate = Self.parseISODate(idx.generatedAt)
+                        ?? idx.generatedAtUnix.map { Date(timeIntervalSince1970: $0) }
+                    self.cacheRemoteGeneratedAt = remoteDate
+                    let local = self.cacheLocalCreatedAt
+                    let localOK: Bool = {
+                        guard let local, let remoteDate else { return false }
+                        return local >= remoteDate
+                    }()
+                    let sourceTrade = idx.sourceMainTradeDate ?? 0
+                    let mainBehind = sourceTrade > 0 && self.mainDBLocalTradeDate > 0
+                        && self.mainDBLocalTradeDate < sourceTrade
+                    let needsCache = !(localOK && !mainBehind)
+                    self.cacheState = needsCache ? .outdated : .latest
+                    if needsCache {
+                        self.oneClickState = .downloading
+                        self.oneClickPercent = 0
+                        self.startCacheUpdate(onProgress: { fraction in
+                            self.oneClickState = .downloading
+                            self.oneClickPercent = min(100, max(0, Int((fraction * 100).rounded())))
+                        }, completion: { ok, err in
+                            if ok {
+                                self.oneClickState = .latest
+                                self.oneClickErrorMessage = nil
+                                DebugLogger.shared.log("一键更新完成：主库与指标缓存均为最新")
+                            } else {
+                                self.oneClickState = .failed
+                                self.oneClickErrorMessage = err ?? "指标缓存更新失败"
+                                DebugLogger.shared.log("一键更新：指标缓存更新失败：\(err ?? "未知")")
+                            }
+                        })
+                    } else {
+                        self.oneClickState = .latest
+                        self.oneClickErrorMessage = nil
+                        DebugLogger.shared.log("一键更新完成：主库与指标缓存均已是最新")
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - 更新指标缓存（CNB indicator-cache）
 
     private func onCacheRowTap() {
+        guard !oneClickBusy else { return }
         switch cacheState {
         case .idle, .latest, .failed: checkCacheUpdate()
         case .outdated:               startCacheUpdate()
@@ -612,8 +754,12 @@ struct LocalUpdateView: View {
         }
     }
 
-    private func startCacheUpdate() {
-        guard let idx = cacheRemoteIndex, cacheState != .downloading else { return }
+    private func startCacheUpdate(onProgress: ((Double) -> Void)? = nil,
+                                  completion: ((Bool, String?) -> Void)? = nil) {
+        guard let idx = cacheRemoteIndex, cacheState != .downloading else {
+            completion?(false, "状态不可更新")
+            return
+        }
         let sourceTrade = idx.sourceMainTradeDate ?? 0
         let localTrade = CnbWeeklySync.readLocalState()?.tradeDate ?? 0
         if sourceTrade > 0 && localTrade < sourceTrade {
@@ -621,33 +767,43 @@ struct LocalUpdateView: View {
             if mainDBState == .downloading {
                 // 主库正在下载中：保持待更新态，等主库完成后再点即可，不置红叉
                 cacheState = .outdated
+                completion?(false, "主库正在更新中")
                 return
             }
             guard mainDBManifest != nil else {
                 // 主库 manifest 尚未拉取：先触发检查，缓存保持待更新态
                 cacheState = .outdated
                 checkMainDBUpdate()
+                completion?(false, "主库信息未就绪")
                 return
             }
-            startMainDBUpdate { ok in
-                if ok { self.startCacheUpdate() } else { self.cacheState = .failed }
-            }
+            startMainDBUpdate(completion: { ok in
+                if ok {
+                    self.startCacheUpdate(onProgress: onProgress, completion: completion)
+                } else {
+                    self.cacheState = .failed
+                    completion?(false, "主库更新失败")
+                }
+            })
             return
         }
         cacheState = .downloading
         cacheDownloadPercent = 0
         CnbIndicatorCacheSync.performUpdate(index: idx, log: { _ in }, progress: { fraction, _ in
             self.cacheDownloadPercent = min(100, max(0, Int((fraction * 100).rounded())))
+            onProgress?(fraction)
         }, completion: { result in
             switch result {
             case .failure(let msg):
                 self.cacheState = .failed
                 self.cacheErrorMessage = msg
                 DebugLogger.shared.log("更新指标缓存失败：\(msg)")
+                completion?(false, msg)
             case .success:
                 self.cacheState = .latest
                 self.cacheErrorMessage = nil
                 self.cacheLocalCreatedAt = IndicatorDiskCache.readLocalCacheCreatedAt()
+                completion?(true, nil)
             }
         })
     }

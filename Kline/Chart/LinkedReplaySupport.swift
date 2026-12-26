@@ -106,7 +106,7 @@ final class LinkSourceBarCache: ObservableObject {
 enum TrainingAsOfSeries {
 
     /// - Parameters:
-    ///   - targetDate: 目标大周期 K 线自身的日期（= 该周期首个交易日）
+    ///   - targetDate: 目标大周期 K 线自身的日期（通达信口径：该周期最后一个交易日）
     ///   - period: 目标周期（周线无需合成，调用方自行跳过）
     ///   - trainingDate: 训练日 YYYYMMDD
     ///   - weekly: **该标的自己的**周线，**date 升序**（与 LinkSourceBarCache 同约定）
@@ -115,18 +115,22 @@ enum TrainingAsOfSeries {
                            trainingDate: Int, weekly: [KlineItem]) -> KlineItem? {
         guard trainingDate > 0, !weekly.isEmpty else { return nil }
         let (periodStart, _) = KlinePeriod.periodDateRange(period, date: targetDate)
-        // 升序周线中二分定位聚合区间 [periodStart, trainingDate]
+        // 升序周线（date = 周内最后交易日）中二分定位聚合区间：
+        // 左端按「周所属周期起始日 >= periodStart」、右端按「周所属周期起始日 <= trainingDate」，
+        // 与周线 date 取周期首日时的口径保持一致。
         var lo = 0, hi = weekly.count - 1, start = weekly.count
         while lo <= hi {
             let mid = (lo + hi) / 2
-            if weekly[mid].date >= periodStart { start = mid; hi = mid - 1 } else { lo = mid + 1 }
+            let weekStart = KlinePeriod.periodDateRange(.weekly, date: weekly[mid].date).0
+            if weekStart >= periodStart { start = mid; hi = mid - 1 } else { lo = mid + 1 }
         }
         guard start < weekly.count else { return nil }
         var end = -1
         lo = start; hi = weekly.count - 1
         while lo <= hi {
             let mid = (lo + hi) / 2
-            if weekly[mid].date <= trainingDate { end = mid; lo = mid + 1 } else { hi = mid - 1 }
+            let weekStart = KlinePeriod.periodDateRange(.weekly, date: weekly[mid].date).0
+            if weekStart <= trainingDate { end = mid; lo = mid + 1 } else { hi = mid - 1 }
         }
         guard end >= start else { return nil }   // 区间内无周线（停牌/无数据）→ 回退真实 K 线
         var high = -Double.greatestFiniteMagnitude
@@ -364,13 +368,16 @@ extension KlineChartView {
 
     /// 用来源周期K线合成目标大周期光标所在那根"形成中K线"。
     /// 聚合区间 = [本目标K线所属大周期的起始边界 …… ≤asOf 的最后一根来源K线]：
-    /// 开=首根开、收=末根收、高/低=包络、量/额=累加；合成K线日期沿用目标周期K线起始日。
+    /// 开=首根开、收=末根收、高/低=包络、量/额=累加；合成K线日期沿用目标周期K线日期。
+    /// 来源周期 K 线日期按通达信口径为周期末（周线=周内最后交易日），
+    /// 左端按来源周期起始日比较以保持原有分组口径。
     /// source 为空（未加载/无数据）或区间内无K线时返回 nil。
     func synthesizeBar(targetIndex idx: Int, asOf date: Int, source src: [KlineItem]) -> KlineItem? {
         guard !src.isEmpty, idx >= 0, idx < sortedData.count else { return nil }
         let target = sortedData[idx]
         let (periodStart, _) = KlinePeriod.periodDateRange(self.period, date: target.date)
-        guard let lo = lowerBoundSorted(src, periodStart),
+        let srcPeriod = linkSync.sourcePeriod
+        guard let lo = firstSourceIndexStartingAtOrAfter(periodStart, in: src, period: srcPeriod),
               let hi = lastIndexNotAfter(src, date), hi >= lo else { return nil }
         var open = 0.0
         var close = 0.0
@@ -391,15 +398,20 @@ extension KlineChartView {
                          close: close, volume: volume, turnover: turnover)
     }
 
-    /// 升序 K 线序列中第一个 date >= target 的下标（无则 nil）
-    func lowerBoundSorted(_ src: [KlineItem], _ target: Int) -> Int? {
+    /// 升序来源 K 线中第一个「所属周期起始日 >= target」的下标（无则 nil）。
+    /// 来源 K 线日期为周期末（通达信口径），需换算回周期起始日再比较，避免跨周期边界的周线被误算入。
+    func firstSourceIndexStartingAtOrAfter(_ target: Int, in src: [KlineItem],
+                                           period srcPeriod: KlinePeriod) -> Int? {
+        guard !src.isEmpty else { return nil }
         var lo = 0
         var hi = src.count - 1
-        while lo < hi {
+        var ans = src.count
+        while lo <= hi {
             let mid = (lo + hi) / 2
-            if src[mid].date < target { lo = mid + 1 } else { hi = mid }
+            let start = KlinePeriod.periodDateRange(srcPeriod, date: src[mid].date).0
+            if start >= target { ans = mid; hi = mid - 1 } else { lo = mid + 1 }
         }
-        return src[lo].date >= target ? lo : nil
+        return ans < src.count ? ans : nil
     }
 
     /// 升序 K 线序列中最后一个 date <= target 的下标（无则 nil）
@@ -587,16 +599,43 @@ extension KlineChartView {
     /// 联动来源为「更大周期」时，本视图（更小周期）要框出来的日期范围对应的两个 K 线下标。
     /// 仅当开启光标联动、非本地拖动、来源日期存在、来源周期严格大于本视图周期时才生效。
     /// 生效时本视图不显示十字光标，而由 linkRangeAxisOverlay 画两根无标签竖轴框住该范围。
+    /// 本视图 K 线日期为周期末（通达信口径），按「所属周期起始日」落在来源区间内来选取。
     var linkRangeIndices: (left: Int, right: Int)? {
         guard cursorLinkEnabled, !drag.cursorDragging, !linkUserDragging,
               linkSync.cursorDate != nil,
               let rng = linkSync.sourceRange,
               self.period.granularityRank < linkSync.sourcePeriod.granularityRank else { return nil }
-        let left = lowerBound(rng.0) ?? 0
-        guard let rb = lowerBound(rng.1 + 1) else { return nil }   // 范围右边界越出本视图数据 → 无法框出
+        let left = firstIndexWithPeriodStart(atOrAfter: rng.0) ?? 0
+        guard let rb = firstIndexWithPeriodStart(atOrAfter: rng.1 + 1) else { return nil }   // 范围右边界越出本视图数据 → 无法框出
         let right = rb - 1
         guard right >= left else { return nil }                     // 本视图完全没有落在范围内的K线
         return (left, right)
+    }
+
+    /// 升序 K 线中第一个「所属周期起始日 >= target」的下标；无则 nil。
+    func firstIndexWithPeriodStart(atOrAfter target: Int) -> Int? {
+        guard !sortedData.isEmpty else { return nil }
+        var lo = 0, hi = sortedData.count - 1, ans = sortedData.count
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            let start = KlinePeriod.periodDateRange(period, date: sortedData[mid].date).0
+            if start >= target { ans = mid; hi = mid - 1 } else { lo = mid + 1 }
+        }
+        return ans < sortedData.count ? ans : nil
+    }
+
+    /// 升序 K 线中最后一个「所属周期起始日 <= target」的下标；target 早于首根周期起始日返回 nil。
+    func lastIndexWithPeriodStart(atOrBefore target: Int) -> Int? {
+        guard !sortedData.isEmpty else { return nil }
+        let firstStart = KlinePeriod.periodDateRange(period, date: sortedData[0].date).0
+        if target < firstStart { return nil }
+        var lo = 0, hi = sortedData.count - 1, ans = 0
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            let start = KlinePeriod.periodDateRange(period, date: sortedData[mid].date).0
+            if start <= target { ans = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return ans
     }
 
     // MARK: - 多周期联动范围框（共享逻辑日期 → 本视图下标）
@@ -613,7 +652,7 @@ extension KlineChartView {
     var editableRangeIndices: (left: Int, right: Int)? {
         guard rangeLinkEnabled, let sel = linkSync.rangeSelection,
               !sortedData.isEmpty else { return nil }
-        guard let right = lastBarIndex(atOrBefore: sel.endDate),
+        guard let right = lastIndexWithPeriodStart(atOrBefore: sel.endDate),
               let left = rangeLeftIndex(for: sel.startDate),
               right >= left else { return nil }
         return (left, right)
@@ -623,29 +662,12 @@ extension KlineChartView {
     /// 否则取其后第一根；startDate 早于本视图首根 → 夹到首根；晚于末根周期 → nil。
     private func rangeLeftIndex(for date: Int) -> Int? {
         guard !sortedData.isEmpty else { return nil }
-        if date < sortedData[0].date { return 0 }
-        guard let ub = lastBarIndex(atOrBefore: date) else { return nil }
+        let firstStart = KlinePeriod.periodDateRange(period, date: sortedData[0].date).0
+        if date < firstStart { return 0 }
+        guard let ub = lastIndexWithPeriodStart(atOrBefore: date) else { return nil }
         let (_, end) = KlinePeriod.periodDateRange(period, date: sortedData[ub].date)
         if end >= date { return ub }
-        return lowerBound(date)
-    }
-
-    /// 最后一个 date ≤ target 的下标；target 早于首根返回 nil。
-    private func lastBarIndex(atOrBefore target: Int) -> Int? {
-        guard !sortedData.isEmpty, target >= sortedData[0].date else { return nil }
-        var lo = 0
-        var hi = sortedData.count - 1
-        var ans = 0
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            if sortedData[mid].date <= target {
-                ans = mid
-                lo = mid + 1
-            } else {
-                hi = mid - 1
-            }
-        }
-        return ans
+        return firstIndexWithPeriodStart(atOrAfter: date)
     }
 
     /// 模式开启且共享选区为空时，由最右侧视图用「当前屏幕最右三根 K 线」发布初始范围。
@@ -861,7 +883,7 @@ extension KlineChartView {
     /// 当前居中语义：每次联动到达（含来源端持续拖动）都把目标K线滚动到屏幕水平中央，
     /// 不再判断它是否原本就在可视窗口内——保证多个视图的同一时间点始终横向对齐。
     /// （newOffset 与当前窗口恰好一致时自然跳过滚动，不会无意义重算。）
-    func applyLinkCursor(_ date: Int?) {
+    func applyLinkCursor(_ date: Int?, force: Bool = false) {
         // 总开关：未开启光标联动时直接忽略
         guard cursorLinkEnabled else { return }
         // 其他视图接管了联动来源（本视图不再是来源）时，本视图进行中的「光标贴边自动滚动」
@@ -878,8 +900,9 @@ extension KlineChartView {
         // 如来源取消整组光标、变为同周期画面、关闭联动等——时撤销纯本地第二光标；
         // 仍是范围框 / 复盘形态时保留：来源在其视图内移动光标不应清掉它
         if !isLinkedSecondCursorView { clearSecondCursor() }
-        // 更大周期源的联动范围：本视图不显示十字光标，改为自动放大可见窗口让「双竖轴」框范围并居中
-        if let rg = linkRangeIndices {
+        // 更大周期源的联动范围：本视图不显示十字光标，改为自动放大可见窗口让「双竖轴」框范围并居中。
+        // 自动播放期间范围框隐藏，改为与普通视图一致：右缘钉在光标日期推进小周期 K 线。
+        if let rg = linkRangeIndices, !hideLinkedCursors {
             linkCursorActive = true
             centerLinkRange(left: rg.left, right: rg.right)
             notifyHasCursor()
@@ -889,7 +912,7 @@ extension KlineChartView {
         // 注意必须用本地 selectedIndex 判断，而不能用 renderCursorIndex：
         // 被联动视图的 renderCursorIndex 直接由 linkSync.cursorDate 派生、恒等于该 date，
         // 若用它判断会永远 return，导致联动光标无法居中。
-        if let li = selectedIndex, li < sortedData.count, sortedData[li].date == date { return }
+        if !force, let li = selectedIndex, li < sortedData.count, sortedData[li].date == date { return }
         guard let date, let idx = linkedTargetIndex(for: date) else {
             // 来源光标消失 → 本次联动会话结束，下次出现再居中
             linkCursorActive = false
@@ -927,7 +950,8 @@ extension KlineChartView {
         // 范围中心对准屏幕中心：目标 end = right + (need - span) / 2，再夹到合法区间
         let slack = need - span
         let targetEnd = min(maxEnd, max(need - 1, right + slack / 2))
-        let newOffset = max(0, maxEnd - targetEnd)
+        // 隐藏未来/训练态：右缘不得越过截断日期
+        let newOffset = max(minPanEndOffset, max(0, maxEnd - targetEnd))
         // 只在有变化时刷新，避免每次来源移动都无意义重算
         if Int(visibleCount.rounded()) != need || newOffset != endOffset {
             visibleCount = CGFloat(need)
@@ -939,9 +963,7 @@ extension KlineChartView {
 
     /// 联动接收态下，光标日期在本视图应定位到的 K 线索引：
     /// - 本视图周期**严格大于**来源周期（复盘态，如周→季）：取「**包含该日期的那根大周期 K 线**」
-    ///   （containingIndex）——大周期 K 线日期是区间起始日，6/3 属于 Q2 就必须落在 Q2，
-    ///   不能用几何最近（6/3 距 7/1 仅 28 天、距 4/1 有 63 天，最近匹配会错误跳到 Q3，
-    ///   导致合成区间为空而回退显示真实完整季 K 线）；
+    ///   （containingIndex）——大周期 K 线 date 为周期末（通达信口径），6/3 属于 Q2 就必须落在 Q2；
     /// - 同周期（含跨标的）：保持"时间最近交易日"语义（nearestIndex），兼容一方停牌无当根 K 线。
     func linkedTargetIndex(for date: Int) -> Int? {
         self.period.granularityRank > linkSync.sourcePeriod.granularityRank
@@ -949,24 +971,27 @@ extension KlineChartView {
             : nearestIndex(to: date)
     }
 
-    /// 「所属周期」匹配：最后一个起始日 date <= target 的 K 线下标——
-    /// 即 target 落在该 K 线代表的周期区间内（季线存起始日 4/1，则 4/1~6/30 任意日期都归这根）。
-    /// target 早于数据中第一根 K 线时回退到第一根（与 nearestIndex 的边界兜底一致）。
+    /// 「所属周期」匹配：找到周期区间包含 target 的 K 线下标。
+    /// 通达信口径下 K 线 date 为周期末（周线周五、月/季/年期末最后交易日）：
+    /// 先二分找第一个 date >= target 的 K 线（其周期末 >= target），若其周期起始日 <= target 即命中；
+    /// 停牌造成周期空档时回退到前一根；target 早于首根周期起始日回退到首根。
     func containingIndex(to target: Int) -> Int? {
         guard !sortedData.isEmpty else { return nil }
         var lo = 0
         var hi = sortedData.count - 1
-        var ans = 0
-        var found = false
+        var ans = sortedData.count - 1
         while lo <= hi {
             let mid = (lo + hi) / 2
-            if sortedData[mid].date <= target {
-                ans = mid; found = true; lo = mid + 1
-            } else {
+            if sortedData[mid].date >= target {
+                ans = mid
                 hi = mid - 1
+            } else {
+                lo = mid + 1
             }
         }
-        return found ? ans : 0
+        let (start, _) = KlinePeriod.periodDateRange(period, date: sortedData[ans].date)
+        if start <= target { return ans }
+        return ans > 0 ? ans - 1 : ans
     }
 
     /// 找到日期与 target 最接近的 K 线索引（日/周视图跨周期联动用）。

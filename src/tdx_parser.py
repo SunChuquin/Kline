@@ -1489,7 +1489,8 @@ class TDXDataGenerator:
     def _aggregate_rows(self, meta_id, bars, init_states):
         """周期聚合核心：bars = [(date, open, high, low, close, vol, amo), ...]
         返回 [daily_rows, weekly_rows, monthly_rows, quarterly_rows, yearly_rows]。
-        周期 bar 的 date = 该周期首个交易日；open=首日开、high=max、low=min、close=末日收、vol/amo 累加。"""
+        周期 bar 的 date = 该周期**最后一个交易日**（通达信口径：周线取周内最后交易日/通常周五，
+        月/季/年取期末最后交易日）；open=首日开、high=max、low=min、close=末日收、vol/amo 累加。"""
         daily_rows = []
         periods = ['weekly', 'monthly', 'quarterly', 'yearly']
         state = {}
@@ -1509,6 +1510,9 @@ class TDXDataGenerator:
                     state[p][0] = key
                 else:
                     cur = groups[key]
+                    # 通达信口径：周期 bar 的日期取该周期最后一个交易日
+                    if row[1] > cur[1]:
+                        cur[1] = row[1]
                     cur[3] = max(cur[3], row[3])
                     cur[4] = min(cur[4], row[4])
                     cur[5] = row[5]
@@ -1757,10 +1761,13 @@ class TDXDataGenerator:
                     close = bars[-1][4]
                     vol = last_vol + sum(x[5] for x in bars)
                     amo = last_amo + sum(x[6] for x in bars)
+                    # 通达信口径：周期 bar 日期推进到该周期最后一个交易日
+                    new_date = max(last_date, bars[-1][0])
                     mc.execute(
-                        f"UPDATE {p} SET high=?, low=?, close=?, vol=?, amo=? "
+                        f"UPDATE {p} SET date=?, high=?, low=?, close=?, vol=?, amo=? "
                         f"WHERE meta_id=? AND date=?",
-                        (hi, lo, close, vol, amo, meta_id, last_date))
+                        (new_date, hi, lo, close, vol, amo, meta_id, last_date))
+                    last_date = new_date
                     last_high, last_low, last_close, last_vol, last_amo = hi, lo, close, vol, amo
                 elif k > last_key:
                     first = bars[0]
@@ -1769,12 +1776,14 @@ class TDXDataGenerator:
                     close = bars[-1][4]
                     vol = sum(x[5] for x in bars)
                     amo = sum(x[6] for x in bars)
+                    # 新周期 bar 日期同样取该周期最后一个交易日
+                    end_date = bars[-1][0]
                     mc.execute(
                         f"INSERT INTO {p} (meta_id, date, open, high, low, close, vol, amo) "
                         f"VALUES (?,?,?,?,?,?,?,?)",
-                        (meta_id, first[0], first[1], hi, lo, close, vol, amo))
+                        (meta_id, end_date, first[1], hi, lo, close, vol, amo))
                     last_date, last_open, last_high, last_low, last_close, last_vol, last_amo = (
-                        first[0], first[1], hi, lo, close, vol, amo)
+                        end_date, first[1], hi, lo, close, vol, amo)
                     last_key = k
                 else:
                     return False

@@ -36,6 +36,8 @@ struct LinkedKlineTile: View {
     var trainingMaxDate: Int? = nil
     /// 隐藏未来数据时的右缘截断日期（光标联动「隐藏未来」开关；训练态优先）
     var futureHideMaxDate: Int? = nil
+    /// 自动播放期间隐藏所有联动光标（暂停后恢复显示）
+    var hideLinkedCursors: Bool = false
     /// 训练态买卖信号标记（key = 训练日 YYYYMMDD）：透传给内部 K 线图，
     /// 由图表按本格自身周期做区间聚合后绘制 B/S/T，保证多图各周期视图同样可见
     var trainingSignalMarks: [Int: TrainSignalMark] = [:]
@@ -341,6 +343,8 @@ struct LinkedKlineTile: View {
                        isolatedSubs: true, isLinkedTile: true, linkAutoCenter: linkAutoCenter,
                        cursorLinkEnabled: cursorLinkEnabled,
                        cursorClearToken: cursorClearToken,
+                       hideLinkedCursors: hideLinkedCursors,
+                       isTrainingMode: trainingMaxDate != nil,
                        // 联动复盘：本视图标的 metaID，供大周期视图用本标的来源周期数据合成"形成中K线"
                        linkedMetaID: view.metaID,
                        // 联动：时间轴上一行 + 时间轴 pinned 覆盖 都不显示"额"（成交额）
