@@ -157,7 +157,7 @@ struct LocalUpdateView: View {
             statusRow(title: oneClickTitle,
                       enabled: oneClickTappable,
                       action: onOneClickRowTap) {
-                remoteStateIcon(oneClickState, percent: oneClickPercent)
+                remoteStateIcon(oneClickDisplayState, percent: oneClickDisplayPercent)
             }
         }
     }
@@ -313,6 +313,27 @@ struct LocalUpdateView: View {
         case .checking, .downloading: return true
         default: return false
         }
+    }
+
+    /// 一键更新行的图标状态：主库/缓存任一行红叉 → 红叉；两者都绿勾 → 绿勾；
+    /// 任一行进行中 → 跟随其进行中/进度；自身执行一键更新时按自身阶段/进度显示。
+    private var oneClickDisplayState: RemoteState {
+        if oneClickBusy { return oneClickState }
+        if mainDBState == .outdated || mainDBState == .failed
+            || cacheState == .outdated || cacheState == .failed {
+            return .outdated
+        }
+        if mainDBState == .downloading || cacheState == .downloading { return .downloading }
+        if mainDBState == .checking || cacheState == .checking { return .checking }
+        if mainDBState == .latest && cacheState == .latest { return .latest }
+        return .idle
+    }
+
+    private var oneClickDisplayPercent: Int {
+        if oneClickBusy { return oneClickPercent }
+        if mainDBState == .downloading { return mainDBDownloadPercent }
+        if cacheState == .downloading { return cacheDownloadPercent }
+        return 0
     }
 
     private var oneClickTappable: Bool {
@@ -552,6 +573,8 @@ struct LocalUpdateView: View {
 
     private func onMainDBRowTap() {
         guard !oneClickBusy else { return }
+        oneClickState = .idle
+        oneClickErrorMessage = nil
         switch mainDBState {
         case .idle, .latest, .failed: checkMainDBUpdate()
         case .outdated:               startMainDBUpdate()
@@ -630,6 +653,7 @@ struct LocalUpdateView: View {
             DispatchQueue.main.async {
                 switch result {
                 case .failure(let msg):
+                    self.mainDBState = .failed
                     self.oneClickState = .failed
                     self.oneClickErrorMessage = msg
                     DebugLogger.shared.log("一键更新：检查主库失败：\(msg)")
@@ -725,6 +749,8 @@ struct LocalUpdateView: View {
 
     private func onCacheRowTap() {
         guard !oneClickBusy else { return }
+        oneClickState = .idle
+        oneClickErrorMessage = nil
         switch cacheState {
         case .idle, .latest, .failed: checkCacheUpdate()
         case .outdated:               startCacheUpdate()
