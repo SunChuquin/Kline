@@ -698,12 +698,47 @@ final class DualLinkSync: ObservableObject {
     /// 产生当前 cursorDate 的「来源窗口期」：由来源视图在 publish 时写入。
     /// 更小周期视图据此用两根竖轴框出来源周期K线覆盖的时间范围（无需十字光标）。
     var sourcePeriod: KlinePeriod = .weekly
+    /// 来源视图的完整日期序列（升序，YYYYMMDD）：自动播放据此按「光标所在视图的周期」逐根推进。
+    /// 由来源视图 publishLinkCursor 时写入；非 @Published（避免每次光标移动触发整页重绘）。
+    var sourceDates: [Int] = []
     @Published var sourceRange: (Int, Int)? = nil
     /// 当前联动光标会话的来源视图下标（= 发起视图的 KlineChartView.selfIndex）。
     /// 只有来源视图「再点一下」能取消整组联动光标；非来源小周期视图据此放置纯本地
     /// 「第二个十字光标」（不发布、不联动），非来源大周期/同周期视图据此忽略点击与拖动。
     /// cursorDate 被清空（取消/开关联动/开「边」/钻取/退出）时随之一并置 nil。
     var sourceID: Int? = nil
+}
+
+/// 光标联动自动播放定时器控制器：主线程 RunLoop common 模式（拖动/滚动期间也能继续 tick）
+final class LinkedPlaybackController: ObservableObject {
+    @Published private(set) var isPlaying = false
+    private var timer: Timer?
+    /// 每次 tick 回调（由 KlineDetailView 注入推进逻辑）
+    var onTick: (() -> Void)?
+
+    func start(interval: TimeInterval) {
+        stop()
+        isPlaying = true
+        let t = Timer(timeInterval: max(0.05, interval), repeats: true) { [weak self] _ in
+            self?.onTick?()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if isPlaying { isPlaying = false }
+    }
+
+    /// 播放中切换速度档位：按新间隔重启定时器（暂停状态不启动）
+    func restart(interval: TimeInterval) {
+        guard isPlaying else { return }
+        start(interval: interval)
+    }
+
+    deinit { timer?.invalidate() }
 }
 
 /// 信息栏「主图指标名称按钮」桥接：图表把按钮标题（如"周线: MA"）与点击行为
@@ -796,6 +831,25 @@ struct KlineDetailView: View {
     /// 联动模式下的「光标联动开关」：关闭(灰)→ 各视图光标独立；开启(蓝)→ 任一视图的光标
     /// 按日期同步到所有视图；切换时自动清除屏幕上所有十字光标。
     @State private var cursorLinkEnabled = false
+    /// 光标联动自动播放控制器（速度档位持久化；开始需屏幕已有光标，按光标所在视图周期推进）
+    @StateObject private var linkedPlayback = LinkedPlaybackController()
+    /// 隐藏未来数据（不看未来）：开启后各视图右缘截断到当前光标日期并右对齐，像最新数据一样铺满
+    @State private var hideFutureData = false
+    /// 传给 tile 的未来截断日期（仅隐藏未来开启且有光标时非 nil；光标清除时恢复 nil）
+    @State private var futureHideDate: Int? = nil
+    /// 当前是否存在联动光标（驱动开始/隐藏按钮可用状态；只在 nil↔非nil 切换时触发重绘）
+    @State private var hasLinkCursor = false
+    /// 自动播放速度档位下标（持久化到 UserDefaults；默认 1x）
+    @State private var linkedPlaySpeedIndex: Int = {
+        let v = UserDefaults.standard.object(forKey: "kline.linked.playbackSpeedIndex") as? Int
+        return min(max(v ?? 1, 0), 3)
+    }()
+
+    /// 自动播放速度档位：label 显示在按钮上，interval 为每根 K 线推进间隔（秒）
+    private static let linkedPlaySpeedOptions: [(label: String, interval: TimeInterval)] = [
+        ("0.5x", 2.0), ("1x", 1.0), ("2x", 0.5), ("4x", 0.25)
+    ]
+    private static let linkedPlaySpeedKey = "kline.linked.playbackSpeedIndex"
     /// 「多周期联动范围框」模式开关：开启后所有视图显示可编辑的共享范围框；
     /// 与 cursorLinkEnabled 互斥（两种模式不能同时开启）。
     @State private var rangeLinkEnabled = false
@@ -1100,6 +1154,7 @@ struct KlineDetailView: View {
         // 分隔线覆盖层/设置面板/图表内部布局均按新高度自适应
         .ignoresSafeArea(.container, edges: .bottom)
         .onAppear {
+            linkedPlayback.onTick = { advanceLinkedPlayback() }
             // 副图整体手势：卡片切换仅限当前分组导航列表内
             cardSwitch.canMove = { dir in
                 !draftSession.isActive && !trainingActive && detailRouter.canMovePage(dir)
@@ -1171,9 +1226,31 @@ struct KlineDetailView: View {
             accessoryShowToken += 1   // 作废在途的「1 秒后显示」，否则返回列表页后按钮会自己冒出来
             FloatingAccessoryCoordinator.shared.setDetailViewLoaded(false)
             cardSwitch.reset()
+            linkedPlayback.stop()
             // 页面被外部关闭时兜底回退未提交的试算草稿，避免配置/草稿缓存孤立
             if draftSession.isActive && !draftSession.isCommitting {
                 draftSession.cancelAndRollback()
+            }
+        }
+        // 联动光标变化：同步按钮可用状态；隐藏未来开启时把截断日期跟随光标推进；
+        // 光标被清除（取消/关闭联动/退出）时停止播放并恢复显示未来数据。
+        .onReceive(linkSync.$cursorDate) { date in
+            let has = date != nil
+            if has != hasLinkCursor { hasLinkCursor = has }
+            if hideFutureData { futureHideDate = date }
+            if date == nil {
+                linkedPlayback.stop()
+                if hideFutureData {
+                    hideFutureData = false
+                    futureHideDate = nil
+                }
+            }
+        }
+        .onChange(of: cursorLinkEnabled) { on in
+            if !on {
+                linkedPlayback.stop()
+                hideFutureData = false
+                futureHideDate = nil
             }
         }
         .onChange(of: draftSession.isActive) { active in
@@ -1461,6 +1538,46 @@ struct KlineDetailView: View {
     /// 联动时整体 + 内部所有按钮高度压缩到 22pt（与信息栏一致），单视图保持原 34pt 尺寸
     /// - Parameter compactWidth: 页面可用宽 < 600（手机竖屏）。训练态此时徽标**独立成行**
     ///   （见 body 注释），不挤在工具栏行内；横屏（宽 ≥ 600）徽标仍排在名称代码右侧
+    // MARK: - 光标联动自动播放 / 隐藏未来数据
+
+    /// 切换速度档位并持久化；播放中按新间隔重启定时器
+    private func cycleLinkedPlaySpeed() {
+        linkedPlaySpeedIndex = (linkedPlaySpeedIndex + 1) % Self.linkedPlaySpeedOptions.count
+        UserDefaults.standard.set(linkedPlaySpeedIndex, forKey: Self.linkedPlaySpeedKey)
+        linkedPlayback.restart(interval: Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].interval)
+    }
+
+    /// 开始/暂停自动播放：开始前必须已有屏幕光标（可在任意视图，不要求最左侧）
+    private func toggleLinkedPlayback() {
+        if linkedPlayback.isPlaying {
+            linkedPlayback.stop()
+            return
+        }
+        guard cursorLinkEnabled, linkSync.cursorDate != nil else { return }
+        linkedPlayback.start(interval: Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].interval)
+    }
+
+    /// 切换隐藏/显示未来数据：隐藏以当前光标日期为右缘，无光标时不可用
+    private func toggleHideFutureData() {
+        guard cursorLinkEnabled, linkSync.cursorDate != nil else { return }
+        hideFutureData.toggle()
+        futureHideDate = hideFutureData ? linkSync.cursorDate : nil
+    }
+
+    /// 播放 tick：按来源视图（光标所在视图）的日期序列推进到下一根；到末尾自动暂停
+    private func advanceLinkedPlayback() {
+        guard cursorLinkEnabled, let cur = linkSync.cursorDate else {
+            linkedPlayback.stop()
+            return
+        }
+        let dates = linkSync.sourceDates
+        guard let i = dates.firstIndex(of: cur), i + 1 < dates.count else {
+            linkedPlayback.stop()
+            return
+        }
+        linkSync.cursorDate = dates[i + 1]
+    }
+
     private func toolbarRow(compactWidth: Bool) -> some View {
         let compact = effectiveDual          // 联动（非钻取）：压缩到 22pt，和信息栏等高
         // 光标联动模式开启时：隐藏左右两侧其余 6 个按钮（边/图钉、范围框、镜像、设置、快捷交易、试算），
@@ -1634,6 +1751,46 @@ struct KlineDetailView: View {
                 pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW,
                                  canPin: chartHasCursor)
             }
+            }
+
+            // 光标联动模式专属按钮组（速度档位 / 开始暂停 / 隐藏未来数据）：
+            // 仅 cursorLinkOnly（联动 + 光标联动开启）时显示，位于光标联动按钮左侧；
+            // 光标联动按钮保持最右，与之前「贴到最右侧图标按钮位置」一致。
+            if cursorLinkOnly {
+                // 自动播放速度档位：点击循环切换（0.5x / 1x / 2x / 4x），持久化到 UserDefaults
+                Button(action: cycleLinkedPlaySpeed) {
+                    Text(Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].label)
+                        .font(.system(size: compact ? 10 : 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(AppColors.textSecondary)
+                        .frame(width: normW + (compact ? 4 : 6), height: btnH)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("自动播放速度 \(Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].label)")
+
+                // 开始 / 暂停：无光标时禁用（需先在任意视图点出光标）
+                Button(action: toggleLinkedPlayback) {
+                    Image(systemName: linkedPlayback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: iconSize, weight: .bold))
+                        .foregroundColor(linkedPlayback.isPlaying ? AppColors.accent : AppColors.textSecondary)
+                        .frame(width: normW, height: btnH)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!linkedPlayback.isPlaying && !hasLinkCursor)
+                .accessibilityLabel(linkedPlayback.isPlaying ? "暂停自动播放" : "开始自动播放")
+
+                // 隐藏 / 显示未来数据：隐藏时各视图右缘截断到当前光标日期并右对齐（像最新数据一样）
+                Button(action: toggleHideFutureData) {
+                    Image(systemName: hideFutureData ? "eye.slash" : "eye")
+                        .font(.system(size: iconSize, weight: .bold))
+                        .foregroundColor(hideFutureData ? AppColors.accent : AppColors.textSecondary)
+                        .frame(width: normW, height: btnH)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasLinkCursor)
+                .accessibilityLabel(hideFutureData ? "显示未来数据" : "隐藏未来数据")
             }
 
             // 联动按钮（personalhotspot）：
@@ -2177,6 +2334,8 @@ struct KlineDetailView: View {
                         sharedLinkSync: linkSync,
                         // 训练态：各格右缘同样钳制到「日期 ≤ 训练日」的最后一根
                         trainingMaxDate: trainingMaxDateValue,
+                        // 隐藏未来数据：各格右缘截断到当前光标日期并右对齐（训练态优先）
+                        futureHideMaxDate: futureHideDate,
                         // 训练态：各格主图同样绘制 B/S/T 信号标记（图表内部按本格周期做区间聚合）
                         trainingSignalMarks: trainingActive ? trainer.signalMarks : [:],
                         // 训练态：各格主图同样画出训练起始日竖轴（图表内部按本格周期聚合）

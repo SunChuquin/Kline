@@ -847,6 +847,8 @@ extension KlineChartView {
         if let index, index < sortedData.count { date = sortedData[index].date } else { date = nil }
         // 记录来源周期与范围：更小周期的联动视图据此用双竖轴框出来源K线覆盖的时间范围
         linkSync.sourcePeriod = self.period
+        // 来源视图的完整日期序列：自动播放按光标所在视图的周期逐根推进
+        linkSync.sourceDates = date == nil ? [] : sortedData.map(\.date)
         linkSync.sourceRange = date.map { KlinePeriod.periodDateRange(self.period, date: $0) }
         // 记录来源视图身份：非来源小周期视图据此放置本地第二光标、大周期/同周期视图据此忽略手势；
         // 来源视图「再点一下」发布 nil（取消整组联动）时同步清空
@@ -900,7 +902,9 @@ extension KlineChartView {
         // 被联动视图始终居中显示联动光标：每次联动更新都滚动窗口让该K线居中。
         let half = count / 2
         let targetEnd = min(sortedData.count - 1, max(count - 1, idx + half))
-        let newOffset = max(0, (sortedData.count - 1) - targetEnd)
+        // 训练态 / 隐藏未来数据：右缘必须钉在截断日期（minPanEndOffset = maxEndOffset），
+        // 不能按居中把右缘推到光标左侧，否则光标会落到可见窗口外。
+        let newOffset = max(minPanEndOffset, max(0, (sortedData.count - 1) - targetEnd))
         if newOffset != endOffset {
             endOffset = newOffset
             refreshCurves()

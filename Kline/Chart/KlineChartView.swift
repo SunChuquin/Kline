@@ -952,8 +952,12 @@ struct KlineChartView: View {
         // ⚠️ 这里**不重载任何数据**：训练日的推进只等价于「窗口右移一根」，右缘那根的「形成中」形态
         // 由 trainingFormingBar 单点合成 + as-of 指标点重算跟随（与非训练态手拖主图同一条廉价路径），
         // 因此不会出现"整屏白屏转圈 / 图表重建"的闪烁。
-        .onChange(of: trainingMaxDate) { _ in
-            guard trainingMaxDate != nil else { return }
+        .onChange(of: trainingMaxDate) { newValue in
+            guard newValue != nil else {
+                // 隐藏未来 / 训练结束：恢复显示完整数据（回到最新）
+                endOffset = 0
+                return
+            }
             ensureTrainingSourceBars()
             if maxEndIndexUpperBound > endIndex { endOffset = maxEndOffset }
         }
