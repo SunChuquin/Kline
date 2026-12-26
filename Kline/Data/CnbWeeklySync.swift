@@ -97,6 +97,7 @@ nonisolated enum CnbWeeklySync {
 
     static let appliedTradeDateKey = "kline.cnbweekly.appliedTradeDate"
     static let appliedGeneratedAtKey = "kline.cnbweekly.appliedGeneratedAt"
+    static let appliedOriginalSHA256Key = "kline.cnbweekly.appliedOriginalSHA256"
 
     private static let workQueue = DispatchQueue(label: "com.sunck.kline.cnb.weekly.sync",
                                                  qos: .userInitiated)
@@ -104,6 +105,8 @@ nonisolated enum CnbWeeklySync {
     nonisolated struct LocalState: Sendable {
         let tradeDate: Int
         let storedTradeDate: Int
+        let storedGeneratedAt: Int
+        let storedOriginalSHA256: String?
         let metaMaxLastDate: Int
         let metaCount: Int
         let dbBytes: Int64
@@ -157,10 +160,29 @@ nonisolated enum CnbWeeklySync {
         }
 
         let stored = UserDefaults.standard.integer(forKey: appliedTradeDateKey)
+        let storedGeneratedAt = UserDefaults.standard.integer(forKey: appliedGeneratedAtKey)
+        let storedSHA = UserDefaults.standard.string(forKey: appliedOriginalSHA256Key)
         let tradeDate = max(stored, maxLastDate)
         return LocalState(tradeDate: tradeDate, storedTradeDate: stored,
+                          storedGeneratedAt: storedGeneratedAt,
+                          storedOriginalSHA256: storedSHA,
                           metaMaxLastDate: maxLastDate, metaCount: metaCount,
                           dbBytes: size, path: path)
+    }
+
+    /// 远程主库是否比本地新：除交易日外，同一交易日被重新生成/强推（内容指纹或生成时间变化）也视为有更新。
+    static func isRemoteNewer(_ m: CnbWeeklyManifest, than local: LocalState?) -> Bool {
+        guard let local else { return true }
+        if m.tradeDate != local.tradeDate { return m.tradeDate > local.tradeDate }
+        let remoteSHA = m.db.originalSHA256.lowercased()
+        if let localSHA = local.storedOriginalSHA256?.lowercased(), !localSHA.isEmpty, !remoteSHA.isEmpty {
+            return remoteSHA != localSHA
+        }
+        if let remoteGen = m.generatedAt, local.storedGeneratedAt > 0 {
+            return remoteGen > local.storedGeneratedAt
+        }
+        // 本地从未记录过指纹/生成时间：同交易日时保守提示一次更新，拉取后即可建立基线
+        return m.generatedAt != nil || !remoteSHA.isEmpty
     }
 
     // MARK: - 清单拉取与校验
@@ -484,6 +506,7 @@ nonisolated enum CnbWeeklySync {
                 if let g = m.generatedAt {
                     UserDefaults.standard.set(g, forKey: appliedGeneratedAtKey)
                 }
+                UserDefaults.standard.set(m.db.originalSHA256.lowercased(), forKey: appliedOriginalSHA256Key)
                 postLog(log, "新主库已重开并重载 meta：\(metaCount) 只；旧主库备份为 Documents/tdx.db.bak")
 
                 // 1) 各 Store 按 file / code 重译或重锚（主库全量重建可能导致 meta.id 重排）

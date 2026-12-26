@@ -71,6 +71,7 @@ struct LocalUpdateView: View {
     @State private var mainDBState: RemoteState = .idle
     @State private var mainDBRemoteTradeDate: Int? = nil
     @State private var mainDBLocalTradeDate: Int = 0
+    @State private var mainDBContentOnlyUpdate: Bool = false
     @State private var mainDBDownloadPercent: Int = 0
     @State private var mainDBManifest: CnbWeeklyManifest? = nil
 
@@ -269,6 +270,9 @@ struct LocalUpdateView: View {
     private var mainDBTitle: String {
         let latest = mainDBRemoteTradeDate.map { "\($0)" } ?? "远程未知"
         let current = mainDBLocalTradeDate > 0 ? "\(mainDBLocalTradeDate)" : "未知"
+        if mainDBContentOnlyUpdate && mainDBState == .outdated {
+            return "更新主库（最新 \(latest) 当前 \(current) · 内容有更新）"
+        }
         return "更新主库（最新 \(latest) 当前 \(current)）"
     }
 
@@ -570,9 +574,13 @@ struct LocalUpdateView: View {
                     self.mainDBState = .failed
                     DebugLogger.shared.log("检查主库更新失败：\(msg)")
                 case .success(let m):
+                    let local = CnbWeeklySync.readLocalState()
+                    let needsUpdate = CnbWeeklySync.isRemoteNewer(m, than: local)
                     self.mainDBManifest = m
                     self.mainDBRemoteTradeDate = m.tradeDate
-                    self.mainDBState = m.tradeDate > self.mainDBLocalTradeDate ? .outdated : .latest
+                    self.mainDBLocalTradeDate = local?.tradeDate ?? 0
+                    self.mainDBContentOnlyUpdate = needsUpdate && (local?.tradeDate == m.tradeDate)
+                    self.mainDBState = needsUpdate ? .outdated : .latest
                 }
             }
         }
@@ -626,9 +634,12 @@ struct LocalUpdateView: View {
                     self.oneClickErrorMessage = msg
                     DebugLogger.shared.log("一键更新：检查主库失败：\(msg)")
                 case .success(let m):
+                    let local = CnbWeeklySync.readLocalState()
+                    let needsMain = CnbWeeklySync.isRemoteNewer(m, than: local)
                     self.mainDBManifest = m
                     self.mainDBRemoteTradeDate = m.tradeDate
-                    let needsMain = m.tradeDate > self.mainDBLocalTradeDate
+                    self.mainDBLocalTradeDate = local?.tradeDate ?? 0
+                    self.mainDBContentOnlyUpdate = needsMain && (local?.tradeDate == m.tradeDate)
                     self.mainDBState = needsMain ? .outdated : .latest
                     if needsMain {
                         self.oneClickState = .downloading
