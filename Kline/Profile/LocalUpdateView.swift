@@ -668,7 +668,8 @@ struct LocalUpdateView: View {
                     if needsMain {
                         self.oneClickState = .downloading
                         self.startMainDBUpdate(onProgress: { fraction in
-                            self.oneClickState = .downloading
+                            // 进度回调是异步派发，可能晚于完成回调到达；仅更新进度，不覆盖最终状态
+                            guard self.oneClickState == .downloading else { return }
                             self.oneClickPercent = min(100, max(0, Int((fraction * 100).rounded())))
                         }, completion: { ok in
                             if ok {
@@ -722,7 +723,8 @@ struct LocalUpdateView: View {
                         self.oneClickState = .downloading
                         self.oneClickPercent = 0
                         self.startCacheUpdate(onProgress: { fraction in
-                            self.oneClickState = .downloading
+                            // 进度回调是异步派发，可能晚于完成回调到达；仅更新进度，不覆盖最终状态
+                            guard self.oneClickState == .downloading else { return }
                             self.oneClickPercent = min(100, max(0, Int((fraction * 100).rounded())))
                         }, completion: { ok, err in
                             if ok {
