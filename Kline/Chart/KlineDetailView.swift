@@ -468,6 +468,9 @@ private struct KlineNeighborCard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppColors.pageBackground)
+        // 邻卡内部指标信息栏（fixedSize 横向内容）可能超出单格宽度；裁剪掉溢出部分，
+        // 避免点击切换预览时看到最右侧视图图例溢出到相邻页/屏幕的内容。
+        .clipped()
         .allowsHitTesting(false)
         // 注意：不要在这里加 .drawingGroup()。
         // 实测 iPad mini 4（A8 / iOS 15）上 Canvas 放进 drawingGroup 后，主图与部分副图
@@ -562,6 +565,7 @@ private struct KlineNeighborCard: View {
                                         onCursorChange: { _ in },
                                         pinEnabled: .constant(false))
                             .frame(width: cellW, height: geo.size.height, alignment: .topLeading)
+                            .clipped()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -618,6 +622,7 @@ private struct KlineNeighborSingleChart: View {
                                showSubTwoSearchButton: showSearchButton,
                                linkSync: dummyLinkSync,
                                initialVisibleCount: config.visibleCount(for: period))
+                    .clipped()
                     .allowsHitTesting(false)
             } else {
                 VStack(spacing: 12) {
