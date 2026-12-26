@@ -25,52 +25,17 @@ class DatabaseManager: ObservableObject {
     @Published var metaList: [MetaItem] = []
     @Published var errorMessage: String? = nil
 
-    /// 数据版本：仅当增量库（tdx_live.db）重载后**内容确实变化**时自增，
-    /// 供行情行缓存 / 条件单 / K 线图做热刷新（增量内容不变则不发信号）。
+    /// 数据版本：主库整库替换 / 数据截止日期变化后自增，供行情行缓存 / 条件单 / K 线图做热刷新。
     @Published private(set) var dataVersion = 0
-
-    /// metaID → file 映射（metaList 就绪时一次性建好），避免每次查询线性遍历上万条 metaList。
-    /// **键必须是 `file`**（如 `SH#600000`）：主库 `code` 有 55 处重复（指数与股票同码），`file` 3611/3611 唯一。
-    private let fileMapLock = NSLock()
-    private var fileByMetaId: [Int: String] = [:]
 
     /// metaList 首载重试次数与间隔（撞 WAL 恢复锁等瞬时竞争场景；含 busy_timeout 5s 兜底）
     private static let metaLoadMaxAttempts = 5
     private static let metaLoadRetryDelay: TimeInterval = 1.0
 
-    /// 已应用到 dataVersion 的增量库指纹（同一指纹不重复自增，防止重复发布）
-    private var appliedLiveFingerprint: String? = nil
-    /// 增量库热重载信号订阅
-    private var liveReloadCancellable: AnyCancellable?
-
     private init() {
         dbQueue.async { [weak self] in
             self?.loadDatabase()
         }
-        // 增量库热重载（内容确实变化）→ 数据版本自增，各处据 dataVersion 重查
-        liveReloadCancellable = LiveDataStore.shared.reloadPublisher
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] summary in
-                guard let self = self, summary.contentChanged else { return }
-                self.bumpDataVersion(summary: summary)
-            }
-    }
-
-    /// 数据版本自增（主线程）：增量库内容变化后由 liveReloadCancellable 触发。
-    /// 同指纹不重复自增 → 不会重复发布（项目教训：@Published 同值赋值也会发布）。
-    private func bumpDataVersion(summary: LiveReloadSummary) {
-        let key = summary.fingerprintAfter
-        guard appliedLiveFingerprint != key else { return }
-        guard isLoaded else {
-            // 主库 metaList 尚未就绪：此时合并本就查不到 code，等 isLoaded 后的预热读取新数据即可
-            DebugLogger.shared.log("[DB] 增量库已变化但主库未就绪，跳过 dataVersion 自增 fp=\(key)")
-            return
-        }
-        appliedLiveFingerprint = key
-        dataVersion += 1
-        // 底层行情数据整体更新 → 丢弃图表指标曲线缓存（否则指标仍是旧数据算出来的）
-        ChartCacheStore.shared.clearAll()
-        DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（增量库内容变化 · \(summary.reason) · 覆盖=\(summary.metaCountAfter)只 · 最新=\(summary.latestDateAfter) · fp=\(key)）")
     }
 
     /// 沙盒内可写数据库文件名（放在 Documents，可通过 Finder / 文件 App 单独替换更新，无需重装 App）
@@ -271,16 +236,6 @@ class DatabaseManager: ObservableObject {
         return succeeded ? (results, nil) : ([], lastError)
     }
 
-    /// 一次性建好 metaID → file 映射（增量库以 file 为键；避免每次查询线性遍历 metaList）
-    private func installFileMapLocked(_ results: [MetaItem]) {
-        var fileMap: [Int: String] = [:]
-        fileMap.reserveCapacity(results.count)
-        for item in results { fileMap[item.id] = item.file }
-        fileMapLock.lock()
-        fileByMetaId = fileMap
-        fileMapLock.unlock()
-    }
-
     func loadMetaList() {
         dbQueue.async { [weak self] in
             guard let self = self else { return }
@@ -293,7 +248,6 @@ class DatabaseManager: ObservableObject {
                 }
                 return
             }
-            self.installFileMapLocked(read.items)
             DispatchQueue.main.async {
                 self.metaList = read.items
                 self.isLoaded = true
@@ -387,7 +341,6 @@ class DatabaseManager: ObservableObject {
                 DispatchQueue.main.async { completion(.failure(msg)) }
                 return
             }
-            self.installFileMapLocked(read.items)
             let count = read.items.count
             DispatchQueue.main.async {
                 UserDefaults.standard.set(tradeDate, forKey: Self.mainDBBaselineKey)
@@ -566,51 +519,12 @@ class DatabaseManager: ObservableObject {
     }
 
     /// 通用：读取指定标的某张周期表的数据；字段与周线一致，表不存在时 prepare 失败返回空。
-    ///
-    /// **增量优先 + 主库补齐**（三处出口共用同一规则）：
-    /// 结果 = 增量库该 code 的全部行 ∪ 主库该 code 中「增量库里没有该 date」的行；
-    /// 同一 date 以增量库为准。
-    /// - Note: 不能简单按 `date < 增量最小 date` 切分主库——主库可能比增量库更新
-    ///   （例如云端同步中断几天后手动更新了主库），那样会把主库较新的K线丢掉，比不合并还差。
-    ///   故按 date 集合去重后再整体降序重排。
-    /// 增量库不可用 / 未覆盖该 code / 该表无增量行 → 走纯主库路径，结果与改动前完全一致。
+    /// 所有数据均来自主库 tdx.db；全局数据截止日期在 runBarsQuery 的 SQL 中直接过滤。
     private func fetchPeriodTable(metaId: Int, table: String) -> [KlineItem] {
-        let cutoff = DataCutoffStore.currentCutoffDate
-        if let live = liveSlice(metaId: metaId, table: table) {
-            let main: [KlineItem] = dbQueue.sync {
-                guard let db = db else { return [] }
-                return runBarsQuery(db: db, table: table, metaId: metaId, limit: nil)
-            }
-            let merged = merge(live: live, main: main)
-            guard let cutoff else { return merged }
-            return merged.filter { $0.date <= cutoff }
-        }
-        return dbQueue.sync {
+        dbQueue.sync {
             guard let db = db else { return [] }
             return runBarsQuery(db: db, table: table, metaId: metaId, limit: nil)
         }
-    }
-
-    /// 增量优先合并：主库剔除与增量库重复的 date，再按 date 降序整体重排
-    private func merge(live: LiveSlice, main: [KlineItem]) -> [KlineItem] {
-        guard !main.isEmpty else { return live.items }
-        let liveDates = Set(live.items.map { $0.date })
-        let rest = main.filter { !liveDates.contains($0.date) }
-        return (live.items + rest).sorted { $0.date > $1.date }
-    }
-
-    /// 增量库该 metaId 对应 file 在某周期表的切片；不可用 / 无 file 映射 / 该表无增量行 → nil
-    private func liveSlice(metaId: Int, table: String) -> LiveSlice? {
-        guard let file = fileForMetaId(metaId) else { return nil }
-        guard let slice = LiveDataStore.shared.slice(file: file, table: table), !slice.isEmpty else { return nil }
-        return slice
-    }
-
-    /// metaID → file（O(1) 字典查找，映射随 metaList 就绪时一次性建好）
-    private func fileForMetaId(_ metaId: Int) -> String? {
-        fileMapLock.lock()
-        defer { fileMapLock.unlock() }
-        return fileByMetaId[metaId]
     }
 
     /// 统一执行 K 线查询并组装结果（需已在 dbQueue 上）
@@ -658,7 +572,7 @@ class DatabaseManager: ObservableObject {
     }
 
     /// §11.42：预取 / 回测取数的**唯一入口**（按批引擎读）——一次引擎调用取 N 只标的的主库行，
-    /// 再逐只完成「增量优先 + 主库补齐」合并与截断（复用本类既有 `liveSlice` / `merge`，无第二真源）。
+    /// 再按需截断（数据截止日期在 SQL 层过滤）。
     ///
     /// 为什么按批：单只逐次调用每次约 12ms（前置 0.45 + 引擎 11.7 + 读回 0.45 的传输开销），
     /// 冷启动预取 3354 只 ≈ 40s；按批摊薄后整批降到秒级（口径与逐只读逐字一致）。
@@ -677,38 +591,20 @@ class DatabaseManager: ObservableObject {
                                    + "（禁止在主线程序等 Python）→ 返回空 table=\(table) n=\(requests.count)")
             return [:]
         }
-        // 逐只算主库读数上限：增量库会顶掉 live.items.count 行，多取这么多以保证合并后仍够 wanted 条
         let cutoff = DataCutoffStore.currentCutoffDate
-        var lives: [Int: LiveSlice] = [:]
-        var engineRequests: [(metaID: Int, limit: Int?)] = []
-        engineRequests.reserveCapacity(requests.count)
-        for r in requests {
-            let wanted = Swift.max(1, r.limit)
-            if let live = liveSlice(metaId: r.metaID, table: table) {
-                var visibleLive = live
-                if let cutoff { visibleLive.items = live.items.filter { $0.date <= cutoff } }
-                if !visibleLive.isEmpty { lives[r.metaID] = visibleLive }
-                engineRequests.append((r.metaID, wanted + visibleLive.items.count))
-            } else {
-                engineRequests.append((r.metaID, wanted))
-            }
+        let engineRequests: [(metaID: Int, limit: Int?)] = requests.map {
+            ($0.metaID, Swift.max(1, $0.limit))
         }
-
         let rowsByMeta = dbQueue.sync {
             Self.mainRowsViaEngineBatch(dbPath: Self.writableDBPath, table: table,
                                         requests: engineRequests, maxDate: cutoff)
         }
-
         var out: [Int: [KlineItem]] = [:]
         out.reserveCapacity(requests.count)
         for r in requests {
             let wanted = Swift.max(1, r.limit)
             let main = Self.klineItems(fromRows: rowsByMeta[r.metaID] ?? [])
-            if let live = lives[r.metaID] {
-                out[r.metaID] = Array(merge(live: live, main: main).prefix(wanted))
-            } else {
-                out[r.metaID] = Array(main.prefix(wanted))
-            }
+            out[r.metaID] = Array(main.prefix(wanted))
         }
         return out
     }

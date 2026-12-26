@@ -150,7 +150,6 @@ nonisolated enum DebugPerfSwitches {
     static let chain2Key = "kline.debug.perf.chain2RowNotify"
     static let chain3Key = "kline.debug.perf.chain3Snapshot"
     static let chain4Key = "kline.debug.perf.chain4EngineWarmup"
-    static let chain6Key = "kline.debug.perf.chain6LiveScan"
     /// 图表指标两段式预热开关（默认开启）：
     /// 开启 = 先算可见窗口+50根快速上屏，再后台全历史替换；
     /// 关闭 = 不做预热，打开图表直接一次计算完整历史（首屏更慢但一开始就最准）。
@@ -169,8 +168,6 @@ nonisolated enum DebugPerfSwitches {
     static var chain3SnapshotEnabled: Bool { flag(chain3Key) }
     /// 链路 4：启动引擎预热与未就绪首轮预取（关闭后跳过 tdx_eval 预热，且引擎就绪前不发起预取）
     static var chain4EngineWarmupEnabled: Bool { flag(chain4Key) }
-    /// 链路 6：增量库启动全量指纹与统计扫描（关闭后仅用 size/mtime 快速指纹并跳过统计查询）
-    static var chain6LiveScanEnabled: Bool { flag(chain6Key) }
     /// 图表指标两段式预热开关（默认开启）；关闭后图表直接一次全历史计算
     static var chartWarmupEnabled: Bool { flag(chartWarmupKey) }
 
@@ -200,10 +197,6 @@ final class DebugPerfConfigStore: ObservableObject {
         didSet { guard chain4EngineWarmupEnabled != oldValue else { return }
             DebugPerfSwitches.set(DebugPerfSwitches.chain4Key, chain4EngineWarmupEnabled) }
     }
-    @Published var chain6LiveScanEnabled: Bool {
-        didSet { guard chain6LiveScanEnabled != oldValue else { return }
-            DebugPerfSwitches.set(DebugPerfSwitches.chain6Key, chain6LiveScanEnabled) }
-    }
     @Published var chartWarmupEnabled: Bool {
         didSet { guard chartWarmupEnabled != oldValue else { return }
             DebugPerfSwitches.set(DebugPerfSwitches.chartWarmupKey, chartWarmupEnabled) }
@@ -214,7 +207,6 @@ final class DebugPerfConfigStore: ObservableObject {
         chain2RowNotifyEnabled = DebugPerfSwitches.chain2RowNotifyEnabled
         chain3SnapshotEnabled = DebugPerfSwitches.chain3SnapshotEnabled
         chain4EngineWarmupEnabled = DebugPerfSwitches.chain4EngineWarmupEnabled
-        chain6LiveScanEnabled = DebugPerfSwitches.chain6LiveScanEnabled
         chartWarmupEnabled = DebugPerfSwitches.chartWarmupEnabled
     }
 }

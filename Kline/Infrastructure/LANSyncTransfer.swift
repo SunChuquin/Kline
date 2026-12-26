@@ -27,7 +27,6 @@
 //                     保留本机组 id、本机没有的组名原样新增、未选组/notes/selectedGroupID/
 //                     schemaVersion 不动）→ 原子替换落盘。
 //    5. 完成后生效    本机生效：needsConfigReload 类 → 主线程 LANSyncReload.apply(scopes:)；
-//                     live → LiveDataStore.shared.notifyExternalWrite()；
 //                     main → needsRestart = true 并发 lansyncMainDBReplaced 通知
 //                     （主库整库替换沿用「启动时打开」语义）。
 //    6. 收尾          清理 Documents/Backups 旧备份（只保留最近 3 份）；
@@ -557,9 +556,6 @@ final class LANSyncTransfer: NSObject, ObservableObject {
             // apply(scopes:) 签名以 LANSyncSupport.swift 为准（[String]，取 rawValue）
             await MainActor.run { LANSyncReload.apply(scopes: configScopes.map(\.rawValue)) }
         }
-        if cats.contains(.live) {
-            await MainActor.run { LiveDataStore.shared.notifyExternalWrite() }
-        }
         if cats.contains(.main) {
             publishOnMain {
                 self.needsRestart = true
@@ -586,7 +582,6 @@ final class LANSyncTransfer: NSObject, ObservableObject {
         let skipped = plan.filter(\.skipped).map { $0.category.title }
         if !skipped.isEmpty { parts.append("对端无此内容：" + skipped.joined(separator: "、")) }
         let cats = plan.filter { !$0.files.isEmpty }.map(\.category)
-        if cats.contains(.live) { parts.append("增量库已热重载") }
         if cats.contains(.main) { parts.append("主库需重启 App 生效") }
         let summary = parts.joined(separator: "；")
         publishOnMain {

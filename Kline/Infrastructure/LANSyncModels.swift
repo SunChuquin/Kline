@@ -9,15 +9,14 @@
 
 import Foundation
 
-// MARK: - 同步内容分类（6 类）
+// MARK: - 同步内容分类（5 类）
 
-/// 联机同步的 6 类内容；rawValue 同时作为 /sync/status JSON 里 items[].key
+/// 联机同步的 5 类内容；rawValue 同时作为 /sync/status JSON 里 items[].key
 enum LANSyncCategory: String, CaseIterable, Identifiable {
     case favorites   // 自选 Documents/Favorites/favorites.json
     case sim         // 模拟交易 Documents/Simulation/sim.json
     case layouts     // 页面布局 Documents/Layouts/*.json
     case indicators  // 指标公式 indicator/<周期>/*.tdx + formula/picker/*.tdx + formula/strategy/*.tdx
-    case live        // 增量库 tdx_live.db(+manifest)
     case main        // 主库 tdx.db
 
     var id: String { rawValue }
@@ -28,7 +27,6 @@ enum LANSyncCategory: String, CaseIterable, Identifiable {
         case .sim: return "模拟交易"
         case .layouts: return "页面布局"
         case .indicators: return "指标公式"
-        case .live: return "增量库"
         case .main: return "主库"
         }
     }
@@ -39,7 +37,6 @@ enum LANSyncCategory: String, CaseIterable, Identifiable {
         case .sim: return "Documents/Simulation/sim.json"
         case .layouts: return "Documents/Layouts/*.json"
         case .indicators: return "indicator/ + formula/picker/ + formula/strategy/ (*.tdx)"
-        case .live: return "Documents/tdx_live.db (+manifest)"
         case .main: return "Documents/tdx.db（替换后需重启 App 生效）"
         }
     }
@@ -51,7 +48,7 @@ enum LANSyncCategory: String, CaseIterable, Identifiable {
     var needsConfigReload: Bool {
         switch self {
         case .favorites, .sim, .layouts, .indicators: return true
-        case .live, .main: return false
+        case .main: return false
         }
     }
 }

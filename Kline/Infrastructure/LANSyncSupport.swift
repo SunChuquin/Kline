@@ -113,9 +113,6 @@ enum LANSyncReload {
             case "indicators":
                 // 指标公式目录镜像后重载全部周期定义（复用既有入口，与自定义指标增删改同款）
                 SystemIndicatorStore.shared.reloadAllPeriods()
-            case "live":
-                // 增量库整文件替换 / 清空后：立即指纹检查，按需热重载（内容变了才发布）
-                LiveDataStore.shared.notifyExternalWrite()
             case "main":
                 // 主库整库替换不做热重载（SQLite 连接/内存缓存需重启重建）：
                 // 只发通知，由 App 弹「主库已替换，请重启」提示
@@ -161,7 +158,7 @@ enum LANSyncSupport {
     ///   解析失败 / 文件不存在 → nil（对端按旧契约只看到整类）
     /// - layouts：每个 json 文件一个子项（key=相对路径、name=去扩展名文件名、size=字节）
     /// - indicators：每个 tdx 文件一个子项（key=相对路径、name=去掉根目录后的相对路径、size=字节）
-    /// - sim / live / main：nil（保持整类语义）
+    /// - sim / main：nil（保持整类语义）
     private static func children(for category: LANSyncCategory,
                                  files: [LANSyncFileEntry],
                                  docs: URL) -> [LANSyncChild]? {
@@ -172,7 +169,7 @@ enum LANSyncSupport {
             return files.map { LANSyncChild(key: $0.path, name: displayBasename($0.path), size: $0.size, count: nil) }
         case .indicators:
             return files.map { LANSyncChild(key: $0.path, name: displayRelative($0.path), size: $0.size, count: nil) }
-        case .sim, .live, .main:
+        case .sim, .main:
             return nil
         }
     }
@@ -231,8 +228,6 @@ enum LANSyncSupport {
             out += dirEntries(docs: docs, dir: "formula/picker", ext: "tdx", recursive: false)
             out += dirEntries(docs: docs, dir: "formula/strategy", ext: "tdx", recursive: false)
             return out.sorted { $0.path < $1.path }
-        case .live:
-            return entries(docs: docs, rels: ["tdx_live.db", "tdx_live.manifest.json"])
         case .main:
             return entries(docs: docs, rels: ["tdx.db"])
         }

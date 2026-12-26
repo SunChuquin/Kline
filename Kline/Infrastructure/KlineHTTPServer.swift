@@ -441,14 +441,6 @@ final class KlineHTTPServer {
             }
         case ("POST", "/spawnroot-test"):
             handleSpawnRootTest(connection: connection)
-        case ("POST", "/sync/reload"):
-            // 增量库外部写入完成（USB / 局域网推送后）→ 立即做一次指纹检查并按需热刷新，
-            // 免去等下一次前台定时检查（默认 5 分钟）
-            DispatchQueue.main.async {
-                LiveDataStore.shared.notifyExternalWrite()
-            }
-            respond(connection, status: 200, contentType: "application/json",
-                    body: "{\"ok\":true,\"action\":\"reload\"}")
         case ("GET", "/sync/sha"):
             // ?path=<rel>：流式计算 Documents 内文件的 sha256（LAN 同步传输完整性核对用）
             // 读门禁：未暴露且无有效会话 → 403（取消暴露后内容元信息也不可读）
@@ -483,28 +475,11 @@ final class KlineHTTPServer {
             // 配置/指标热重载（门禁：token / 环回 / pipeline，见 allowSyncAction——USB 通道不依赖暴露）
             guard allowSyncAction(pairToken: pairToken, pipelineHeader: pipelineClient, connection: connection) else { return }
             handleSyncReloadConfig(body: body, connection: connection)
-        case ("POST", "/sync/live-reset"):
-            // 清空增量库（门禁：token / 环回 / pipeline，见 allowSyncAction）：
-            // PC 推送「沙盒无增量库 = 清空设备增量库」——关闭连接 → 删文件 → 热降级「仅主库」，无需重启
-            guard allowSyncAction(pairToken: pairToken, pipelineHeader: pipelineClient, connection: connection) else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { connection.cancel(); return }
-                LiveDataStore.shared.closeAndRemove { removed in
-                    let removedJSON = removed.map { "\"\(Self.jsonEsc($0))\"" }.joined(separator: ",")
-                    self.respond(connection, status: 200, contentType: "application/json",
-                                 body: "{\"ok\":true,\"removed\":[\(removedJSON)]}")
-                }
-            }
         case ("GET", "/sync/status"):
-            // 增量库当前状态（既有 PC 推送脚本是本端点的消费者，原字段绝不能动）；
-            // LAN 同步在解析结果上合并 device / items 两个新增键（旧消费者不受新增键影响）
+            // 设备信息 + 可同步内容清单（LAN 同步连接校验与清单获取）
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 var obj: [String: Any] = [:]
-                if let data = LiveDataStore.shared.currentStatusJSON().data(using: .utf8),
-                   let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                    obj = parsed
-                }
                 obj["device"] = [
                     "name": Self.deviceName(),
                     "appVersion": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
@@ -816,7 +791,7 @@ final class KlineHTTPServer {
         let dirs = (json["dirs"] as? [String]) ?? []
         // 白名单：与 LANSyncCategory 的可同步范围一致，防止借备份端点探测/搬运任意沙盒文件
         let allowedPathPrefixes = ["Favorites/", "Simulation/", "Layouts/"]
-        let allowedExactPaths: Set<String> = ["tdx.db", "tdx_live.db", "tdx_live.manifest.json"]
+        let allowedExactPaths: Set<String> = ["tdx.db"]
         let allowedDirs: Set<String> = ["indicator", "formula"]
         let pathsAllowed = paths.allSatisfy { rel in
             allowedExactPaths.contains(rel) || allowedPathPrefixes.contains { rel.hasPrefix($0) }

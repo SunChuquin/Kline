@@ -560,16 +560,6 @@ struct ProfileDetailView: View {
                                   subtitleFontSize: 12,
                                   accessibilityIdentifier: "profile.debug.perf.chain4.toggle")
                 insetDivider
-                SettingsToggleRow(title: "链路6 增量库扫描",
-                                  subtitle: "启动对 tdx_live.db 做整文件 SHA-256 与行数/日期区间统计；关闭后仅用文件大小/修改时间做快速指纹",
-                                  isOn: $debugPerfConfig.chain6LiveScanEnabled,
-                                  minHeight: 64,
-                                  horizontalPadding: 16,
-                                  verticalPadding: 12,
-                                  titleFontSize: 16,
-                                  subtitleFontSize: 12,
-                                  accessibilityIdentifier: "profile.debug.perf.chain6.toggle")
-                insetDivider
                 SettingsToggleRow(title: "图表指标预热（默认开启）",
                                   subtitle: "开启：打开图表先算可见窗口+50根快速上屏，再后台全历史替换；关闭：不做预热，打开图表直接一次计算完整历史（首屏更慢，但曲线一开始就最准）",
                                   isOn: $debugPerfConfig.chartWarmupEnabled,

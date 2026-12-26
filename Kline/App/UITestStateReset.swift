@@ -14,7 +14,7 @@
 //  「用户态」＝ UserDefaults（布局档位 / 图表配置 / 自选分组等）
 //            + `Documents/Layouts/*.json`（页面布局配置，含首页/自选/行情/模拟）
 //            + `Documents/**/*.json`（Simulation/sim.json 等各 Store 自建状态）
-//  **不动行情数据**（`Documents/tdx.db` / `tdx_live.db` —— 由 PC 生成、非用户态）。
+//  **不动行情数据**（`Documents/tdx.db` —— 由 PC 生成、非用户态）。
 //
 //  ⚠️ 新增一个「落盘到 Documents 的 Store」时，确认其目录是否已被下面的清理覆盖；
 //     仅新建 Layouts/Simulation 之外的**非 JSON** 状态目录时才需要补清理项。

@@ -5,7 +5,7 @@
 //  「K 线单人训练」持久化仓库：独立 sqlite 文件 `Documents/Training/training.db`，
 //  与会话 / 成交两张表。自持串行队列 + 连接，所有 sqlite 访问都在 `queue.sync` 上完成，
 //  写操作**就地落库、同步可见**（写完立即回读刷新 sessions），训练态与主库 / 增量库 / SimStore 完全隔离。
-//  参考 `LiveDataStore` 的连接与队列自管写法。
+//  自持独立串行队列与连接，避免与主库查询互相阻塞。
 //
 
 import Foundation

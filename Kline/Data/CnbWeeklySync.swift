@@ -8,7 +8,7 @@
 //  3) 校验压缩流整体 sha256 / 解压后大小与 original_sha256；
 //  4) 打开 staged 主库做 SQLite integrity_check + 必需表/列/行数校验；
 //  5) 回主线程原子替换 Documents/tdx.db（旧库备份 tdx.db.bak），重开并重载 metaList，
-//     刷新自选/模拟交易/训练/行情缓存（meta.id 重排时自动重锚），协调 tdx_live.db 叠加冲突；
+//     刷新自选/模拟交易/训练/行情缓存（meta.id 重排时自动重锚）；
 //  6) 统一自增 dataVersion 驱动全 App 热刷新。
 //
 
@@ -117,7 +117,6 @@ nonisolated enum CnbWeeklySync {
         let tradeDate: Int
         let metaCount: Int
         let elapsed: TimeInterval
-        let liveRemoved: Bool
     }
 
     private static var workDir: URL {
@@ -517,17 +516,14 @@ nonisolated enum CnbWeeklySync {
                 remapDetailRouter(metaList: DatabaseManager.shared.metaList)
                 postLog(log, "已刷新自选 / 模拟交易 / 训练 / 行情缓存（metaID 重排自动重锚）")
 
-                // 2) 增量库叠加冲突处理，再统一发 dataVersion 热刷新
-                reconcileLiveOverlay(manifest: m, log: log) { liveRemoved in
-                    DatabaseManager.shared.notifyMainDBContentChanged()
-                    let elapsed = Date().timeIntervalSince(startedAt)
-                    postProgress(progress, 1.0, "更新完成")
-                    postLog(log, String(format: "主库周更完成：交易日 %d · %d 只 · 耗时 %.1f 秒%@",
-                                        m.tradeDate, metaCount, elapsed,
-                                        liveRemoved ? " · 已清理旧增量库" : ""))
-                    completion(.success(UpdateSummary(tradeDate: m.tradeDate, metaCount: metaCount,
-                                                      elapsed: elapsed, liveRemoved: liveRemoved)))
-                }
+                // 2) 统一发 dataVersion 热刷新
+                DatabaseManager.shared.notifyMainDBContentChanged()
+                let elapsed = Date().timeIntervalSince(startedAt)
+                postProgress(progress, 1.0, "更新完成")
+                postLog(log, String(format: "主库周更完成：交易日 %d · %d 只 · 耗时 %.1f 秒",
+                                    m.tradeDate, metaCount, elapsed))
+                completion(.success(UpdateSummary(tradeDate: m.tradeDate, metaCount: metaCount,
+                                                  elapsed: elapsed)))
             }
         }
     }
@@ -546,33 +542,6 @@ nonisolated enum CnbWeeklySync {
         if let cur = router.item,
            let idx = router.navItems.firstIndex(where: { $0.file == cur.file }) {
             router.navIndex = idx
-        }
-    }
-
-    /// 增量库冲突处理：新主库已覆盖到 trade_date，旧增量库若最新日期未超过新主库则清理（否则旧值会覆盖新主库）；
-    /// 若增量库确实更新（最新日期 > 新主库交易日）则保留并继续按「live 覆盖 main」叠加。
-    @MainActor
-    private static func reconcileLiveOverlay(manifest m: CnbWeeklyManifest,
-                                             log: @escaping (String) -> Void,
-                                             done: @escaping (Bool) -> Void) {
-        guard LiveDataStore.shared.isAvailable else {
-            done(false)
-            return
-        }
-        let liveLatest = LiveDataStore.shared.status.latestDate
-        if liveLatest > m.tradeDate {
-            postLog(log, "增量库最新交易日 \(liveLatest) 晚于新主库 \(m.tradeDate)，保留增量库继续叠加")
-            done(false)
-            return
-        }
-        postLog(log, "增量库最新交易日 \(liveLatest <= 0 ? "未知" : String(liveLatest)) 未超过新主库 \(m.tradeDate)，清理旧增量库避免覆盖新主库")
-        LiveDataStore.shared.removeOverlayAfterMainDBReplaced { removed in
-            if removed.isEmpty {
-                postLog(log, "增量库无需清理")
-            } else {
-                postLog(log, "已清理增量库：\(removed.joined(separator: ", "))")
-            }
-            done(!removed.isEmpty)
         }
     }
 

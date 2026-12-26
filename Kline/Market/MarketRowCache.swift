@@ -460,20 +460,17 @@ final class MarketRowCache: ObservableObject {
         prefetch(metas: pending)
     }
 
-    /// 增量库内容变化（`DatabaseManager.dataVersion` 自增）→ 只对**受影响的行**重新预取。
-    /// - 受影响 = 增量库覆盖的 file 对应的行（行缓存是 file 维度热刷新的最小集合）；
-    /// - 增量库不可用/覆盖为空（含「删除增量库」回退场景）→ 全部已建行都受影响；
+    /// 数据版本变化（`DatabaseManager.dataVersion` 自增：主库整库替换 / 数据截止日期变化）
+    /// → 全部已建行重新预取。
     /// - 不清空 bars 再重取，避免整屏闪白：后台取完直接 setBars 覆盖。
     private func handleDataVersionChange() {
         guard db.isLoaded else { return }
-        let covered = LiveDataStore.shared.coveredFiles()
         let affected = rows.values.map { $0.meta }
-            .filter { covered.isEmpty || covered.contains($0.file) }
         // 基础数据变化 → 公式历史与迷你走势缓存失效（下次使用时按需重取）
         formulaHistory.removeAll()
         sparklineLoaded.removeAll()
         let tradingMetaIDs = SimStore.shared.positions(accountID: nil).map(\.metaID)
-        DebugLogger.shared.log("[Cache] dataVersion 变化 → 重取行 n=\(affected.count) coveredFile=\(covered.count)")
+        DebugLogger.shared.log("[Cache] dataVersion 变化 → 重取行 n=\(affected.count)")
         if !affected.isEmpty { prefetch(metas: affected) }
         Task { @MainActor [weak self] in
             await self?.refreshTradingQuotes(for: tradingMetaIDs, force: true)

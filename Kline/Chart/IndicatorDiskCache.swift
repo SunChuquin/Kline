@@ -577,7 +577,7 @@ final class IndicatorDiskCache {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "-"
     }
 
-    /// 数据指纹：主库/增量库的**行情内容语义指纹** + 主库基线日期 + 缓存格式/包版本。
+    /// 数据指纹：主库的**行情内容语义指纹** + 主库基线日期 + 缓存格式/包版本。
     /// 不再使用文件 mtime/大小：每日名称同步（只改 meta.name）、外部重拷同一份库、
     /// SQLite 打开/切换 journal_mode 等非行情变化不应导致指标缓存整库失效重算。
     static func computeDatasetFingerprint() -> String {
@@ -586,17 +586,16 @@ final class IndicatorDiskCache {
         parts.append("build=\(bundleBuildVersion)")
         parts.append("baseline=\(DatabaseManager.shared.mainDBBaselineDate)")
         parts.append("main=\(DatabaseManager.shared.semanticKlineFingerprint())")
-        parts.append("live=\(LiveDataStore.shared.semanticSignature())")
         return parts.joined(separator: "|")
     }
 
-    /// 放宽后的数据指纹比较：忽略 `build=`（App 构建号）与 `baseline=`（设备首次安装日期），
-    /// 只比较 `schema=` / `main=`（主库语义指纹）/ `live=`（增量库语义指纹）。
+    /// 放宽后的数据指纹比较：忽略 `build=`（App 构建号）、`baseline=`（设备首次安装日期）
+    /// 以及历史遗留的 `live=` 字段，只比较 `schema=` / `main=`（主库语义指纹）。
     /// 用于接受 CNB 下发缓存（其 build/baseline 来自生成环境，与设备必然不同）。
     static func dataFingerprintMatches(local: String, remote: String) -> Bool {
         let l = parseFingerprint(local)
         let r = parseFingerprint(remote)
-        for key in ["schema", "main", "live"] {
+        for key in ["schema", "main"] {
             guard let lv = l[key], let rv = r[key], lv == rv else { return false }
         }
         return true
@@ -618,7 +617,7 @@ final class IndicatorDiskCache {
               tokens.contains("baseline=\(DatabaseManager.shared.mainDBBaselineDate)") else {
             return false
         }
-        for path in [DatabaseManager.writableDBPath, LiveDataStore.writableDBPath] {
+        for path in [DatabaseManager.writableDBPath] {
             let name = URL(fileURLWithPath: path).lastPathComponent
             let expected: String
             if let attrs = try? FileManager.default.attributesOfItem(atPath: path) {

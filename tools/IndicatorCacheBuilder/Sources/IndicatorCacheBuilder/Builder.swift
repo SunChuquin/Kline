@@ -304,7 +304,7 @@ func runBuild(_ options: BuildOptions) throws {
     let metaDB = try Database(path: options.dbPath)
     let mainFP = metaDB.semanticKlineFingerprint()
     let baseline = options.baseline ?? metaDB.maxLastDate()
-    let datasetFP = "schema=3|build=1|baseline=\(baseline)|main=\(mainFP)|live=missing"
+    let datasetFP = "schema=3|build=1|baseline=\(baseline)|main=\(mainFP)"
     let marketTypes: Set<String> = ["沪深主板", "沪深京指数", "扩展行情指数"]
     let allMetaIds = metaDB.metaRows()
         .filter { marketTypes.contains($0.type) }

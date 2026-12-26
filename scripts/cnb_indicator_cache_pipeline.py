@@ -274,7 +274,7 @@ def merge_shards(shard_dirs, out_dir, binary):
 
 def validate_merged(cache_dir, m, expect_main_fp, expect_entry_count=None):
     ds = m.get("datasetFingerprint", "")
-    mm = re.search(r"\|main=(.*?)\|live=", ds)
+    mm = re.search(r"\|main=(.*?)(?:\||$)", ds)
     remote_main = mm.group(1) if mm else ""
     if remote_main != expect_main_fp:
         die(f"缓存 main 指纹与主库不一致：\n  缓存 main={remote_main}\n  主库 main={expect_main_fp}")

@@ -20,13 +20,10 @@
 # 且 150~2000 根规模下纯循环毫秒级，更快进入稳态）。
 #
 # 直读库对拍（阶段1，2026-10-12）：kline_input["db"] 存在时，Python 用 sqlite3 直读
-# 主库+增量库组装 bars，与 Swift 传入的 input["bars"] 逐字段对拍，差异挂
+# 主库组装 bars，与 Swift 传入的 input["bars"] 逐字段对拍，差异挂
 # kline_result["audit"]（日志侧观测，不阻断求值——求值输入仍是 input["bars"]）。
-# 必须镜像 Swift 语义（DatabaseManager.fetchPeriodTable / runBarsQuery / LiveDataStore.slice）：
-#   - 主库 tdx.db：SELECT date,open,high,low,close,vol,amo FROM <表> WHERE meta_id=? ORDER BY date DESC
-#   - 增量库 tdx_live.db：SELECT ... FROM live_<表> WHERE file=? ORDER BY date DESC；vol/amo 非浮点→0
-#   - 合并：增量全部行 ∪ 主库「增量没有的 date」；同 date 增量优先；整体 date 降序
-#   - 增量库缺失/缺表/未覆盖该 file/无行 → 纯主库
+# 必须镜像 Swift 语义（DatabaseManager.fetchPeriodTable / runBarsQuery）：
+#   - 主库 tdx.db：SELECT date,open,high,low,close,vol,amo FROM <表> WHERE meta_id=? ORDER BY date DESC；NULL→0.0
 
 import json
 import math
@@ -834,77 +831,41 @@ def _query_rows(conn, sql, param):
         return None  # 多为 no such table
 
 
-def _rows_to_bars(rows, live_style):
-    """行 → bar dict 列表。NULL→0.0（镜像 Swift sqlite3_column_double 对 NULL 返回 0.0）；
-    live_style=True 时 vol/amo 非浮点 → 0（镜像 LiveDataStore.slice）"""
+def _rows_to_bars(rows):
+    """行 → bar dict 列表。NULL→0.0（镜像 Swift sqlite3_column_double 对 NULL 返回 0.0）。"""
     bars = []
     for r in rows:
         date, o, h, l, c, vol, amo = r
         vals = [0.0 if v is None else float(v) for v in (o, h, l, c)]
-        if live_style:
-            vol = vol if isinstance(vol, float) else 0.0
-            amo = amo if isinstance(amo, float) else 0.0
-        else:
-            vol = 0.0 if vol is None else float(vol)
-            amo = 0.0 if amo is None else float(amo)
+        vol = 0.0 if vol is None else float(vol)
+        amo = 0.0 if amo is None else float(amo)
         bars.append({"date": int(date), "o": vals[0], "h": vals[1], "l": vals[2],
                      "c": vals[3], "v": float(vol), "a": float(amo)})
     return bars
 
 
-def _resolve_file(main_path, meta_id):
-    """主库 meta 表 file ↔ meta_id 映射（file 全库唯一）；查不到 → None"""
-    conn = sqlite3.connect(main_path)
-    try:
-        cur = conn.execute("SELECT file FROM meta WHERE id = ?", (meta_id,))
-        row = cur.fetchone()
-        return row[0] if row else None
-    except sqlite3.OperationalError:
-        return None
-    finally:
-        conn.close()
-
-
 def load_bars_from_db(cfg):
     """按 Swift fetchPeriodTable 语义组装 bars。
-    cfg: {main, live|null, meta_id, table, file|null}。返回 (bars, note)"""
+    cfg: {main, meta_id, table[, maxDate]}。返回 (bars, note)"""
     main_path = cfg["main"]
     table = cfg["table"]
     if table not in ("weekly", "monthly", "quarterly", "yearly"):
         raise TDxEvalError("非法周期表名 '%s'" % table)
-    note = "main"
-    # 增量库：缺失/缺表/未覆盖/无行 → 纯主库（镜像「走纯主库路径」）
-    live_bars = None
-    live_path = cfg.get("live")
-    if live_path and cfg.get("file"):
-        try:
-            conn = sqlite3.connect(live_path)
-            try:
-                rows = _query_rows(conn, "SELECT date, open, high, low, close, vol, amo FROM live_%s "
-                                         "WHERE file = ? ORDER BY date DESC" % table, (cfg["file"],))
-                if rows:
-                    live_bars = _rows_to_bars(rows, live_style=True)
-                    note = "live+main"
-            finally:
-                conn.close()
-        except sqlite3.Error:
-            live_bars = None  # 打不开 → 纯主库
-
+    sql = ("SELECT date, open, high, low, close, vol, amo FROM %s WHERE meta_id = ?"
+           % table)
+    args = [cfg["meta_id"]]
+    max_date = cfg.get("maxDate")
+    if max_date:
+        sql += " AND date <= ?"
+        args.append(int(max_date))
+    sql += " ORDER BY date DESC"
     conn = sqlite3.connect(main_path)
     try:
-        rows = _query_rows(conn, "SELECT date, open, high, low, close, vol, amo FROM %s "
-                                 "WHERE meta_id = ? ORDER BY date DESC" % table, (cfg["meta_id"],))
-        main_bars = _rows_to_bars(rows, live_style=False) if rows else []
+        rows = _query_rows(conn, sql, tuple(args))
+        main_bars = _rows_to_bars(rows) if rows else []
     finally:
         conn.close()
-
-    if not live_bars:
-        return main_bars, ("live-none" if live_bars is not None else note)
-    # 合并：增量全部行 ∪ 主库「增量没有的 date」；同 date 增量优先；整体 date 降序
-    live_dates = {b["date"] for b in live_bars}
-    merged = live_bars + [b for b in main_bars if b["date"] not in live_dates]
-    merged.sort(key=lambda b: -b["date"])
-    return merged, "live+main"
+    return main_bars, "main"
 
 
 def audit_bars(db_bars, swift_bars):
@@ -963,8 +924,6 @@ def run(kline_input):
     db_cfg = kline_input.get("db")
     if db_cfg:
         try:
-            if not db_cfg.get("file"):
-                db_cfg["file"] = _resolve_file(db_cfg["main"], db_cfg["meta_id"])
             db_bars, note = load_bars_from_db(db_cfg)
             # Swift 传入的是 calcData **切片**：按切片日期逐位对齐（不假设切片方向），
             # 库中缺失的日期（实时 bar 等）记为 diff——这正是阶段1要观测的对象
