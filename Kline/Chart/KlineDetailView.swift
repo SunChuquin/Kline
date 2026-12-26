@@ -1463,6 +1463,9 @@ struct KlineDetailView: View {
     ///   （见 body 注释），不挤在工具栏行内；横屏（宽 ≥ 600）徽标仍排在名称代码右侧
     private func toolbarRow(compactWidth: Bool) -> some View {
         let compact = effectiveDual          // 联动（非钻取）：压缩到 22pt，和信息栏等高
+        // 光标联动模式开启时：隐藏左右两侧其余 6 个按钮（边/图钉、范围框、镜像、设置、快捷交易、试算），
+        // 只保留光标联动按钮，并让它自然贴到工具栏最右侧。
+        let cursorLinkOnly = effectiveDual && cursorLinkEnabled
         let btnH:    CGFloat = compact ? 22 : 28
         let vPad:    CGFloat = compact ? 0  : 3
         let hPad:    CGFloat = compact ? 6  : 8
@@ -1575,6 +1578,7 @@ struct KlineDetailView: View {
             //   联动 + 光标联动开启：永远显示「边」（不出图钉）；
             //   联动 + 光标联动关闭：屏幕上有十字光标或范围框 → 显示📌（替换「边」，直到两者都消失）；
             //   单图状态（包括钻取单图）：始终显示📌，无光标时灰、不可点；有任意光标后可点→钉住第一个光标。
+            if !cursorLinkOnly {
             if effectiveDual {
                 if showsPinInLinkedToolbar {
                     // 屏幕上有十字光标或范围框：把「调整视图分割线」按钮临时换成📌，
@@ -1630,6 +1634,7 @@ struct KlineDetailView: View {
                 pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW,
                                  canPin: chartHasCursor)
             }
+            }
 
             // 联动按钮（personalhotspot）：
             //   普通单图（drillIn == nil）→ 进入联动模式
@@ -1677,6 +1682,7 @@ struct KlineDetailView: View {
                 !effectiveDual ? "进入联动模式"
                                : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）" : "开启光标联动（所有视图按日期同步）"))
 
+            if !cursorLinkOnly {
             // 镜像按钮：airplane.departure（正常）/ airplane.arrival（空头镜像）
             Button(action: {
                 config.mainMirrored.toggle()
@@ -1717,6 +1723,7 @@ struct KlineDetailView: View {
                 DraftModeToolbarButton(iconSize: iconSize, btnH: btnH, width: normW) {
                     handleDraftButtonTap()
                 }
+            }
             }
         }
         .padding(.leading, hPad)
