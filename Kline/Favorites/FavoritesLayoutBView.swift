@@ -91,7 +91,8 @@ struct FavoritesLayoutBView: View {
             },
             footer: {
                 FavoritesGroupFooterButtons(model: model)
-            }
+            },
+            preferredWidth: FavoritesGroupSidebar.width(for: model)
         )
     }
 
@@ -265,26 +266,23 @@ private struct FavoritesGroupRow: View {
                         .foregroundColor(AppColors.accent)
                 }
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 36, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 }
 
-/// 底部固定入口（自选页侧栏/抽屉与行情页侧栏「自选」分组共用）：新建分组 / 管理分组
+/// 底部固定入口（自选页侧栏/抽屉与行情页侧栏「自选」分组共用）：管理分组（新建分组已合入弹窗内）
 struct FavoritesGroupFooterButtons: View {
     @ObservedObject var model: FavoritesPageModel
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: 6) {
-                footerButton("新建分组", icon: "plus") { model.showAddSheet = true }
-                footerButton("管理分组", icon: "slider.horizontal.3") { model.showManageSheet = true }
-            }
-            .padding(8)
-            .background(AppColors.cardBackground)
+            footerButton("管理分组", icon: "slider.horizontal.3") { model.showManageSheet = true }
+                .padding(8)
+                .background(AppColors.cardBackground)
         }
     }
 
@@ -316,9 +314,17 @@ struct FavoritesGroupFooterButtons: View {
 struct FavoritesGroupSidebar: View {
     @ObservedObject var model: FavoritesPageModel
 
-    /// 侧栏宽度（容器据此写入 model.tableWidthInset 修正表格横向滚动上限；
-    /// 紧凑宽下侧栏折叠为抽屉，容器写入 0）
-    static let width: CGFloat = 216
+    /// 侧栏宽度：按最长分组名与是否含公式刷新按钮估算，限制在 150~196pt（原固定 216pt 偏宽）。
+    /// 容器据此写入 model.tableWidthInset 修正表格横向滚动上限；紧凑宽下侧栏折叠为抽屉，容器写入 0。
+    static func width(for model: FavoritesPageModel) -> CGFloat {
+        let longestName = model.tabs.map { $0.name.count }.max() ?? 4
+        let hasFormula = model.tabs.contains { $0.kind == .formula }
+        // 左右边距 16 + 行内边距 20 + 图标 24 + 间距 9 + 数量约 30 + 余量 8
+        let base: CGFloat = 16 + 20 + 24 + 9 + 30 + 8
+        let formulaExtra: CGFloat = hasFormula ? 36 : 0
+        let estimated = base + formulaExtra + CGFloat(longestName) * 13.5
+        return min(196, max(150, estimated.rounded()))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -350,7 +356,7 @@ struct FavoritesGroupSidebar: View {
 
             FavoritesGroupFooterButtons(model: model)
         }
-        .frame(width: Self.width)
+        .frame(width: Self.width(for: model))
         .background(AppColors.cardBackground)
     }
 }

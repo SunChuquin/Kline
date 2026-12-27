@@ -42,15 +42,15 @@ struct FavoritesView: View {
         .onChange(of: dbm.isLoaded) { loaded in
             if loaded { model.prefetchAllGroups() }
         }
-        // 5 个呈现层（列配置 / 管理分组 / 新建分组 / 公式编辑 / 加入分组）挂在容器层，四档共用
+        // 4 个呈现层（列配置 / 管理分组（含新建分组） / 公式编辑 / 加入分组）挂在容器层，四档共用
         .favoritesSheets(model: model)
     }
 
-    /// B 档常驻侧栏的表格横向占位：regular 宽（≥600）侧栏常驻时为 216；
+    /// B 档常驻侧栏的表格横向占位：regular 宽（≥600）按分组名长度计算侧栏宽；
     /// 紧凑宽（侧栏已折叠为抽屉、工作区占满整页）为 0。
     private var sidebarInset: CGFloat {
         let w = model.tableVisibleWidth
-        return CompactWidth.isCompact(w) ? 0 : FavoritesGroupSidebar.width
+        return CompactWidth.isCompact(w) ? 0 : FavoritesGroupSidebar.width(for: model)
     }
 }
 
@@ -65,13 +65,41 @@ struct IdentifiableGroup: Identifiable {
     var id: UUID { group.id }
 }
 
-// MARK: - 管理分组 sheet（删除/重命名/排序/隐藏）
+// MARK: - 管理分组 sheet（新建 / 删除 / 重命名 / 排序 / 隐藏）
 
 struct FavManageSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var fav: FavoritesStore
     /// 点「重新选择」时打开的公式分组编辑浮层
     @State private var formulaEditorTarget: FavoritesGroup? = nil
+    // 新建分组（原独立弹窗合入本弹窗顶部）
+    @State private var newName: String = ""
+    @State private var newKind: FavoritesGroupKind = .manual
+    /// 选中的选股公式库条目 id（nil = 未选择，公式分组此时不可创建）
+    @State private var selectedPickerID: String?
+    /// 全屏打开公式管理页（新建选股公式）
+    @State private var showFormulaCenter = false
+
+    /// 名称非空；公式分组还要求已选中一条选股公式
+    private var canCreate: Bool {
+        guard !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if newKind == .formula { return selectedPickerID != nil }
+        return true
+    }
+
+    private func createGroup() {
+        let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        switch newKind {
+        case .manual:
+            fav.addGroup(.manual(name: cleanName))
+        case .formula:
+            guard let pickerID = selectedPickerID else { return }
+            fav.addGroup(.formula(name: cleanName, formulaID: pickerID))
+        }
+        newName = ""
+        selectedPickerID = nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,6 +116,29 @@ struct FavManageSheet: View {
             Divider()
 
             List {
+                Section("新建分组") {
+                    TextField("分组名称（如：科技龙头）", text: $newName)
+                        .font(.system(size: 16))
+                    Picker("分组类型", selection: $newKind) {
+                        Text("自定义分组").tag(FavoritesGroupKind.manual)
+                        Text("指标公式自动分组").tag(FavoritesGroupKind.formula)
+                    }
+                    .pickerStyle(.segmented)
+                    if newKind == .formula {
+                        FavPickerFormulaChooser(selectedID: $selectedPickerID) {
+                            showFormulaCenter = true
+                        }
+                    }
+                    Button(action: createGroup) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.circle.fill")
+                            Text("创建分组").fontWeight(.semibold)
+                        }
+                        .foregroundColor(canCreate ? AppColors.accent : AppColors.textTertiary)
+                    }
+                    .disabled(!canCreate)
+                }
+
                 Section("分组顺序与显隐（长按拖动排序）") {
                     // 行身份 = 分组 id（FavoritesGroup: Identifiable）。禁止用
                     // Array(indices) 下标抓数组：删除/移动令 groups 变短后，残留行的
@@ -171,77 +222,6 @@ struct FavManageSheet: View {
         .sheet(item: $formulaEditorTarget) { g in
             FavFormulaEditorSheet(group: g, fav: fav)
         }
-    }
-}
-
-// MARK: - 新建分组 sheet（自定义/公式）
-
-struct FavAddGroupSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @ObservedObject var fav: FavoritesStore
-    @State private var name: String = ""
-    @State private var kind: FavoritesGroupKind = .manual
-    /// 选中的选股公式库条目 id（nil = 未选择，公式分组此时不可创建）
-    @State private var selectedPickerID: String?
-    /// 全屏打开公式管理页（新建选股公式）
-    @State private var showFormulaCenter = false
-
-    /// 名称非空；公式分组还要求已选中一条选股公式
-    private var canCreate: Bool {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        if kind == .formula { return selectedPickerID != nil }
-        return true
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button("取消") { dismiss() }.foregroundColor(AppColors.textSecondary)
-                Spacer()
-                Text("新建分组").font(.system(size: 16, weight: .semibold))
-                Spacer()
-                Button(action: {
-                    let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !cleanName.isEmpty else { return }
-                    switch kind {
-                    case .manual:
-                        fav.addGroup(.manual(name: cleanName))
-                    case .formula:
-                        guard let pickerID = selectedPickerID else { return }
-                        fav.addGroup(.formula(name: cleanName, formulaID: pickerID))
-                    }
-                    dismiss()
-                }) {
-                    Text("创建").foregroundColor(AppColors.accent).fontWeight(.bold)
-                }
-                .disabled(!canCreate)
-            }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            Divider()
-
-            Form {
-                Section {
-                    TextField("分组名称（如：科技龙头）", text: $name)
-                        .font(.system(size: 16))
-                    Picker("分组类型", selection: $kind) {
-                        Text("自定义分组").tag(FavoritesGroupKind.manual)
-                        Text("指标公式自动分组").tag(FavoritesGroupKind.formula)
-                    }
-                    .pickerStyle(.segmented)
-                } header: { Text("基本信息") }
-
-                if kind == .formula {
-                    Section(header: Text("选择选股公式")) {
-                        FavPickerFormulaChooser(selectedID: $selectedPickerID) {
-                            showFormulaCenter = true
-                        }
-                    }
-                }
-            }
-        }
-        .background(AppColors.pageBackground)
-        // sheet 是独立呈现图层，需单独禁用键盘避让，保证弹出键盘时面板布局不被挤压
-        .ignoresSafeArea(.keyboard)
         // 去公式管理新建选股公式（关闭后列表因 @Published 自动刷新）
         .fullScreenCover(isPresented: $showFormulaCenter) {
             FormulaCenterView(initialKind: .picker, onClose: { showFormulaCenter = false })

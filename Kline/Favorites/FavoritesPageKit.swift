@@ -41,7 +41,6 @@ final class FavoritesPageModel: ObservableObject {
     @Published var refreshProgress: (groupID: UUID, done: Int, total: Int)? = nil
     @Published var showColumnPanel: Bool = false
     @Published var showManageSheet: Bool = false
-    @Published var showAddSheet: Bool = false
     @Published var formulaEditorTarget: FavoritesGroup? = nil
     @Published var addGroupTarget: MetaItem? = nil
     /// 长按操作面板目标（nil = 未打开；挂在容器层 overlay，行内不挂任何 menu）
@@ -996,11 +995,11 @@ struct FavoritesTableBody: View {
         } else if gid == FavoritesStore.myStocksGroupID {
             icon = "star.slash"
             message = "还没有自选股"
-            subtitle = "在行情页面长按股票行即可加自选，或点击右上角 + 新建分组"
+            subtitle = "在行情页面长按股票行即可加自选，或点击「管理分组」新建分组"
         } else {
             icon = "star.slash"
             message = "此分组暂无股票"
-            subtitle = "在行情页面长按股票行即可加自选，或点击右上角 + 新建分组"
+            subtitle = "在行情页面长按股票行即可加自选，或点击「管理分组」新建分组"
         }
         return MarketEmptyStateView(icon: icon, message: message, subtitle: subtitle)
     }
@@ -1136,9 +1135,6 @@ struct FavoritesSheets: ViewModifier {
             }
             .sheet(isPresented: $model.showManageSheet) {
                 FavManageSheet(fav: model.fav)
-            }
-            .sheet(isPresented: $model.showAddSheet) {
-                FavAddGroupSheet(fav: model.fav)
             }
             .sheet(item: Binding(
                 get: { model.formulaEditorTarget.map(IdentifiableGroup.init) },
