@@ -129,7 +129,7 @@ enum LANSyncReload {
 
 /// 扫描本地 Documents 生成 6 类可同步内容清单（GET /sync/status 的 items 段）。
 /// key = LANSyncCategory.rawValue，文件条目字段与 LANSyncModels 契约一致。
-enum LANSyncSupport {
+nonisolated enum LANSyncSupport {
     /// 本机唯一 ID（首次使用时生成并持久化到 UserDefaults）：
     /// 随 Bonjour TXT 记录广播（key "id"）+ /sync/status device.id 下发，
     /// 扫描解析与手动直连据此识别并排除自身（mDNS 不区分自己，不排除会扫到自己）。
@@ -142,6 +142,14 @@ enum LANSyncSupport {
         UserDefaults.standard.set(fresh, forKey: key)
         return fresh
     }()
+
+    /// 配置云同步可管理的本地配置文件清单（与联机同步的 4 类配置一致，不含主库 tdx.db）
+    static func configFileEntries(docs: URL) -> [LANSyncFileEntry] {
+        LANSyncCategory.allCases
+            .filter { $0 != .main }
+            .flatMap { files(for: $0, docs: docs) }
+            .sorted { $0.path < $1.path }
+    }
 
     static func buildSyncInventory() -> [LANSyncItem] {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

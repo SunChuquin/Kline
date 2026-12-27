@@ -88,6 +88,8 @@ struct ProfileDetailView: View {
     @State private var cutoffPickerDate = Date()
     /// 全局数据截止日期（行情缓存卡片内选择/清除）
     @ObservedObject private var dataCutoff = DataCutoffStore.shared
+    /// 配置云同步（CNB 独立分支，五模式）
+    @ObservedObject private var configCloud = ConfigCloudSync.shared
     /// 联机同步（局域网设备间同步，全屏 overlay）
     @State private var showLANSync = false
     @ObservedObject private var themeStore = KlineThemeStore.shared
@@ -429,10 +431,106 @@ struct ProfileDetailView: View {
 
             LocalUpdateView()
 
+            configCloudCard
+
             settingsCard("局域网") {
                 linkRow("联机同步", identifier: "profile.lansync.entry") { showLANSync = true }
             }
         }
+    }
+
+    /// 配置云同步（CNB 独立分支）：令牌状态 + 五模式操作（上传/下载/合并/同步/自动）
+    private var configCloudCard: some View {
+        settingsCard("配置云同步（CNB）") {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Image(systemName: configCloud.tokenReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(configCloud.tokenReady ? AppColors.statusSuccess : AppColors.statusWarning)
+                    Text(configCloud.tokenSummary)
+                        .font(.system(size: 11))
+                        .foregroundColor(AppColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+
+                SettingsHintRow(text: configCloud.lastBaseSummary)
+                    .padding(.horizontal, 16)
+
+                if let err = configCloud.lastError {
+                    HStack(spacing: 4) {
+                        Image(systemName: "xmark.octagon.fill")
+                            .font(.system(size: 11))
+                        Text(err)
+                            .font(.system(size: 11))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundColor(AppColors.statusError)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                }
+
+                SettingsHintRow(text: configCloud.lastStatus)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 2)
+
+                insetDivider
+                ForEach(ConfigCloudSyncMode.allCases) { mode in
+                    configCloudModeRow(mode)
+                    insetDivider
+                }
+
+                SettingsLinkRow(title: "重新检测令牌文件",
+                                identifier: "profile.configCloud.refresh",
+                                minHeight: 44,
+                                horizontalPadding: 16,
+                                titleFontSize: 14) {
+                    configCloud.refreshEnvironment()
+                }
+
+                SettingsHintRow(text: "令牌文件固定为 Documents/\(ConfigCloudConstants.tokenFileName)（支持 `Token: <令牌>` 行）；默认仓库 \(ConfigCloudConstants.defaultRepo) · 分支 \(ConfigCloudConstants.defaultBranch)")
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+            }
+            .onAppear { configCloud.refreshEnvironment() }
+        }
+    }
+
+    /// 单个同步模式行：标题 + 说明 + 右侧图标（执行中显示进度圈）
+    private func configCloudModeRow(_ mode: ConfigCloudSyncMode) -> some View {
+        Button(action: { configCloud.run(mode) }) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mode.title)
+                        .font(.system(size: 16))
+                        .foregroundColor(AppColors.textPrimary)
+                    Text(mode.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(AppColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                if configCloud.isBusy && configCloud.runningMode == mode {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                } else {
+                    Image(systemName: mode.icon)
+                        .font(.system(size: 16))
+                        .foregroundColor(configCloud.isBusy ? AppColors.textTertiary : AppColors.accent)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(configCloud.isBusy)
+        .accessibilityIdentifier("profile.configCloud.\(mode.rawValue)")
     }
 
     /// 数据截止日期选择面板：日期选择 + 确定 / 清除（恢复最新）
