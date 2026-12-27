@@ -189,11 +189,18 @@ final class ChartCacheStore {
     /// 清空全部缓存（数据源切换 / 底层行情数据整体更新时调用，防止旧配置曲线残留）
     /// 同时清掉沙盒磁盘缓存（缓存由 CNB 下发，主库变化后旧缓存失效，下次按需重新获取）。
     func clearAll() {
+        clearMemoryOnly()
+        IndicatorDiskCache.shared.clearAll()
+    }
+
+    /// 仅清内存 LRU（保留沙盒磁盘指标缓存）：数据截止日期变化时调用——
+    /// 磁盘缓存是按全量主库数据生成的（CNB 下发），不应因视图截断（cutoff）而被删除；
+    /// 截断后曲线长度与 bars 不匹配的条目在图表加载时自动跳过重算，切回最新仍可复用磁盘缓存。
+    func clearMemoryOnly() {
         entries.removeAll()
         metaOrder.removeAll()
         draftEntries.removeAll()
         draftMetaID = nil
-        IndicatorDiskCache.shared.clearAll()
     }
 
     /// 外部替换磁盘缓存（CNB 下载）后：清内存 LRU（不删磁盘）并让 IndicatorDiskCache 重新加载。

@@ -378,7 +378,9 @@ class DatabaseManager: ObservableObject {
         }
         guard isLoaded else { return }
         dataVersion += 1
-        ChartCacheStore.shared.clearAll()
+        // 仅清内存 LRU：磁盘指标缓存是全量口径（CNB 下发），cutoff 只是视图截断，不应删除磁盘缓存
+        // （否则个人中心「更新指标缓存」检查读不到 manifest.json 会误报红叉）
+        ChartCacheStore.shared.clearMemoryOnly()
         DebugLogger.shared.log("[DB] dataVersion → \(dataVersion)（数据截止日期变化：\(DataCutoffStore.shared.cutoffDate.map(String.init) ?? "最新")）")
     }
 
