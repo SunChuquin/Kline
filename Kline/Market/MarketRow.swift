@@ -44,6 +44,8 @@ final class MarketRow: Identifiable, Hashable {
     private(set) var activeSlot: MarketRowCutoffSlot = .latest
     /// cutoff 口径最近一次切窗使用的截止日期（相同则切窗不重置快照）
     private(set) var cutoffReference: Int?
+    /// 截止年 partial 年线（由当年周线聚合到截止日；nil = 当年无周线数据，回退年线表按日期过滤）
+    private(set) var cutoffYearBar: KlineItem?
     /// 文本渲染缓存：字段 key 是 rawValue + _txt 后缀（按当前展示口径渲染）
     private var textCache: [String: String] = [:]
 
@@ -85,14 +87,16 @@ final class MarketRow: Identifiable, Hashable {
 
     // MARK: - 双口径缓存写入
 
-    /// 写入全量年线（升序）并按截止参考日派生两套口径窗口；两套快照重置（需重新计算）
-    func setFullBars(_ bars: [KlineItem], cutoffReference: Int?) {
+    /// 写入全量年线（升序）并按截止参考日派生两套口径窗口；两套快照重置（需重新计算）。
+    /// - Parameter cutoffYearBar: 截止年 partial 年线（当年周线聚合到截止日）；nil = 当年无周线，回退年线表按日期过滤
+    func setFullBars(_ bars: [KlineItem], cutoffReference: Int?, cutoffYearBar: KlineItem? = nil) {
         fullBars = bars
         fullBarsSettled = true
         self.cutoffReference = cutoffReference
+        self.cutoffYearBar = cutoffYearBar
         barsBySlot = [
             .latest: Array(bars.suffix(Self.lookbackWindow)),
-            .cutoff: Self.cutoffWindow(bars, cutoff: cutoffReference),
+            .cutoff: Self.cutoffWindow(bars, partialYearBar: cutoffYearBar, cutoff: cutoffReference),
         ]
         valuesBySlot.removeAll(keepingCapacity: true)
         snapshotSettledSlots.removeAll()
@@ -100,14 +104,15 @@ final class MarketRow: Identifiable, Hashable {
         textCache.removeAll(keepingCapacity: true)
     }
 
-    /// 重新切 cutoff 口径窗口（修改数据截止日期时调用）；参考日未变 → 不动（返回 false）。
+    /// 重新切 cutoff 口径窗口（修改数据截止日期后调用，传入新聚合的当年 partial 年线）；参考日未变 → 不动。
     /// - Returns: 是否需要为 cutoff 口径重算引擎快照（窗口为空时直接标记结算并返回 false）
     @discardableResult
-    func resliceCutoff(cutoff: Int?) -> Bool {
+    func resliceCutoff(cutoff: Int?, cutoffYearBar: KlineItem?) -> Bool {
         guard fullBarsSettled else { return false }
         guard cutoff != cutoffReference else { return false }
         cutoffReference = cutoff
-        let window = Self.cutoffWindow(fullBars ?? [], cutoff: cutoff)
+        self.cutoffYearBar = cutoffYearBar
+        let window = Self.cutoffWindow(fullBars ?? [], partialYearBar: cutoffYearBar, cutoff: cutoff)
         barsBySlot[.cutoff] = window
         valuesBySlot[.cutoff] = nil
         snapshotSettledSlots.remove(.cutoff)
@@ -119,6 +124,16 @@ final class MarketRow: Identifiable, Hashable {
             return false
         }
         return true
+    }
+
+    /// 作废 cutoff 口径（修改截止日期后等待重新聚合）：清空窗口与字段值（当前展示 cutoff 时显示 "-"），
+    /// 待新的 partial 年线回写后由 resliceCutoff 重新填充
+    func invalidateCutoffSlot() {
+        barsBySlot[.cutoff] = nil
+        valuesBySlot[.cutoff] = nil
+        snapshotSettledSlots.remove(.cutoff)
+        snapshotSucceededSlots.remove(.cutoff)
+        if activeSlot == .cutoff { textCache.removeAll(keepingCapacity: true) }
     }
 
     /// 切换当前展示口径（数据截止开关开/关）；相同则无操作
@@ -162,10 +177,21 @@ final class MarketRow: Identifiable, Hashable {
         textCache.removeAll(keepingCapacity: true)
     }
 
-    /// 截止口径窗口：全量 bars 中 date <= cutoff 的最后 lookbackWindow 根（cutoff nil → 全量最后窗口）
-    private static func cutoffWindow(_ bars: [KlineItem], cutoff: Int?) -> [KlineItem] {
-        guard let cutoff else { return Array(bars.suffix(lookbackWindow)) }
-        return Array(bars.filter { $0.date <= cutoff }.suffix(lookbackWindow))
+    /// 截止口径窗口：截断年线不能直接按年线行日期过滤（年线日期是年初首个交易日，
+    /// 当年年线会带着全年未来数据被保留）→ 截止年用周线聚合的 partial 年线替换：
+    /// 往年（cutoff 年之前）最后一根年线 + 当年 partial 年线。
+    /// 当年无周线（如截止日在年初首个交易日前）→ 回退年线表按 date <= cutoff 过滤。
+    private static func cutoffWindow(_ yearlyBars: [KlineItem], partialYearBar: KlineItem?, cutoff: Int?) -> [KlineItem] {
+        guard let cutoff else { return Array(yearlyBars.suffix(lookbackWindow)) }
+        if let partial = partialYearBar {
+            let yearStart = (cutoff / 10000) * 10000 + 101
+            let previous = yearlyBars.filter { $0.date < yearStart }
+            var window: [KlineItem] = []
+            if let prev = previous.last { window.append(prev) }
+            window.append(partial)
+            return Array(window.suffix(lookbackWindow))
+        }
+        return Array(yearlyBars.filter { $0.date <= cutoff }.suffix(lookbackWindow))
     }
 
     static func == (lhs: MarketRow, rhs: MarketRow) -> Bool {
@@ -251,5 +277,24 @@ final class MarketRow: Identifiable, Hashable {
         return String(format: "%.0f", v)
     }
     static func formatTurnover(_ v: Double) -> String { formatVolume(v) }
+}
+
+/// 由截止年内的周线（升序，已过滤到 cutoff 年 1/1 ~ cutoff）聚合出「截至截止日的当年 partial 年线」。
+/// 口径与年线表一致（已对拍：全年周线聚合 == 年线表当年行）：
+/// open=首根 open、high=max、low=min、close=末根 close、vol/amo 求和，date=首根周线日期。
+nonisolated func aggregatePartialYearBar(from weekly: [KlineItem]) -> KlineItem? {
+    guard let first = weekly.first, let last = weekly.last else { return nil }
+    var high = first.high
+    var low = first.low
+    var vol = 0.0
+    var amo = 0.0
+    for b in weekly {
+        if b.high > high { high = b.high }
+        if b.low < low { low = b.low }
+        vol += b.volume
+        amo += b.turnover
+    }
+    return KlineItem(date: first.date, open: first.open, high: high, low: low,
+                     close: last.close, volume: vol, turnover: amo)
 }
 
