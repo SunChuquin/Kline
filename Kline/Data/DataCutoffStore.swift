@@ -148,3 +148,12 @@ final class DataCutoffStore: ObservableObject {
         }
     }
 }
+
+extension MetaItem {
+    /// 在给定数据截止日期下是否可见（nil = 最新日期，全部可见）。
+    /// 首次行情日期晚于截止日 = 该标的当时尚未上市，所有周期均无数据 → 行情/自选表格隐藏，不显示整行 "-"。
+    func isVisible(underCutoff cutoff: Int?) -> Bool {
+        guard let cutoff, let firstDate else { return true }
+        return firstDate <= cutoff
+    }
+}

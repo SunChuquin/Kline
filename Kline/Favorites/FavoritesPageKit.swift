@@ -184,9 +184,11 @@ final class FavoritesPageModel: ObservableObject {
         if hScrollOffset < minOffset { hScrollOffset = minOffset }
     }
 
-    /// 指定分组内的标的
+    /// 指定分组内的标的；数据截止日期早于首次行情日期的标的（当时尚未上市、无数据）隐藏
     func items(groupID: UUID) -> [MetaItem] {
-        fav.resolveMetaItems(groupID: groupID, allMeta: dbm.metaList)
+        let cutoff = DataCutoffStore.shared.cutoffDate
+        return fav.resolveMetaItems(groupID: groupID, allMeta: dbm.metaList)
+            .filter { $0.isVisible(underCutoff: cutoff) }
     }
 
     // MARK: - 表格快照（值齐后一次性排序，body 只读快照）

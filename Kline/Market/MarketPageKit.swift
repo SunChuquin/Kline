@@ -147,6 +147,14 @@ final class MarketPageModel: ObservableObject {
                 self.exitBatchMode()
             }
             .store(in: &cancellables)
+
+        // 数据截止日期变化：截止日前未上市的标的隐藏 → 行集变化，重建 displayRows
+        // （receive(on: main) 延后一轮，确保 cutoffDate / UserDefaults 已写入）
+        DataCutoffStore.shared.$cutoffDate
+            .receive(on: DispatchQueue.main)
+            .dropFirst()
+            .sink { [weak self] _ in self?.scheduleRefresh() }
+            .store(in: &cancellables)
     }
 
     /// 把数据源的 objectWillChange 转发到本模型
@@ -232,10 +240,11 @@ final class MarketPageModel: ObservableObject {
         }
     }
 
-    /// 「市场」某二级分类的标的数量（B 档侧栏角标）
+    /// 「市场」某二级分类的标的数量（B 档侧栏角标；与表格同口径：截止日前未上市的标的隐藏）
     func itemCount(tab: MarketTab) -> Int {
         let types = selectedTypes(for: tab)
-        return databaseManager.metaList.filter { types.contains($0.type) }.count
+        let cutoff = DataCutoffStore.shared.cutoffDate
+        return databaseManager.metaList.filter { types.contains($0.type) && $0.isVisible(underCutoff: cutoff) }.count
     }
 
     /// B 档侧栏点击某条目：写一级 + 对应二级状态，再刷新（分类状态与 A 档共用）
@@ -254,9 +263,13 @@ final class MarketPageModel: ObservableObject {
         scheduleRefresh()
     }
 
-    /// 当前「市场」二级分类下的全部标的（搜索已改为独立搜索页，不在此就地过滤）
+    /// 当前「市场」二级分类下的全部标的（搜索已改为独立搜索页，不在此就地过滤）；
+    /// 数据截止日期早于首次行情日期的标的（当时尚未上市、无数据）隐藏
     var tabItems: [MetaItem] {
-        databaseManager.metaList.filter { currentTypes.contains($0.type) }
+        let cutoff = DataCutoffStore.shared.cutoffDate
+        return databaseManager.metaList.filter {
+            currentTypes.contains($0.type) && $0.isVisible(underCutoff: cutoff)
+        }
     }
 
     /// 表格冻结列数（「行情表设置」面板可配置：第 1 列恒冻结，第 2/3 列可开关；范围 1~3）
