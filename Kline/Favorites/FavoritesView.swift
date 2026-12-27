@@ -50,7 +50,7 @@ struct FavoritesView: View {
     /// 紧凑宽（侧栏已折叠为抽屉、工作区占满整页）为 0。
     private var sidebarInset: CGFloat {
         let w = model.tableVisibleWidth
-        return CompactWidth.isCompact(w) ? 0 : FavoritesGroupSidebar.width(for: model)
+        return CompactWidth.isCompact(w) ? 0 : FavoritesGroupSidebar.regularWidth(for: model)
     }
 }
 

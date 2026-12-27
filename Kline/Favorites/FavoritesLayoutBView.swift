@@ -214,24 +214,25 @@ private struct FavoritesGroupRow: View {
     let active: Bool
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 5) {
             Image(systemName: iconName)
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .foregroundColor(active ? AppColors.accent : AppColors.textSecondary)
-                .frame(width: 24, height: 24)
+                .frame(width: 18, height: 18)
             Text(group.name)
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
-            Spacer(minLength: 4)
+                .minimumScaleFactor(0.65)
+            Spacer(minLength: 3)
             if group.kind == .formula {
                 formulaRefreshButton
             }
             Text("\(model.countOfGroup(group))")
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .foregroundColor(active ? AppColors.accent : AppColors.textSecondary)
         }
         .foregroundColor(active ? AppColors.accent : AppColors.textPrimary)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 6)
         .frame(height: 44)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 9)
@@ -266,7 +267,7 @@ private struct FavoritesGroupRow: View {
                         .foregroundColor(AppColors.accent)
                 }
             }
-            .frame(width: 36, height: 44)
+            .frame(width: 24, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -326,6 +327,11 @@ struct FavoritesGroupSidebar: View {
         return min(196, max(150, estimated.rounded()))
     }
 
+    /// 非紧凑态（常驻侧栏）宽度：在内容估算宽度基础上直接缩小 1/3
+    static func regularWidth(for model: FavoritesPageModel) -> CGFloat {
+        max(96, (width(for: model) * 2 / 3).rounded())
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // 侧栏标题：页标题「自选」自带无障碍标识
@@ -350,13 +356,13 @@ struct FavoritesGroupSidebar: View {
                             }
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .padding(.bottom, 8)
             }
 
             FavoritesGroupFooterButtons(model: model)
         }
-        .frame(width: Self.width(for: model))
+        .frame(width: Self.regularWidth(for: model))
         .background(AppColors.cardBackground)
     }
 }
