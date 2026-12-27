@@ -743,13 +743,22 @@ private struct MarketWorkspaceBar: View {
 
 /// 工具条「数据截止日期」切换控件（行情分组与自选分组共用，统一全局配置）：
 /// - 切换按钮默认关闭 = 最新日期（不截断）；
-/// - 开启 = 按上次选中日期截断（首次默认当年年初第一天），并出现日期入口；
-/// - 点击日期入口弹出日期选择面板，可修改截止日期；
+/// - 开启 = 按上次选中日期截断（首次默认当年年初第一天）；
+/// - 日期入口常显：开启显示当前截止日，关闭（最新）显示主库最新交易日；点击弹出日期选择面板；
 /// - 紧凑态（<600）空间有限：只保留图标按钮，点击直接打开面板（面板内含切换开关与日期选择）。
 private struct MarketCutoffControl: View {
     @ObservedObject private var cutoff = DataCutoffStore.shared
+    /// 主库最新交易日（截止关闭时日期入口显示该日期）
+    @ObservedObject private var db = DatabaseManager.shared
     var isCompact: Bool = false
     let onOpenPicker: () -> Void
+
+    /// 日期入口文本：开启 = 当前截止日；关闭（最新）= 主库最新交易日
+    private var dateText: String {
+        if cutoff.isEnabled { return DataCutoffStore.displayText(cutoff.cutoffDate) }
+        if let latest = db.latestTradeDate { return DataCutoffStore.displayText(latest) }
+        return "最新"
+    }
 
     var body: some View {
         if isCompact {
@@ -757,21 +766,21 @@ private struct MarketCutoffControl: View {
             toggleButton(onTap: onOpenPicker)
         } else {
             HStack(spacing: 0) {
-                if cutoff.isEnabled {
-                    Button(action: onOpenPicker) {
-                        Text(DataCutoffStore.displayText(cutoff.cutoffDate))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(AppColors.accent)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                            .background(Capsule().fill(AppColors.accent.opacity(0.12)))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("选择数据截止日期")
-                    .accessibilityIdentifier("market.cutoff.date")
+                Button(action: onOpenPicker) {
+                    Text(dateText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(cutoff.isEnabled ? AppColors.accent : AppColors.textSecondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(Capsule().fill(cutoff.isEnabled
+                                                   ? AppColors.accent.opacity(0.12)
+                                                   : AppColors.cardHoverBackground))
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(cutoff.isEnabled ? "选择数据截止日期" : "选择数据截止日期（当前显示最新交易日）")
+                .accessibilityIdentifier("market.cutoff.date")
                 toggleButton(onTap: {
                     withAnimation(.easeOut(duration: 0.15)) {
                         cutoff.setEnabled(!cutoff.isEnabled)

@@ -25,6 +25,11 @@ class DatabaseManager: ObservableObject {
     @Published var metaList: [MetaItem] = []
     @Published var errorMessage: String? = nil
 
+    /// 主库最新交易日（meta.last_date 最大值；nil = 未加载/无数据）
+    var latestTradeDate: Int? {
+        metaList.compactMap(\.lastDate).max()
+    }
+
     /// 数据版本：主库整库替换 / 数据截止日期变化后自增，供行情行缓存 / 条件单 / K 线图做热刷新。
     @Published private(set) var dataVersion = 0
 
