@@ -837,10 +837,8 @@ struct KlineDetailView: View {
     @State private var linkedReplayEnabled = false
     /// 光标联动自动播放控制器（速度档位持久化；开始需屏幕已有光标，按光标所在视图周期推进）
     @StateObject private var linkedPlayback = LinkedPlaybackController()
-    /// 传给 tile 的未来截断日期（仅自动播放隐藏未来时非 nil；暂停/停止/显示后恢复 nil）
+    /// 传给 tile 的未来截断日期（仅自动播放隐藏未来时非 nil；暂停/停止后恢复 nil）
     @State private var futureHideDate: Int? = nil
-    /// 未来数据当前是否处于隐藏态（自动播放触发隐藏；点击显示按钮立刻显示）
-    private var isFutureHidden: Bool { futureHideDate != nil || linkedPlayback.isPlaying }
     /// 当前是否存在联动光标（驱动开始/隐藏按钮可用状态；只在 nil↔非nil 切换时触发重绘）
     @State private var hasLinkCursor = false
     /// 自动播放速度档位下标（持久化到 UserDefaults；默认 1x）
@@ -1570,15 +1568,6 @@ struct KlineDetailView: View {
         linkedPlayback.start(interval: Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].interval)
     }
 
-    /// 显示未来数据（立刻生效）：隐藏只在点击自动播放时触发，点击本按钮不再隐藏；
-    /// 播放中点击则停止播放并立刻显示未来数据。已显示态点击无操作。
-    private func toggleHideFutureData() {
-        guard cursorLinkEnabled, linkSync.cursorDate != nil else { return }
-        guard futureHideDate != nil || linkedPlayback.isPlaying else { return }
-        if linkedPlayback.isPlaying { linkedPlayback.stop() }
-        futureHideDate = nil
-    }
-
     /// 切换「回溯历史数据」：开启 = 完整联动复盘（大周期合成形成中K线 + 未来淡化、小周期双竖轴范围框）；
     /// 关闭 = 简单模式，仅按日期把各周期（不分大小周期）十字光标同步触发。切换时清除所有光标。
     private func toggleLinkedReplay() {
@@ -1824,18 +1813,6 @@ struct KlineDetailView: View {
                 .buttonStyle(.plain)
                 .disabled(!linkedPlayback.isPlaying && !hasLinkCursor)
                 .accessibilityLabel(linkedPlayback.isPlaying ? "暂停自动播放" : "开始自动播放")
-
-                // 显示未来数据：点击立刻显示（不再点击隐藏）；隐藏只在点击自动播放时触发
-                Button(action: toggleHideFutureData) {
-                    Image(systemName: isFutureHidden ? "eye.slash" : "eye")
-                        .font(.system(size: iconSize, weight: .bold))
-                        .foregroundColor(isFutureHidden ? AppColors.accent : AppColors.textSecondary)
-                        .frame(width: normW, height: btnH)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!hasLinkCursor)
-                .accessibilityLabel(isFutureHidden ? "显示未来数据" : "未来数据已显示")
             }
 
             // 联动按钮（personalhotspot）：
