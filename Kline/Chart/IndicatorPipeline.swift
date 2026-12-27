@@ -80,13 +80,17 @@ final class IndicatorComputationStore: ObservableObject {
         if let metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let fingerprint = KlineChartView.currentConfigFingerprint(period: period)
+            // 恢复条件：配置一致 + 主图曲线非空且长度与当前数据一致（空数组 allSatisfy 恒真，必须显式排除）
             if entry.configFingerprint == fingerprint,
+               !entry.mainCurves.isEmpty,
                entry.mainCurves.allSatisfy({ $0.values.count == all.count }) {
                 mainCurves = entry.mainCurves
                 mainCache = entry.mainCache
                 indicatorCoverageStart = entry.coverageStart
-                indicatorCoverageEnd = entry.coverageEnd
-                bgCoverageEnd = entry.bgCoverageEnd
+                // 覆盖末端钳制到当前数据长度：缓存来自更长数据（主库变化/历史日期截断）时，
+                // 不能恢复越界值，否则 calcEnd 越界使 calcData 为空、指标不显示
+                indicatorCoverageEnd = min(entry.coverageEnd, all.count - 1)
+                bgCoverageEnd = min(entry.bgCoverageEnd, all.count - 1)
             }
         }
     }
@@ -617,6 +621,20 @@ final class MainIndicatorCache {
 
 extension KlineChartView {
 
+    /// 当前数据身份（标的-周期-根数-首尾日期）：用于判断共享副图模型里的曲线是否属于当前数据
+    var dataOwnerKey: String {
+        let first = sortedData.first?.date ?? 0
+        let last = sortedData.last?.date ?? 0
+        return "\(metaId.map(String.init) ?? "0")-\(period.rawValue)-\(sortedData.count)-\(first)-\(last)"
+    }
+
+    /// 前台引擎波次合并键：必须带数据身份（标的/周期/根数/首尾日期）与求值区间。
+    /// 只按根数/区间合并时，同一帧内不同标的（如切卡瞬间当前页与邻卡、新旧视图残留）相同根数的请求
+    /// 会被合并成一次 Python 求值、串用第一份 bars，导致指标曲线错乱/不完整
+    func waveBarsKey(calcStart: Int, calcEnd: Int) -> String {
+        "wave|\(dataOwnerKey)|\(calcStart)|\(calcEnd)"
+    }
+
     func displayName(_ raw: String) -> String { raw.replacingOccurrences(of: "NOTEXT_", with: "") }
 
     func customLineColor(_ index: Int, line: TDXOutputLine, indicatorColor: Color?) -> Color {
@@ -734,7 +752,8 @@ extension KlineChartView {
             var calcEnd: Int
             if bgCovered {
                 calcStart = 0
-                calcEnd = computation.bgCoverageEnd
+                // 钳制到当前数据长度：防止覆盖末端越界使 calcData 返回空、主图指标整片消失
+                calcEnd = min(computation.bgCoverageEnd, sortedData.count - 1)
             } else if !DebugPerfSwitches.chartWarmupEnabled {
                 let fullEnd = max(0, sortedData.count - 1)
                 calcStart = 0
@@ -812,6 +831,13 @@ extension KlineChartView {
         computation.bgCoverageEnd = max(computation.bgCoverageEnd, covered)
         if let metaId {
             let e = ChartCacheStore.shared.entry(for: metaId, period: period)
+            // 旧缓存来自其它长度的数据：先重置其覆盖末端与完成标记，避免越界/误判
+            let sameDataLength = e.mainCurves.allSatisfy { $0.values.count == sortedData.count }
+                && e.bgCoverageEnd <= sortedData.count - 1
+            if !sameDataLength {
+                e.bgCoverageEnd = 0
+                e.prefetchDone = false
+            }
             e.bgCoverageEnd = max(e.bgCoverageEnd, covered)
             if covered >= sortedData.count - 1 {
                 e.prefetchDone = true
@@ -845,11 +871,19 @@ extension KlineChartView {
                 startPrefetch()
             }
             let e = store.entry(for: metaId, period: period)
+            // 旧缓存来自其它长度的数据（主库变化/历史日期截断）：不继承其覆盖末端与完成标记，
+            // 否则 startPrefetch 会误判已全量而跳过，指标停留在近似曲线（切卡后加载不完整）
+            let sameDataLength = e.mainCurves.allSatisfy { $0.values.count == sortedData.count }
+                && e.bgCoverageEnd <= sortedData.count - 1
+            if !sameDataLength {
+                e.bgCoverageEnd = 0
+                e.prefetchDone = false
+            }
             e.mainCurves = computation.mainCurves
             e.mainCache = computation.mainCache
             e.coverageStart = computation.indicatorCoverageStart
             e.coverageEnd = computation.indicatorCoverageEnd
-            // 覆盖末端只增不减，避免后台/旧任务已算得更远时被本次写回往回推
+            // 覆盖末端只增不减（同一数据长度内），避免后台/旧任务已算得更远时被本次写回往回推
             e.bgCoverageEnd = max(e.bgCoverageEnd, computation.bgCoverageEnd)
             e.configFingerprint = fp
         }
@@ -906,7 +940,7 @@ extension KlineChartView {
         }
         computation.engineMainGen += 1
         let gen = computation.engineMainGen
-        let barsKey = "wave|\(calcData.count)|\(calcStart)|\(calcEnd)"
+        let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
         for f in formulas {
             PyTDXWave.shared.submitFormula(barsKey: barsKey, data: calcData, formulaText: f.entry.formula) { units in
                 // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
@@ -960,7 +994,7 @@ extension KlineChartView {
         let gen = computation.engineMainGen
         // 与前台同构的一次求值波次：主图全部过期单元 + 同帧副图请求由 PyTDXWave
         // 合并为**一次** Python call（bars 只零拷贝一份），结果按下标发回各请求方
-        let barsKey = "wave|\(calcData.count)|\(calcStart)|\(calcEnd)"
+        let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
         for p in pending {
             PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: p.text) { r in
                 // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
@@ -1103,6 +1137,7 @@ extension KlineChartView {
                curves.allSatisfy({ $0.values.count == sortedData.count }) {
                 klineDebug("[KlineDebug] 恢复缓存: \(m.kind) curves=\(curves.count)")
                 m.curves = curves
+                m.curvesOwner = dataOwnerKey
                 let customInd = customStore.indicators.first { $0.id == m.activeCustomID }
                 m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
                 m.color = customInd?.color ?? Color(hex: "0050FF")!
@@ -1110,18 +1145,19 @@ extension KlineChartView {
             }
         }
         // 后台正确计算已覆盖整个可见窗口：未强制重算时直接复用；指标变化（force）时用正确覆盖区间重算。
-        // 注意：m.curves 是跨周期共享的副图模型曲线，切换周期/配置变更后可能残留其它周期的旧曲线
-        // （长度与当前数据不一致）。此时绝不能因 bgCovered 提前返回，必须按当前周期数据重算，
-        // 否则副图曲线空白、十字光标不更新副图指标值
+        // 注意：m.curves 是跨周期共享的副图模型曲线，切换周期/配置/标的后可能残留其它数据的旧曲线
+        // （长度可能与当前一致，但数据身份不同）。此时绝不能因 bgCovered 提前返回，必须按当前数据重算，
+        // 否则副图显示的是上一个标的/周期的曲线（指标错乱、不完整）
         let bgCovered = computation.bgCoverageEnd >= endIndex
         let curvesMatchCurrentData = m.curves.allSatisfy { $0.values.count == sortedData.count }
-        if bgCovered, !force, !m.curves.isEmpty, curvesMatchCurrentData {
+        let curvesOwnedByCurrent = m.curvesOwner == dataOwnerKey
+        if bgCovered, !force, !m.curves.isEmpty, curvesMatchCurrentData, curvesOwnedByCurrent {
             klineDebug("[KlineDebug] return(bgCovered) \(m.kind) curves=\(m.curves.count)")
             return
         }
         // 后台尚未覆盖可见窗口：不在此同步计算近似指标（显示全部时会卡顿），
         // 保持当前已覆盖曲线，未覆盖部分渲染时因 NaN 自然显示为空，由后台 prefetch 补齐
-        if !force, !bgCovered, !m.curves.isEmpty, curvesMatchCurrentData {
+        if !force, !bgCovered, !m.curves.isEmpty, curvesMatchCurrentData, curvesOwnedByCurrent {
             klineDebug("[KlineDebug] return(未覆盖) \(m.kind) curves=\(m.curves.count)")
             return
         }
@@ -1135,7 +1171,8 @@ extension KlineChartView {
         let (calcStart, calcEnd): (Int, Int)
         if bgCovered {
             calcStart = 0
-            calcEnd = computation.bgCoverageEnd
+            // 钳制到当前数据长度：防止覆盖末端越界使 calcData 返回空、副图指标整片消失
+            calcEnd = min(computation.bgCoverageEnd, sortedData.count - 1)
         } else if !DebugPerfSwitches.chartWarmupEnabled {
             let fullEnd = max(0, sortedData.count - 1)
             calcStart = 0
@@ -1213,9 +1250,11 @@ extension KlineChartView {
             return
         }
         // 防空保护：重算结果为空（如公式在裁剪区间求值失败/裁剪数据异常）时保留旧曲线，
-        // 避免副图被清空变空白；后台分块预计算随后会用正确结果覆盖
-        if !curves.isEmpty || m.curves.isEmpty {
+        // 避免副图被清空变空白；后台分块预计算随后会用正确结果覆盖。
+        // 例外：旧曲线属于其它标的/周期数据（共享副图模型残留）时不能保留，否则显示的是上一个标的的曲线
+        if !curves.isEmpty || m.curves.isEmpty || m.curvesOwner != dataOwnerKey {
             m.curves = curves
+            m.curvesOwner = dataOwnerKey
             m.titleName = (m.isCustom ? custom?.name : nil) ?? m.kind
             m.color = custom?.color ?? Color(hex: "0050FF")!
         } else {
@@ -1260,7 +1299,7 @@ extension KlineChartView {
         computation.engineSubGens[key, default: 0] += 1
         let gen = computation.engineSubGens[key] ?? 0
         // 波次提交：与同帧主图请求合并为一次 Python call（bars 共享一份）
-        let barsKey = "wave|\(calcData.count)|\(calcStart)|\(calcEnd)"
+        let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
         PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: formula) { r in
             // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
             guard self.computation.engineSubGens[key] == gen else {
@@ -1324,12 +1363,18 @@ extension KlineChartView {
         if computation.prefetchDoneFingerprint == fingerprint,
            computation.bgCoverageEnd >= sortedData.count - 1 { return }
         // 该周期已完成全量正确预计算（可能由上次会话/后台链式预计算完成）：无需再算。
-        // 仅当缓存确实已覆盖到数据末尾、且所用指标配置与当前一致才跳过，
-        // 防止「完成标记」与「实际覆盖/配置」不一致时进度条卡住或指标不更新
+        // 仅当缓存曲线确实与当前数据对齐（长度一致、覆盖末端不越界）、且所用指标配置与当前一致才跳过，
+        // 防止「完成标记」与「实际曲线/数据长度」不一致（主库变化/历史日期截断）时误判已全量、
+        // 指标停留在前台近似曲线（切卡后加载不完整）
         if let metaId = metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
-            if entry.prefetchDone, entry.bgCoverageEnd >= sortedData.count - 1,
-               entry.configFingerprint == Self.currentConfigFingerprint(period: self.period) { return }
+            let entryAligned = !entry.mainCurves.isEmpty
+                && entry.mainCurves.allSatisfy { $0.values.count == sortedData.count }
+                && entry.bgCoverageEnd <= sortedData.count - 1
+            if entry.prefetchDone, entry.bgCoverageEnd >= sortedData.count - 1, entryAligned,
+               entry.configFingerprint == Self.currentConfigFingerprint(period: self.period) {
+                return
+            }
         }
         // 标记缓存条目正在预计算，避免后台「其它周期预计算」对该周期重复启动
         if let metaId = metaId {
@@ -1511,6 +1556,7 @@ extension KlineChartView {
                     klineDebug("[KlineDebug]   ↑ 非空被清空！调用栈:\(Thread.callStackSymbols.prefix(6).joined(separator:" | "))")
                 }
                 m.curves = subCurves
+                m.curvesOwner = dataOwnerKey
                 let customInd = customStore.indicators.first { $0.id == m.activeCustomID }
                 m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
                 m.color = customInd?.color ?? Color(hex: "0050FF")!
@@ -1524,11 +1570,18 @@ extension KlineChartView {
             let fp = Self.currentConfigFingerprint(period: self.period)
             store.invalidateIfConfigChanged(metaId: metaId, period: period, currentFingerprint: fp)
             let e = store.entry(for: metaId, period: period)
+            // 旧缓存来自其它长度的数据（主库变化/历史日期截断）：不继承其覆盖末端与完成标记
+            let sameDataLength = e.mainCurves.allSatisfy { $0.values.count == sortedData.count }
+                && e.bgCoverageEnd <= sortedData.count - 1
+            if !sameDataLength {
+                e.bgCoverageEnd = 0
+                e.prefetchDone = false
+            }
             e.mainCurves = computation.mainCurves
             e.mainCache = computation.mainCache
             e.coverageStart = computation.indicatorCoverageStart
             e.coverageEnd = computation.indicatorCoverageEnd
-            // 覆盖末端只增不减
+            // 覆盖末端只增不减（同一数据长度内）
             e.bgCoverageEnd = max(e.bgCoverageEnd, computation.bgCoverageEnd)
             e.configFingerprint = fp
             for (i, m) in [subTop, subBottom, subThird].enumerated() {

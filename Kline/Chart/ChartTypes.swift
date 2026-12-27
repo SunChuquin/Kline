@@ -96,6 +96,10 @@ final class SubChartModel: ObservableObject {
     }
     @Published var color: Color = Color(hex: "0050FF")!
 
+    /// 当前 curves 所属数据身份（标的-周期-根数-首尾日期）：单图共享副图模型在切卡/切标的后
+    /// 会残留上一个标的的曲线，recomputeSub 据此判断曲线是否属于当前数据，避免把旧曲线当作已算结果复用
+    var curvesOwner: String = ""
+
     var isCustom: Bool { activeCustomID != nil }
 }
 
