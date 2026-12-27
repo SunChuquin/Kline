@@ -24,6 +24,10 @@ final class DataCutoffStore: ObservableObject {
     /// 切换按钮状态：true = 按日期截止；false = 最新日期
     var isEnabled: Bool { cutoffDate != nil }
 
+    /// 截止口径参考日期（YYYYMMDD）：开启 = 当前截止日；关闭 = 上次选中日期。
+    /// 关闭时仍按该日期预缓存 cutoff 口径，开启切换时直接复用（无需重新取数/计算）
+    var cutoffReferenceDate: Int { cutoffDate ?? lastDate }
+
     /// 线程安全读取（供后台数据库查询线程使用）
     static var currentCutoffDate: Int? {
         let v = UserDefaults.standard.integer(forKey: key)

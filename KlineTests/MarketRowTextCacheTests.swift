@@ -30,12 +30,11 @@ final class MarketRowTextCacheTests: XCTestCase {
     /// 引擎值到达前 → 显式空态；到达后 → 文本必须立刻反映真值（旧实现会卡在 "-"）。
     func testTextFollowsEngineValues() {
         let row = makeRow()
-        row.setBars(bars())
+        row.setFullBars(bars(), cutoffReference: 20260101)
         XCTAssertEqual(row.text(.latestPrice), "-", "引擎快照未写入时应为显式空态")
         XCTAssertEqual(row.text(.changePct), "-", "引擎快照未写入时应为显式空态")
 
-        row.setPythonValue(12.34, for: .latestPrice)
-        row.setPythonValue(1.25, for: .changePct)
+        row.setSnapshotValues([.latestPrice: 12.34, .changePct: 1.25], for: .latest)
 
         XCTAssertEqual(row.number(.latestPrice), 12.34)
         XCTAssertEqual(row.text(.latestPrice), "12.34", "引擎值写入后文本必须立即更新（textCache 未失效即报此错）")
@@ -45,11 +44,11 @@ final class MarketRowTextCacheTests: XCTestCase {
     /// 引擎返回 nil（引擎判定「无值」）→ 空态，不得留旧值。
     func testNilEngineValueRendersEmptyState() {
         let row = makeRow()
-        row.setBars(bars())
-        row.setPythonValue(9.99, for: .latestPrice)
+        row.setFullBars(bars(), cutoffReference: 20260101)
+        row.setSnapshotValues([.latestPrice: 9.99], for: .latest)
         XCTAssertEqual(row.text(.latestPrice), "9.99")
 
-        row.setPythonValue(nil, for: .latestPrice)
+        row.setSnapshotValues([.latestPrice: nil], for: .latest)
         XCTAssertNil(row.number(.latestPrice))
         XCTAssertEqual(row.text(.latestPrice), "-", "引擎给 nil 时应回到空态，不得保留旧文本")
     }
@@ -57,11 +56,11 @@ final class MarketRowTextCacheTests: XCTestCase {
     /// 引擎失败清空 → 全部回到空态（显式空态，不做 Swift 兜底）。
     func testClearPythonValuesResetsText() {
         let row = makeRow()
-        row.setBars(bars())
-        row.setPythonValue(12.34, for: .latestPrice)
+        row.setFullBars(bars(), cutoffReference: 20260101)
+        row.setSnapshotValues([.latestPrice: 12.34], for: .latest)
         XCTAssertEqual(row.text(.latestPrice), "12.34")
 
-        row.clearPythonValues()
+        row.clearSnapshotValues(for: .latest)
         XCTAssertNil(row.number(.latestPrice))
         XCTAssertEqual(row.text(.latestPrice), "-")
     }

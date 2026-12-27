@@ -584,14 +584,16 @@ class DatabaseManager: ObservableObject {
     /// - Parameter requests: 每只标的 `(metaID, limit)`，limit 为**合并后**想要的根数
     /// - Returns: metaID → 该周期表最近 limit 根（date 降序，新→旧）
     func fetchPeriodLimitedViaEngineBatch(table: String,
-                                          requests: [(metaID: Int, limit: Int)]) -> [Int: [KlineItem]] {
+                                          requests: [(metaID: Int, limit: Int)],
+                                          applyCutoff: Bool = true) -> [Int: [KlineItem]] {
         guard !requests.isEmpty else { return [:] }
         guard !Thread.isMainThread else {
             DebugLogger.shared.log("[DB][错误] fetchPeriodLimitedViaEngineBatch 在主线程被调用"
                                    + "（禁止在主线程序等 Python）→ 返回空 table=\(table) n=\(requests.count)")
             return [:]
         }
-        let cutoff = DataCutoffStore.currentCutoffDate
+        // applyCutoff=false：取未截断的全量历史（供行缓存同时派生 latest / cutoff 两套口径）
+        let cutoff = applyCutoff ? DataCutoffStore.currentCutoffDate : nil
         let engineRequests: [(metaID: Int, limit: Int?)] = requests.map {
             ($0.metaID, Swift.max(1, $0.limit))
         }

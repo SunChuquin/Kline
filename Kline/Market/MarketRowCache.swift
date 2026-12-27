@@ -50,9 +50,9 @@ final class MarketRowCache: ObservableObject {
     private let displayPeriodTable = KlinePeriod.yearly.folderName
     private let tradingPeriodTable = KlinePeriod.weekly.folderName
 
-    /// 每只标的默认预取最近 2 根年线（基础字段只需要最后一根 + 前一根 close）。
-    /// 长历史字段已移出行情页；首页迷你走势按需对少数标的单独取长历史，避免启动时全市场拉 80 根。
-    private let lookback = 2
+    /// 每只标的一次取全量年线（年线每只最多约 37 根；取全量供 latest / cutoff 两套口径在内存切窗共用，
+    /// 切换数据截止开关时无需重新读库）。每套口径窗口只需最后 2 根（MarketRow.lookbackWindow）。
+    private let fullYearlyLimit = 64
     /// 首页迷你走势等按需场景的历史长度
     private let sparklineLookback = 80
     /// 条件单快照字段（含 MA）按需取数长度
@@ -81,10 +81,14 @@ final class MarketRowCache: ObservableObject {
     /// 正在预取中的 metaID 集合（防止同一标的多连查询）
     private var inFlight: Set<Int> = []
 
-    /// 阶段 C：等待 Python 引擎计算快照的标的 bars（key: metaID，value: bars）
-    private var pythonSnapshotPending: [Int: [KlineItem]] = [:]
+    /// 阶段 C：等待 Python 引擎计算快照的标的 bars（key: 口径槽位 → metaID → bars；两套口径分开排队）
+    private var pythonSnapshotPending: [MarketRowCutoffSlot: [Int: [KlineItem]]] = [:]
     /// 阶段 C：Python 快照计算防抖定时器
     private var pythonSnapshotTimer: Timer?
+    /// 上次 reloadForCutoffChange 使用的截止参考日期（用于判断是否修改了日期；仅开关切换时不变）
+    private var lastCutoffReference: Int = 0
+    /// 数据截止日期变化已由 reloadForCutoffChange 处理 → 跳过紧随其后的 dataVersion 全量重取
+    private var skipNextDataVersionPrefetch = false
 
     /// 交易/条件单专用周线快照（与行情表格的年线 pythonValues 隔离）。
     private var tradingValues: [Int: [MarketField: Double?]] = [:]
@@ -101,10 +105,10 @@ final class MarketRowCache: ObservableObject {
     private var formulaHistoryInFlight: Set<Int> = []
     /// 阶段 C：防抖间隔（收集多个标的后一次性批量计算）
     private let pythonSnapshotDebounce: TimeInterval = 0.2
-    /// 单批上限：待算标的达到此数即**立即结算**。
-    /// §11.41：字段计算已只有引擎一个来源，而长预取（3354 只 × 引擎读 ~12ms ≈ 40s）会让 0.2s
-    /// 防抖被每只重置 → 结算被饿死、数值列一路空到整批结束。达到上限即结算可让可见行先出值。
-    private let pythonSnapshotMaxBatch = 40
+    /// 单批上限（按单口径计数）：待算标的达到此数即**立即结算**。
+    /// §11.41：字段计算已只有引擎一个来源，而长预取会让 0.2s 防抖被每只重置 → 结算被饿死、
+    /// 数值列一路空到整批结束。达到上限即结算可让可见行先出值。
+    private let pythonSnapshotMaxBatch = 50
 
     /// 单次引擎**读**调用带的标的数（§11.42：`db_query_batch` 按批摊薄传输开销）。
     /// 50 只 × 80 根 ≈ 2.8 万数值 ≈ 300KB JSON，单次往返 ~15-20ms。
@@ -160,6 +164,7 @@ final class MarketRowCache: ObservableObject {
            let saved = MarketPrewarmLevel(rawValue: raw) {
             prewarmLevel = saved
         }
+        lastCutoffReference = DataCutoffStore.shared.cutoffReferenceDate
         // 数据库就绪后预热行情数值，无需等行情页首次打开（受 prewarmOnLaunch 开关门控）
         isLoadedCancellable = db.$isLoaded
             .filter { $0 }
@@ -201,6 +206,13 @@ final class MarketRowCache: ObservableObject {
                 guard enabled else { return }
                 self?.prewarmMarketData()
             }
+    }
+
+    /// 当前截止参考日期（开启 = cutoffDate；关闭 = lastDate：关闭时也按它预缓存 cutoff 口径）
+    private var cutoffReference: Int { DataCutoffStore.shared.cutoffReferenceDate }
+    /// 当前展示口径（截止开关开 → cutoff；关 → latest）
+    private var activeSlot: MarketRowCutoffSlot {
+        DataCutoffStore.shared.cutoffDate == nil ? .latest : .cutoff
     }
 
     /// 对外入口：App 启动 / 数据库就绪时调用，幂等（只在首次真正预取）。
@@ -379,6 +391,8 @@ final class MarketRowCache: ObservableObject {
         formulaHistoryInFlight.removeAll()
         didEmergencyRetry = false
         prewarmedLevel = nil
+        lastCutoffReference = cutoffReference
+        skipNextDataVersionPrefetch = false
         if prewarmOnLaunch {
             prewarmMarketBars(isLoaded: true)
         }
@@ -386,14 +400,28 @@ final class MarketRowCache: ObservableObject {
         DebugLogger.shared.log("[Cache] 主库整库替换 → 已清空按 metaID 的行缓存（新 meta \(db.metaList.count) 只）")
     }
 
-    /// 数据截止日期变化：清空所有派生缓存并按现有行重新预取（行情表格/迷你走势/公式历史/交易快照同步截断）
+    /// 数据截止日期变化（开关切换 / 修改日期）：
+    /// - 开关切换（参考日期不变）：两套口径都已缓存 → 只切换展示口径，瞬时生效；
+    /// - 修改日期：用已缓存的全量年线本地重切 cutoff 口径，只重算 cutoff 口径快照，不重读数据库；
+    /// - 尚未取到全量年线的行：按正常预取补齐。
+    /// 同时清空按截止日期截断的派生缓存（迷你走势 / 公式历史 / 交易周线快照，保持原口径按需重取）。
     func reloadForCutoffChange() {
         guard db.isLoaded else { notifyRowsChanged(); return }
-        let metas = rows.values.map { $0.meta }
-        inFlight.removeAll()
-        pythonSnapshotPending.removeAll()
-        pythonSnapshotTimer?.invalidate()
-        pythonSnapshotTimer = nil
+        // 紧随其后的 dataVersion 递增（DatabaseManager.notifyDataCutoffChanged）不再触发全量重取
+        skipNextDataVersionPrefetch = true
+        let newRef = cutoffReference
+        let refChanged = newRef != lastCutoffReference
+        lastCutoffReference = newRef
+        let newActive = activeSlot
+
+        if refChanged {
+            // cutoff 口径窗口已变 → 作废其 pending（旧任务结果不再写入）
+            pythonSnapshotPending[.cutoff] = [:]
+            if pythonSnapshotPending.values.allSatisfy({ $0.isEmpty }) {
+                pythonSnapshotTimer?.invalidate()
+                pythonSnapshotTimer = nil
+            }
+        }
         tradingValues.removeAll()
         tradingQuoteLoaded.removeAll()
         tradingQuoteInFlight.removeAll()
@@ -403,7 +431,27 @@ final class MarketRowCache: ObservableObject {
         formulaHistoryInFlight.removeAll()
         didEmergencyRetry = false
         prewarmedLevel = nil
-        refresh(metas: metas)
+
+        var needPrefetch: [MetaItem] = []
+        var cutoffResliceCount = 0
+        for row in rows.values {
+            row.setActiveSlot(newActive)
+            if !row.barsSettled {
+                needPrefetch.append(row.meta)
+                continue
+            }
+            if refChanged {
+                let needsSnapshot = row.resliceCutoff(cutoff: newRef)
+                cutoffResliceCount += 1
+                if needsSnapshot, let window = row.barsWindow(for: .cutoff) {
+                    enqueuePythonSnapshot(metaID: row.metaID, bars: window, slot: .cutoff)
+                }
+            }
+        }
+        if !needPrefetch.isEmpty { prefetch(metas: needPrefetch) }
+        notifyRowsChanged()
+        DebugLogger.shared.log("[Cache] 截止日期变化 → 切换口径=\(newActive == .latest ? "latest" : "cutoff")"
+                               + " ref=\(newRef) refChanged=\(refChanged) reslice=\(cutoffResliceCount)")
         let tradingIDs = Array(Set(
             SimStore.shared.positions(accountID: nil).map(\.metaID)
             + SimStore.shared.condOrders(accountID: nil).map(\.metaID)
@@ -465,6 +513,11 @@ final class MarketRowCache: ObservableObject {
     /// - 不清空 bars 再重取，避免整屏闪白：后台取完直接 setBars 覆盖。
     private func handleDataVersionChange() {
         guard db.isLoaded else { return }
+        if skipNextDataVersionPrefetch {
+            skipNextDataVersionPrefetch = false
+            DebugLogger.shared.log("[Cache] dataVersion 变化（数据截止日期）→ 已由双口径缓存切换处理，跳过全量重取")
+            return
+        }
         let affected = rows.values.map { $0.meta }
         // 基础数据变化 → 公式历史与迷你走势缓存失效（下次使用时按需重取）
         formulaHistory.removeAll()
@@ -703,19 +756,20 @@ final class MarketRowCache: ObservableObject {
 
     // MARK: - 阶段 C：Python 引擎行情快照批量计算
 
-    /// 将标的加入 Python 快照计算 pending 队列，启动 debounce 定时器。
-    /// 达到 debounce 间隔后，一次性批量调用 Python 引擎计算所有 pending 标的的字段值。
-    private func enqueuePythonSnapshot(metaID: Int, bars: [KlineItem]) {
+    /// 将某口径的标的 bars 加入 Python 快照计算 pending 队列，启动 debounce 定时器。
+    /// 达到 debounce 间隔或单口径批上限后，一次性批量调用 Python 引擎计算该口径的字段值。
+    private func enqueuePythonSnapshot(metaID: Int, bars: [KlineItem], slot: MarketRowCutoffSlot) {
         // 链路 3 调试开关关闭：跳过 Python 快照计算（数值列显示 "-"，用于隔离其主线程 JSON 开销）
         guard DebugPerfSwitches.chain3SnapshotEnabled, !bars.isEmpty else {
-            rows[metaID]?.markSnapshotSettled(success: false)
+            rows[metaID]?.markSnapshotSettled(success: false, for: slot)
             return
         }
-        pythonSnapshotPending[metaID] = bars
+        pythonSnapshotPending[slot, default: [:]][metaID] = bars
         pythonSnapshotTimer?.invalidate()
-        // §11.41：长预取期间防抖会被每只重置（结算饿死）→ 达到单批上限立即结算，
+        // §11.41：长预取期间防抖会被每只重置（结算饿死）→ 单口径达到单批上限立即结算，
         // 保证用户可见的行先拿到引擎字段值（而不是空到整批预取结束）。
-        guard pythonSnapshotPending.count < pythonSnapshotMaxBatch else {
+        let slotPendingCount = pythonSnapshotPending[slot]?.count ?? 0
+        guard slotPendingCount < pythonSnapshotMaxBatch else {
             pythonSnapshotTimer = nil
             flushPythonSnapshot()
             return
@@ -729,24 +783,43 @@ final class MarketRowCache: ObservableObject {
         }
     }
 
-    /// 执行 Python 快照批量计算：收集所有 pending 标的，一次性调用 quote_snapshot_batch，
-    /// 计算结果写入对应 MarketRow.pythonValues，并通知 UI 重绘。
+    /// 为某行的两套口径（latest / cutoff）排入 Python 快照计算（空窗口直接标记结算）
+    private func enqueueSnapshots(for row: MarketRow) {
+        for slot in [MarketRowCutoffSlot.latest, .cutoff] {
+            guard let window = row.barsWindow(for: slot) else { continue }
+            if window.isEmpty {
+                row.markSnapshotSettled(success: false, for: slot)
+                continue
+            }
+            enqueuePythonSnapshot(metaID: row.metaID, bars: window, slot: slot)
+        }
+    }
+
+    /// 执行 Python 快照批量计算：按「当前展示口径优先」依次对各口径 pending 调用 quote_snapshot_batch，
+    /// 计算结果写入对应 MarketRow 口径槽位，并通知 UI 重绘。
     private func flushPythonSnapshot() {
         guard DebugPerfSwitches.chain3SnapshotEnabled else {
             pythonSnapshotTimer?.invalidate()
             pythonSnapshotTimer = nil
-            for metaID in pythonSnapshotPending.keys {
-                rows[metaID]?.markSnapshotSettled(success: false)
+            for (slot, pending) in pythonSnapshotPending {
+                for metaID in pending.keys {
+                    rows[metaID]?.markSnapshotSettled(success: false, for: slot)
+                }
             }
             pythonSnapshotPending.removeAll()
             notifyRowsChanged()
             return
         }
-        guard !pythonSnapshotPending.isEmpty else { return }
+        let active = activeSlot
+        let slotOrder: [MarketRowCutoffSlot] = active == .latest ? [.latest, .cutoff] : [.cutoff, .latest]
+        var batches: [(slot: MarketRowCutoffSlot, batch: [Int: [KlineItem]])] = []
+        for slot in slotOrder {
+            guard let pending = pythonSnapshotPending[slot], !pending.isEmpty else { continue }
+            batches.append((slot, pending))
+            pythonSnapshotPending[slot] = [:]
+        }
+        guard !batches.isEmpty else { return }
         pythonSnapshotTimer = nil
-
-        let batch = pythonSnapshotPending
-        pythonSnapshotPending.removeAll()
 
         // 构建符合 quote_snapshot_batch 输入格式的 symbols 数组
         // 性能验证：自选/行情页已移除多年涨幅、均线、量比等长历史字段，
@@ -756,43 +829,48 @@ final class MarketRowCache: ObservableObject {
             "latestPrice", "prevClose", "open", "high", "low", "volume", "turnover",
             "change", "changePct", "amplitude",
         ]
-        let symbols: [[String: Any]] = batch.map { (metaID, bars) in
-            let recentBars = Array(bars.suffix(2))
-            let barsDict = recentBars.map { ["date": $0.date, "open": $0.open, "high": $0.high,
-                                             "low": $0.low, "close": $0.close,
-                                             "volume": $0.volume, "turnover": $0.turnover] }
-            return ["metaID": metaID, "bars": barsDict]
-        }
-
-        QuoteSnapshotBridge.snapshotBatch(symbols: symbols, fields: allFields) { [weak self] r in
-            guard let self else { return }
-            switch r {
-            case .success(let results):
-                var succeeded = Set<Int>()
-                for (metaIDStr, fieldValues) in results {
-                    guard let metaID = Int(metaIDStr),
-                          let row = self.rows[metaID] else { continue }
-                    succeeded.insert(metaID)
-                    for (fieldName, value) in fieldValues {
-                        guard let field = MarketField(rawValue: fieldName) else { continue }
-                        row.setPythonValue(value as? Double, for: field)
+        for entry in batches {
+            let slot = entry.slot
+            let batch = entry.batch
+            let symbols: [[String: Any]] = batch.map { (metaID, bars) in
+                let recentBars = Array(bars.suffix(2))
+                let barsDict = recentBars.map { ["date": $0.date, "open": $0.open, "high": $0.high,
+                                                 "low": $0.low, "close": $0.close,
+                                                 "volume": $0.volume, "turnover": $0.turnover] }
+                return ["metaID": metaID, "bars": barsDict]
+            }
+            QuoteSnapshotBridge.snapshotBatch(symbols: symbols, fields: allFields) { [weak self] r in
+                guard let self else { return }
+                switch r {
+                case .success(let results):
+                    var succeeded = Set<Int>()
+                    for (metaIDStr, fieldValues) in results {
+                        guard let metaID = Int(metaIDStr),
+                              let row = self.rows[metaID] else { continue }
+                        succeeded.insert(metaID)
+                        var values: [MarketField: Double?] = [:]
+                        for (fieldName, value) in fieldValues {
+                            guard let field = MarketField(rawValue: fieldName) else { continue }
+                            values[field] = value as? Double
+                        }
+                        row.setSnapshotValues(values, for: slot)
                     }
+                    for metaID in batch.keys {
+                        self.rows[metaID]?.markSnapshotSettled(success: succeeded.contains(metaID), for: slot)
+                    }
+                    // §11.41：字段值全部来自引擎；此处对象变化即「引擎值已写入」→ 需 UI 重绘
+                    self.notifyRowsChanged()
+                    DebugLogger.shared.log("[Cache] Python 快照批量计算完成 n=\(results.count) slot=\(slot == .latest ? "latest" : "cutoff")")
+                case .failure(let f):
+                    DebugLogger.shared.log("[Cache] Python 快照批量计算失败：\(f)——呈显式空态（不做 Swift 兜底）")
+                    // §11.41：清空引擎字段值 → 该批标的的数值列渲染 "-"（显式空态）；
+                    // 不再回落到 Swift 现状计算（Swift 算法已随本批次删除）。
+                    for metaID in batch.keys {
+                        self.rows[metaID]?.clearSnapshotValues(for: slot)
+                        self.rows[metaID]?.markSnapshotSettled(success: false, for: slot)
+                    }
+                    self.notifyRowsChanged()
                 }
-                for metaID in batch.keys {
-                    self.rows[metaID]?.markSnapshotSettled(success: succeeded.contains(metaID))
-                }
-                // §11.41：字段值全部来自引擎；此处对象变化即「引擎值已写入」→ 需 UI 重绘
-                self.notifyRowsChanged()
-                DebugLogger.shared.log("[Cache] Python 快照批量计算完成 n=\(results.count)")
-            case .failure(let f):
-                DebugLogger.shared.log("[Cache] Python 快照批量计算失败：\(f)——呈显式空态（不做 Swift 兜底）")
-                // §11.41：清空引擎字段值 → 该批标的的数值列渲染 "-"（显式空态）；
-                // 不再回落到 Swift 现状计算（Swift 算法已随本批次删除）。
-                for metaID in batch.keys {
-                    self.rows[metaID]?.clearPythonValues()
-                    self.rows[metaID]?.markSnapshotSettled(success: false)
-                }
-                self.notifyRowsChanged()
             }
         }
     }
@@ -803,8 +881,7 @@ final class MarketRowCache: ObservableObject {
         pythonSnapshotTimer = nil
         pythonSnapshotPending.removeAll()
         for row in rows.values {
-            row.clearPythonValues()
-            row.markSnapshotSettled(success: false)
+            row.clearAllSnapshotValues()
         }
         notifyRowsChanged()
     }
@@ -833,15 +910,16 @@ final class MarketRowCache: ObservableObject {
     /// 整批预取入口（后台派发）：`prefetch` 与 dataVersion 热刷新共用。
     private func runPrefetchBatch(targets: [MetaItem], label: String) {
         guard !targets.isEmpty else { return }
-        let lookback = self.lookback
+        let limit = self.fullYearlyLimit
         let batchSize = self.engineBatchSize
         let dbm = db
         let table = displayPeriodTable
         computeQueue.async { [weak self] in
             let read: ([(metaID: Int, limit: Int)]) -> [Int: [KlineItem]] = { requests in
-                dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
+                // 取未截断的全量年线（供 latest / cutoff 两套口径共用）
+                dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests, applyCutoff: false)
             }
-            self?.runEngineBatches(targets: targets, label: label, lookback: lookback,
+            self?.runEngineBatches(targets: targets, label: label, limit: limit,
                                    batchSize: batchSize, verbose: false, read: read)
         }
     }
@@ -870,22 +948,23 @@ final class MarketRowCache: ObservableObject {
         DebugLogger.shared.log("[Cache] prefetchPrioritized scheduled: high=\(highTargets.count)(in: \(high.count)), low=\(lowTargets.count)(in: \(low.count))")
         guard !highTargets.isEmpty || !lowTargets.isEmpty else { return }
 
-        let lookback = self.lookback
+        let limit = self.fullYearlyLimit
         let batchSize = self.engineBatchSize
         let dbm = db
         let table = displayPeriodTable
         computeQueue.async { [weak self] in
             // 引擎读闭包在本闭包内构造（MainActor 上下文）→ 由 nonisolated 的 runEngineBatches 调用
             let read: ([(metaID: Int, limit: Int)]) -> [Int: [KlineItem]] = { requests in
-                dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests)
+                // 取未截断的全量年线（供 latest / cutoff 两套口径共用）
+                dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests, applyCutoff: false)
             }
             DebugLogger.shared.log("[Cache] computeQueue: HIGH BATCH START n=\(highTargets.count)")
             // 高优先级：按批取 → 批内逐只立即回写刷新 UI
-            self?.runEngineBatches(targets: highTargets, label: "high", lookback: lookback,
+            self?.runEngineBatches(targets: highTargets, label: "high", limit: limit,
                                    batchSize: batchSize, verbose: true, read: read)
             DebugLogger.shared.log("[Cache] computeQueue: HIGH BATCH END; LOW BATCH n=\(lowTargets.count)")
             // 低优先级：接着同一后台线程跑（inFlight 已在主线程登记，无需回主线程）
-            self?.runEngineBatches(targets: lowTargets, label: "low", lookback: lookback,
+            self?.runEngineBatches(targets: lowTargets, label: "low", limit: limit,
                                    batchSize: batchSize, verbose: false, read: read)
         }
     }
@@ -896,7 +975,7 @@ final class MarketRowCache: ObservableObject {
     /// ⚠️ 必须由**后台队列**调用（内部是同步阻塞的引擎调用）→ 本方法 `nonisolated`；
     /// 引擎读以闭包（`read`）传入——闭包在 MainActor 调用点构造，故不产生隔离告警；
     /// UI 侧写入一律显式 `Task { @MainActor in }` 跳回主线程。
-    private nonisolated func runEngineBatches(targets: [MetaItem], label: String, lookback: Int,
+    private nonisolated func runEngineBatches(targets: [MetaItem], label: String, limit: Int,
                                               batchSize: Int, verbose: Bool,
                                               read: ([(metaID: Int, limit: Int)]) -> [Int: [KlineItem]]) {
         guard !targets.isEmpty else { return }
@@ -904,7 +983,7 @@ final class MarketRowCache: ObservableObject {
         while start < targets.count {
             let end = min(start + batchSize, targets.count)
             let chunk = Array(targets[start..<end])
-            let requests = chunk.map { (metaID: $0.id, limit: lookback) }
+            let requests = chunk.map { (metaID: $0.id, limit: limit) }
             let barsByMeta = read(requests)
             let entries = chunk.map { (metaID: $0.id, bars: Array((barsByMeta[$0.id] ?? []).reversed())) }
             Task { @MainActor in
@@ -917,14 +996,17 @@ final class MarketRowCache: ObservableObject {
     /// 单只回写实现（不发 UI 通知，由调用方决定逐只发还是批末发）
     private func applyPrefetchedBarsItem(metaID: Int, bars: [KlineItem], label: String, verbose: Bool) {
         inFlight.remove(metaID)
-        rows[metaID]?.setBars(bars)
+        guard let row = rows[metaID] else { return }
+        // 写入全量年线并按当前截止参考日派生 latest / cutoff 两套口径窗口（两套快照重置）
+        row.setFullBars(bars, cutoffReference: cutoffReference)
+        row.setActiveSlot(activeSlot)
         if bars.isEmpty {
             DebugLogger.shared.log("[Cache] prefetch(\(label)) empty metaID=\(metaID)")
         } else if verbose, let last = bars.last {
             DebugLogger.shared.log("[Cache] prefetch(\(label)) OK metaID=\(metaID) bars=\(bars.count) lastClose=\(last.close)")
         }
-        // 阶段 C：将该标的加入 Python 快照计算 pending 队列（批量 debounce）
-        enqueuePythonSnapshot(metaID: metaID, bars: bars)
+        // 阶段 C：两套口径分别排入 Python 快照计算（空窗口直接标记结算）
+        enqueueSnapshots(for: row)
     }
 
     /// 整批回写：批内逐只写入后在主线程合并发一次 UI 刷新通知
