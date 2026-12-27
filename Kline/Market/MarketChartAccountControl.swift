@@ -9,16 +9,12 @@
 import SwiftUI
 import Combine
 
-/// 工具条入口按钮（统一 IconButton；非「不看账户」时高亮）
+/// 工具条入口按钮（统一 IconButton；不高亮，样式参考「行情表设置」图标按钮）
 struct MarketChartAccountButton: View {
-    @ObservedObject private var store = MarketChartAccountStore.shared
-
     var body: some View {
         ToolbarIconButton(icon: "person.crop.circle",
                           label: "K线买卖点账户",
                           style: .normal,
-                          isActive: store.selection != .off,
-                          linkStyle: true,
                           accessibilityIdentifier: "market.chartAccount.entry") {
             MarketChartAccountRouter.shared.requestOpen()
         }
