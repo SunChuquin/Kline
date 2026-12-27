@@ -776,6 +776,8 @@ private struct MarketCutoffControl: View {
                         .background(Capsule().fill(cutoff.isEnabled
                                                    ? AppColors.accent.opacity(0.12)
                                                    : AppColors.cardHoverBackground))
+                        // 视觉胶囊 28pt，命中区撑到 44pt 高（与右侧 ToolbarIconButton 触摸区域一致）
+                        .frame(height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
