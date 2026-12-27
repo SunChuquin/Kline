@@ -44,7 +44,7 @@ struct MarketLayoutBView: View {
         CompactWidth.isCompact(availableWidth)
     }
 
-    /// 常驻侧栏宽度：对齐 K 线联动多图 4 视图默认单格宽度（容器宽 / 4）
+    /// 常驻侧栏宽度：按内容收窄（约容器宽 / 6）
     private var sidebarWidth: CGFloat {
         MarketCategorySidebar.regularWidth(for: availableWidth)
     }
@@ -73,6 +73,12 @@ struct MarketLayoutBView: View {
                     MarketChartAccountPickerOverlay(onClose: { chartAccountRouter.close() })
                         .transition(.opacity)
                 }
+            }
+            .onAppear {
+                DebugLogger.shared.log("[MarketSidebar] regularWidth=\(Int(sidebarWidth)) available=\(Int(availableWidth))")
+            }
+            .onChange(of: sidebarWidth) { w in
+                DebugLogger.shared.log("[MarketSidebar] regularWidth → \(Int(w)) available=\(Int(availableWidth))")
             }
             .onChange(of: isCompact) { compact in
                 // 旋转跨过 600 阈值（竖屏 ↔ 横屏）：紧凑全屏侧栏随紧凑态消失，
@@ -391,11 +397,12 @@ struct MarketCategorySidebar: View {
     var onItemSelected: (() -> Void)? = nil
     @ObservedObject private var collapseStore = MarketSidebarCollapseStore.shared
 
-    /// 侧栏宽度：对齐 K 线图表联动多图 4 视图默认单格宽度（容器宽 / 4，默认均分）。
+    /// 侧栏宽度：非紧凑态按内容收窄（原页宽 1/4，现直接缩小 1/3 → 约页宽 1/6），
+    /// 下限 112pt 保证「图标 + 4 字分类名」可读。
     /// 容器据此写入 model.tableWidthInset 修正表格横向滚动上限；首帧未实测（<=0）时退回屏幕宽估算。
     static func regularWidth(for pageWidth: CGFloat) -> CGFloat {
         let w = pageWidth > 0 ? pageWidth : UIScreen.main.bounds.width
-        return w / 4
+        return max(112, (w / 6).rounded())
     }
 
     var body: some View {
@@ -530,7 +537,8 @@ private struct MarketCategoryRow: View {
                    selectedIconColor: AppColors.accent,
                    unselectedIconColor: AppColors.textSecondary,
                    badgeColor: AppColors.textSecondary,
-                   badgeFontSize: 11.5)
+                   badgeFontSize: 11.5,
+                   minimumScaleFactor: 0.75)
     }
 
     /// 条目图标（按二级分类区分；自选分组由条目自带图标）

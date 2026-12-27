@@ -109,8 +109,8 @@ struct MarketView: View {
         favoritesModel.clampHScrollOffset()
     }
 
-    /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）且侧栏展开时 = 容器宽 / 4
-    /// （与 K 线联动多图 4 视图默认单格同宽）；紧凑宽（<600，侧栏已折叠为抽屉）或侧栏折叠时为 0。
+    /// B 档常驻分类侧栏的表格横向占位：regular 宽（≥600）且侧栏展开时 = 侧栏内容宽度
+    /// （约容器宽 / 6）；紧凑宽（<600，侧栏已折叠为抽屉）或侧栏折叠时为 0。
     private var sidebarInset: CGFloat {
         let w = model.tableVisibleWidth
         guard !CompactWidth.isCompact(w),
