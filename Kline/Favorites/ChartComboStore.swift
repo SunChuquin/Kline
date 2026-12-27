@@ -89,6 +89,26 @@ final class ChartComboStore: ObservableObject {
         }
     }
 
+    /// 配置云同步热重载：外部覆盖 / 删除 ChartCombos.json 后重新读档。
+    /// 文件缺失 → 按空档处理（清空内存）；解码失败 → 保留内存现状，避免坏文件清掉用户组合。
+    func reloadFromDisk() {
+        guard fm.fileExists(atPath: fileURL.path) else {
+            if !combos.isEmpty {
+                combos = []
+                DebugLogger.shared.log("[ChartComboStore] 外部删除配置，已清空标的组合")
+            }
+            return
+        }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let root = try decoder.decode(ChartComboRoot.self, from: data)
+            combos = root.combos
+            DebugLogger.shared.log("[ChartComboStore] 热重载完成：\(combos.count) 个标的组合")
+        } catch {
+            DebugLogger.shared.log("[ChartComboStore] 热重载失败，保留内存现状：\(error)")
+        }
+    }
+
     private func assign(_ value: [ChartCombo]) {
         guard combos != value else { return }
         combos = value

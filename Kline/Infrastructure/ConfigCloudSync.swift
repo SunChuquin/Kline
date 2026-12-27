@@ -11,6 +11,8 @@
 //    Favorites/favorites.json          ← 与本地 Documents 相对路径一一对应
 //    Simulation/sim.json
 //    Layouts/*.json
+//    Market/market_columns.json
+//    ChartCombos.json
 //    indicator/**/*.tdx、formula/picker/*.tdx、formula/strategy/*.tdx
 //
 //  五种模式（文件级三方合并，base 为上次同步时的云端快照）：
@@ -32,6 +34,9 @@ nonisolated enum ConfigCloudConstants {
     static let defaultRepo = "sunchuquin/kline-data"
     static let defaultBranch = "app-config"
     static let manifestPath = "manifest.json"
+    /// 不在联机同步 4 类里、但纳入配置云同步的额外配置文件（Documents 相对路径）
+    static let marketColumnsPath = "Market/market_columns.json"
+    static let chartCombosPath = "ChartCombos.json"
     static let schemaVersion = 1
     static let maxFileBytes = 16 * 1024 * 1024
     static let maxTotalBytes = 64 * 1024 * 1024
@@ -85,9 +90,12 @@ nonisolated enum ConfigCloudSyncEngine {
 
     // MARK: 受管配置路径
 
-    /// 是否属于可同步的配置（与联机同步 4 类配置一致；不含主库 tdx.db）
+    /// 是否属于可同步的配置（联机同步 4 类 + 行情列配置 + 图表组合；不含主库 tdx.db）
     static func isManagedConfigPath(_ path: String) -> Bool {
-        if path == "Favorites/favorites.json" || path == "Simulation/sim.json" {
+        if path == "Favorites/favorites.json"
+            || path == "Simulation/sim.json"
+            || path == ConfigCloudConstants.marketColumnsPath
+            || path == ConfigCloudConstants.chartCombosPath {
             return true
         }
         if path.hasPrefix("Layouts/") {
@@ -187,6 +195,13 @@ nonisolated enum ConfigCloudSyncEngine {
             let url = docs.appendingPathComponent(entry.path)
             if let data = try? Data(contentsOf: url) {
                 out[entry.path] = data
+            }
+        }
+        // 额外受管配置：行情表列配置 / 图表组合（文件不存在时不进入快照）
+        for rel in [ConfigCloudConstants.marketColumnsPath, ConfigCloudConstants.chartCombosPath] {
+            let url = docs.appendingPathComponent(rel)
+            if let data = try? Data(contentsOf: url) {
+                out[rel] = data
             }
         }
         return out
@@ -573,6 +588,9 @@ nonisolated enum ConfigCloudSyncEngine {
     private static func reloadStores() async {
         await MainActor.run {
             LANSyncReload.apply(scopes: ["favorites", "sim", "layouts", "indicators"])
+            // 配置云同步额外纳入的两类配置：行情表列配置 / 图表组合
+            MarketConfigStore.shared.reloadFromDisk()
+            ChartComboStore.shared.reloadFromDisk()
         }
     }
 }

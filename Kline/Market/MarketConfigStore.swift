@@ -142,6 +142,14 @@ final class MarketConfigStore: ObservableObject {
         }
     }
 
+    /// 配置云同步热重载：外部覆盖 / 删除 market_columns.json 后重新读档；
+    /// 文件缺失或解码失败时回退默认配置并写回沙盒（与首启行为一致）。
+    func reloadFromDisk() {
+        if !loadFromDisk() {
+            resetAll()
+        }
+    }
+
     // MARK: - 读配置
 
     func config(for page: MarketConfigPage) -> MarketPageConfig {
