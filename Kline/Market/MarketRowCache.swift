@@ -85,8 +85,8 @@ final class MarketRowCache: ObservableObject {
     private var pythonSnapshotPending: [MarketRowCutoffSlot: [Int: [KlineItem]]] = [:]
     /// 阶段 C：Python 快照计算防抖定时器
     private var pythonSnapshotTimer: Timer?
-    /// 上次 reloadForCutoffChange 使用的截止参考日期（用于判断是否修改了日期；仅开关切换时不变）
-    private var lastCutoffReference: Int = 0
+    /// 已缓存的 cutoff 口径参考日期（nil = 未缓存：启动默认只缓存 latest，开启历史日期时才按需加载并缓存）
+    private var cutoffCacheReference: Int?
     /// cutoff 口径快照代次：修改截止日期时自增；旧代次的在途回调结果直接丢弃（避免旧日期数值覆盖新日期）
     private var cutoffSnapshotEpoch = 0
     /// 数据截止日期变化已由 reloadForCutoffChange 处理 → 跳过紧随其后的 dataVersion 全量重取
@@ -166,7 +166,6 @@ final class MarketRowCache: ObservableObject {
            let saved = MarketPrewarmLevel(rawValue: raw) {
             prewarmLevel = saved
         }
-        lastCutoffReference = DataCutoffStore.shared.cutoffReferenceDate
         // 数据库就绪后预热行情数值，无需等行情页首次打开（受 prewarmOnLaunch 开关门控）
         isLoadedCancellable = db.$isLoaded
             .filter { $0 }
@@ -393,7 +392,7 @@ final class MarketRowCache: ObservableObject {
         formulaHistoryInFlight.removeAll()
         didEmergencyRetry = false
         prewarmedLevel = nil
-        lastCutoffReference = cutoffReference
+        cutoffCacheReference = nil
         skipNextDataVersionPrefetch = false
         if prewarmOnLaunch {
             prewarmMarketBars(isLoaded: true)
@@ -402,23 +401,26 @@ final class MarketRowCache: ObservableObject {
         DebugLogger.shared.log("[Cache] 主库整库替换 → 已清空按 metaID 的行缓存（新 meta \(db.metaList.count) 只）")
     }
 
-    /// 数据截止日期变化（开关切换 / 修改日期）：
-    /// - 开关切换（参考日期不变）：两套口径都已缓存 → 只切换展示口径，瞬时生效；
-    /// - 修改日期：作废 cutoff 口径旧值，后台按新日期重读「截止年周线」聚合 partial 年线后重算 cutoff 口径
-    ///   （latest 口径不受影响，不重读年线）；
+    /// 数据截止日期变化（开启历史日期 / 关闭恢复最新 / 修改日期）：
+    /// - 关闭（最新）：只切换展示口径为 latest（已缓存，瞬时）；
+    /// - 开启历史日期且该日期已缓存（同一会话内再次开启）：只切换展示口径为 cutoff（瞬时）；
+    /// - 首次开启 / 修改日期：按需加载 cutoff 口径（后台读截止年周线聚合 partial 年线 + 重算 cutoff 快照并缓存），
+    ///   latest 口径不受影响；启动时不再预缓存 cutoff 口径，避免启动进度条太久；
     /// - 尚未取到全量年线的行：按正常预取补齐。
     /// 同时清空按截止日期截断的派生缓存（迷你走势 / 公式历史 / 交易周线快照，保持原口径按需重取）。
     func reloadForCutoffChange() {
         guard db.isLoaded else { notifyRowsChanged(); return }
         // 紧随其后的 dataVersion 递增（DatabaseManager.notifyDataCutoffChanged）不再触发全量重取
         skipNextDataVersionPrefetch = true
-        let newRef = cutoffReference
-        let refChanged = newRef != lastCutoffReference
-        lastCutoffReference = newRef
         let newActive = activeSlot
+        let cutoffDate = DataCutoffStore.shared.cutoffDate
+        let newRef = cutoffReference
+        // 仅开启历史日期且该日期尚未缓存（或日期变化）时才加载 cutoff 口径
+        let needCutoffReload = cutoffDate != nil && cutoffCacheReference != newRef
 
-        if refChanged {
-            // cutoff 口径窗口已变 → 作废其 pending 与在途快照回调（旧日期结果不再写入）
+        if needCutoffReload {
+            cutoffCacheReference = newRef
+            // cutoff 口径窗口将变 → 作废其 pending 与在途快照回调（旧日期结果不再写入）
             pythonSnapshotPending[.cutoff] = [:]
             if pythonSnapshotPending.values.allSatisfy({ $0.isEmpty }) {
                 pythonSnapshotTimer?.invalidate()
@@ -443,16 +445,16 @@ final class MarketRowCache: ObservableObject {
                 needPrefetch.append(row.meta)
                 continue
             }
-            if refChanged {
-                // 修改日期：作废 cutoff 口径旧值（当前展示 cutoff 时显示 "-"），等新 partial 年线回写后重算
+            if needCutoffReload {
+                // 首次开启 / 修改日期：作废 cutoff 口径旧值（当前展示 cutoff 时显示 "-"），等新 partial 年线回写后重算
                 row.invalidateCutoffSlot()
             }
         }
         if !needPrefetch.isEmpty { prefetch(metas: needPrefetch) }
-        if refChanged { reloadCutoffYearBars(ref: newRef) }
+        if needCutoffReload { reloadCutoffYearBars(ref: newRef) }
         notifyRowsChanged()
         DebugLogger.shared.log("[Cache] 截止日期变化 → 切换口径=\(newActive == .latest ? "latest" : "cutoff")"
-                               + " ref=\(newRef) refChanged=\(refChanged)")
+                               + " ref=\(newRef) cutoffReload=\(needCutoffReload)")
         let tradingIDs = Array(Set(
             SimStore.shared.positions(accountID: nil).map(\.metaID)
             + SimStore.shared.condOrders(accountID: nil).map(\.metaID)
@@ -965,10 +967,18 @@ final class MarketRowCache: ObservableObject {
         let table = displayPeriodTable
         let weeklyTable = KlinePeriod.weekly.folderName
         let ref = cutoffReference
+        // 仅开启历史日期时才同时缓存 cutoff 口径；默认（最新）只取年线，避免启动进度条太久
+        let needCutoff = DataCutoffStore.shared.cutoffDate != nil
         computeQueue.async { [weak self] in
             let read: ([(metaID: Int, limit: Int)]) -> [Int: (yearly: [KlineItem], cutoffYearBar: KlineItem?)] = { requests in
-                // 年线全量（未截断）+ 截止年周线（聚合 partial 年线），一次批量读同时供两套口径
+                // 年线全量（未截断）；开启历史日期时再读截止年周线（聚合 partial 年线）
                 let yearly = dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests, applyCutoff: false)
+                if !needCutoff {
+                    var out: [Int: (yearly: [KlineItem], cutoffYearBar: KlineItem?)] = [:]
+                    out.reserveCapacity(requests.count)
+                    for r in requests { out[r.metaID] = (yearly[r.metaID] ?? [], nil) }
+                    return out
+                }
                 let weekly = dbm.fetchPeriodLimitedViaEngineBatch(table: weeklyTable, requests: requests,
                                                                    applyCutoff: true, cutoffOverride: ref)
                 let yearStart = (ref / 10000) * 10000 + 101
@@ -981,7 +991,7 @@ final class MarketRowCache: ObservableObject {
                 return out
             }
             self?.runEngineBatches(targets: targets, label: label, limit: limit, ref: ref,
-                                   batchSize: batchSize, verbose: false, read: read)
+                                   prepareCutoff: needCutoff, batchSize: batchSize, verbose: false, read: read)
         }
     }
 
@@ -1015,11 +1025,19 @@ final class MarketRowCache: ObservableObject {
         let table = displayPeriodTable
         let weeklyTable = KlinePeriod.weekly.folderName
         let ref = cutoffReference
+        // 仅开启历史日期时才同时缓存 cutoff 口径；默认（最新）只取年线，避免启动进度条太久
+        let needCutoff = DataCutoffStore.shared.cutoffDate != nil
         computeQueue.async { [weak self] in
             // 引擎读闭包在本闭包内构造（MainActor 上下文）→ 由 nonisolated 的 runEngineBatches 调用
             let read: ([(metaID: Int, limit: Int)]) -> [Int: (yearly: [KlineItem], cutoffYearBar: KlineItem?)] = { requests in
-                // 年线全量（未截断）+ 截止年周线（聚合 partial 年线），一次批量读同时供两套口径
+                // 年线全量（未截断）；开启历史日期时再读截止年周线（聚合 partial 年线）
                 let yearly = dbm.fetchPeriodLimitedViaEngineBatch(table: table, requests: requests, applyCutoff: false)
+                if !needCutoff {
+                    var out: [Int: (yearly: [KlineItem], cutoffYearBar: KlineItem?)] = [:]
+                    out.reserveCapacity(requests.count)
+                    for r in requests { out[r.metaID] = (yearly[r.metaID] ?? [], nil) }
+                    return out
+                }
                 let weekly = dbm.fetchPeriodLimitedViaEngineBatch(table: weeklyTable, requests: requests,
                                                                    applyCutoff: true, cutoffOverride: ref)
                 let yearStart = (ref / 10000) * 10000 + 101
@@ -1034,11 +1052,11 @@ final class MarketRowCache: ObservableObject {
             DebugLogger.shared.log("[Cache] computeQueue: HIGH BATCH START n=\(highTargets.count)")
             // 高优先级：按批取 → 批内逐只立即回写刷新 UI
             self?.runEngineBatches(targets: highTargets, label: "high", limit: limit, ref: ref,
-                                   batchSize: batchSize, verbose: true, read: read)
+                                   prepareCutoff: needCutoff, batchSize: batchSize, verbose: true, read: read)
             DebugLogger.shared.log("[Cache] computeQueue: HIGH BATCH END; LOW BATCH n=\(lowTargets.count)")
             // 低优先级：接着同一后台线程跑（inFlight 已在主线程登记，无需回主线程）
             self?.runEngineBatches(targets: lowTargets, label: "low", limit: limit, ref: ref,
-                                   batchSize: batchSize, verbose: false, read: read)
+                                   prepareCutoff: needCutoff, batchSize: batchSize, verbose: false, read: read)
         }
     }
 
@@ -1049,7 +1067,7 @@ final class MarketRowCache: ObservableObject {
     /// 引擎读以闭包（`read`）传入——闭包在 MainActor 调用点构造，故不产生隔离告警；
     /// UI 侧写入一律显式 `Task { @MainActor in }` 跳回主线程。
     private nonisolated func runEngineBatches(targets: [MetaItem], label: String, limit: Int, ref: Int,
-                                              batchSize: Int, verbose: Bool,
+                                              prepareCutoff: Bool, batchSize: Int, verbose: Bool,
                                               read: ([(metaID: Int, limit: Int)]) -> [Int: (yearly: [KlineItem], cutoffYearBar: KlineItem?)]) {
         guard !targets.isEmpty else { return }
         var start = 0
@@ -1058,10 +1076,10 @@ final class MarketRowCache: ObservableObject {
             let chunk = Array(targets[start..<end])
             let requests = chunk.map { (metaID: $0.id, limit: limit) }
             let barsByMeta = read(requests)
-            let entries = chunk.map { m -> (metaID: Int, bars: [KlineItem], cutoffYearBar: KlineItem?, ref: Int) in
+            let entries = chunk.map { m -> (metaID: Int, bars: [KlineItem], cutoffYearBar: KlineItem?, ref: Int, prepareCutoff: Bool) in
                 let got = barsByMeta[m.id]
                 return (metaID: m.id, bars: Array((got?.yearly ?? []).reversed()),
-                        cutoffYearBar: got?.cutoffYearBar, ref: ref)
+                        cutoffYearBar: got?.cutoffYearBar, ref: ref, prepareCutoff: prepareCutoff)
             }
             Task { @MainActor in
                 MarketRowCache.shared.applyPrefetchedBarsBatch(entries, label: label, verbose: verbose)
@@ -1072,33 +1090,34 @@ final class MarketRowCache: ObservableObject {
 
     /// 单只回写实现（不发 UI 通知，由调用方决定逐只发还是批末发）
     private func applyPrefetchedBarsItem(metaID: Int, bars: [KlineItem], cutoffYearBar: KlineItem?,
-                                         ref: Int, label: String, verbose: Bool) {
+                                         ref: Int, prepareCutoff: Bool, label: String, verbose: Bool) {
         inFlight.remove(metaID)
         guard let row = rows[metaID] else { return }
-        // 预取期间修改了截止日期 → 丢弃按旧日期聚合的 partial 年线，按新日期重新取数
-        if ref != cutoffReference {
+        // 预取期间修改了截止日期（仅需要 cutoff 口径时）→ 丢弃按旧日期聚合的 partial 年线，按新日期重新取数
+        if prepareCutoff, ref != cutoffReference {
             prefetch(metas: [row.meta])
             return
         }
-        // 写入全量年线并按当前截止参考日派生 latest / cutoff 两套口径窗口（两套快照重置）
-        row.setFullBars(bars, cutoffReference: cutoffReference, cutoffYearBar: cutoffYearBar)
+        // 写入全量年线并派生 latest 口径（开启历史日期时同时派生 cutoff 口径）；两套快照重置
+        row.setFullBars(bars, cutoffReference: cutoffReference, cutoffYearBar: cutoffYearBar,
+                        prepareCutoff: prepareCutoff)
         row.setActiveSlot(activeSlot)
         if bars.isEmpty {
             DebugLogger.shared.log("[Cache] prefetch(\(label)) empty metaID=\(metaID)")
         } else if verbose, let last = bars.last {
             DebugLogger.shared.log("[Cache] prefetch(\(label)) OK metaID=\(metaID) bars=\(bars.count) lastClose=\(last.close)")
         }
-        // 阶段 C：两套口径分别排入 Python 快照计算（空窗口直接标记结算）
+        // 阶段 C：已准备口径分别排入 Python 快照计算（空窗口直接标记结算）
         enqueueSnapshots(for: row)
     }
 
     /// 整批回写：批内逐只写入后在主线程合并发一次 UI 刷新通知
-    private func applyPrefetchedBarsBatch(_ entries: [(metaID: Int, bars: [KlineItem], cutoffYearBar: KlineItem?, ref: Int)],
+    private func applyPrefetchedBarsBatch(_ entries: [(metaID: Int, bars: [KlineItem], cutoffYearBar: KlineItem?, ref: Int, prepareCutoff: Bool)],
                                           label: String, verbose: Bool) {
         guard !entries.isEmpty else { return }
         for e in entries {
             applyPrefetchedBarsItem(metaID: e.metaID, bars: e.bars, cutoffYearBar: e.cutoffYearBar,
-                                    ref: e.ref, label: label, verbose: verbose)
+                                    ref: e.ref, prepareCutoff: e.prepareCutoff, label: label, verbose: verbose)
         }
         notifyRowsChanged()
     }

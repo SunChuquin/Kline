@@ -12,47 +12,43 @@ import Combine
 
 final class DataCutoffStore: ObservableObject {
     static let shared = DataCutoffStore()
-    static let key = "kline.data.cutoffDate"
-    /// 上次选中的截止日期（切换按钮关闭后再次开启时恢复；首次默认当年年初第一天）
-    static let lastKey = "kline.data.cutoffLastDate"
 
-    /// 当前数据截止日期（YYYYMMDD；nil = 最新）
+    /// 当前数据截止日期（YYYYMMDD；nil = 最新）。不持久化：重启后默认最新日期
     @Published private(set) var cutoffDate: Int?
-    /// 上次选中的截止日期（YYYYMMDD；切换按钮开启时使用）
+    /// 上次选中的截止日期（YYYYMMDD；会话内保留，再次开启时恢复；首次默认当年年初第一天）
     private(set) var lastDate: Int
 
     /// 切换按钮状态：true = 按日期截止；false = 最新日期
     var isEnabled: Bool { cutoffDate != nil }
 
-    /// 截止口径参考日期（YYYYMMDD）：开启 = 当前截止日；关闭 = 上次选中日期。
-    /// 关闭时仍按该日期预缓存 cutoff 口径，开启切换时直接复用（无需重新取数/计算）
+    /// 截止口径参考日期（YYYYMMDD）：开启 = 当前截止日；关闭 = 上次选中日期
     var cutoffReferenceDate: Int { cutoffDate ?? lastDate }
 
-    /// 线程安全读取（供后台数据库查询线程使用）
+    /// 后台查询线程读取的当前截止日期（线程安全；nil = 最新）
+    private static let stateLock = NSLock()
+    nonisolated(unsafe) private static var _currentCutoffDate: Int?
     static var currentCutoffDate: Int? {
-        let v = UserDefaults.standard.integer(forKey: key)
-        return v > 0 ? v : nil
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _currentCutoffDate
+    }
+    private static func updateCurrentCutoff(_ date: Int?) {
+        stateLock.lock()
+        _currentCutoffDate = date
+        stateLock.unlock()
     }
 
-    /// 当年年初第一天（YYYYMMDD，如 20260101）——切换按钮首次开启时的默认日期
+    /// 当年年初第一天（YYYYMMDD，如 20260101）——首次开启时的默认日期
     static func yearStartDate(_ now: Date = Date()) -> Int {
         let year = Calendar.current.component(.year, from: now)
         return year * 10000 + 101
     }
 
     private init() {
-        let v = UserDefaults.standard.integer(forKey: Self.key)
-        let current = v > 0 ? v : nil
-        cutoffDate = current
-        let storedLast = UserDefaults.standard.integer(forKey: Self.lastKey)
-        if storedLast > 0 {
-            lastDate = storedLast
-        } else {
-            // 兼容历史直接写入的 cutoffDate：作为上次日期继承；否则默认当年年初第一天
-            let fallback = current ?? Self.yearStartDate()
-            lastDate = fallback
-            UserDefaults.standard.set(fallback, forKey: Self.lastKey)
-        }
+        // 不持久化：启动默认关闭（最新日期），仅会话内保留用户选择
+        cutoffDate = nil
+        lastDate = Self.yearStartDate()
+        Self.updateCurrentCutoff(nil)
     }
 
     /// 切换按钮：开启 = 按上次日期截止（首次为当年年初第一天）；关闭 = 最新日期
@@ -60,20 +56,15 @@ final class DataCutoffStore: ObservableObject {
         setCutoff(enabled ? lastDate : nil)
     }
 
-    /// 设置/清除截止日期（nil = 恢复最新），并驱动全 App 刷新
+    /// 设置/清除截止日期（nil = 恢复最新），并驱动全 App 刷新（仅会话内生效，不写盘）
     func setCutoff(_ date: Int?) {
         let next = (date ?? 0) > 0 ? date : nil
         guard next != cutoffDate else { return }
         cutoffDate = next
-        if let next {
-            UserDefaults.standard.set(next, forKey: Self.key)
-            if next != lastDate {
-                lastDate = next
-                UserDefaults.standard.set(next, forKey: Self.lastKey)
-            }
-        } else {
-            UserDefaults.standard.removeObject(forKey: Self.key)
+        if let next, next != lastDate {
+            lastDate = next
         }
+        Self.updateCurrentCutoff(next)
         DebugLogger.shared.log("[DataCutoff] 数据截止日期 → \(next.map(String.init) ?? "最新")")
         notifyChanged()
     }
