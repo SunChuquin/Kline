@@ -40,6 +40,8 @@ struct MarketLayoutBView: View {
     @ObservedObject private var chartAccountRouter = MarketChartAccountRouter.shared
     /// 数据截止日期选择面板开合（工具条日期入口触发）
     @State private var showCutoffDatePanel = false
+    /// 面板草稿：是否按日期截止（确认后才写入全局配置）
+    @State private var cutoffPickerEnabled = false
     /// 日期选择器当前选中值（确认后才写入全局截止日）
     @State private var cutoffPickerDate = Date()
 
@@ -80,9 +82,10 @@ struct MarketLayoutBView: View {
                 // 数据截止日期选择面板（工具条日期入口弹出；与账户弹窗同一层，居中显示）
                 if showCutoffDatePanel {
                     DismissibleOverlayCard(onDismiss: { closeCutoffPicker() }) {
-                        MarketCutoffDatePanel(pickerDate: $cutoffPickerDate,
-                                              onConfirm: { date in
-                                                  DataCutoffStore.shared.setCutoff(date)
+                        MarketCutoffDatePanel(draftEnabled: $cutoffPickerEnabled,
+                                              pickerDate: $cutoffPickerDate,
+                                              onConfirm: { enabled, date in
+                                                  DataCutoffStore.shared.setCutoff(enabled ? date : nil)
                                                   closeCutoffPicker()
                                               },
                                               onCancel: { closeCutoffPicker() })
@@ -152,10 +155,14 @@ struct MarketLayoutBView: View {
                            onOpenCutoffPicker: { openCutoffPicker() })
     }
 
-    /// 打开数据截止日期选择面板：初值取当前截止日（无则当天），并收起账户弹窗避免叠层
+    /// 打开数据截止日期选择面板：开关初值 = 当前是否开启；日期初值 = 当前截止日，
+    /// 未开启时取上次选中日期（首次为当年年初第一天），并收起账户弹窗避免叠层
     private func openCutoffPicker() {
         chartAccountRouter.close()
-        cutoffPickerDate = DataCutoffStore.shared.cutoffDate.flatMap(DataCutoffStore.date(from:)) ?? Date()
+        let store = DataCutoffStore.shared
+        cutoffPickerEnabled = store.isEnabled
+        let initial = store.cutoffDate ?? store.lastDate
+        cutoffPickerDate = DataCutoffStore.date(from: initial) ?? Date()
         withAnimation(.easeOut(duration: 0.15)) { showCutoffDatePanel = true }
     }
 
@@ -649,9 +656,9 @@ private struct MarketWorkspaceBar: View {
         isFavoritesMode && favoritesModel.currentGroup.id == FavoritesStore.comboGroupID
     }
 
-    /// 紧凑宽且自选公式分组（工具条按钮最多）时隐藏数量，给账户筛选按钮让位；其余形态保持原样
+    /// 紧凑宽且自选分组（工具条按钮最多）时隐藏数量，给账户筛选 / 数据截止按钮让位；其余形态保持原样
     private var showsCount: Bool {
-        if isCompact && isFavoritesMode && favoritesModel.currentGroup.kind == .formula { return false }
+        if isCompact && isFavoritesMode && !isComboGroup { return false }
         return true
     }
 
@@ -671,7 +678,7 @@ private struct MarketWorkspaceBar: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            MarketCutoffControl(onOpenPicker: onOpenCutoffPicker)
+            MarketCutoffControl(isCompact: isCompact, onOpenPicker: onOpenCutoffPicker)
             MarketChartAccountButton()
             if isFavoritesMode {
                 favoritesToolbar
@@ -737,46 +744,60 @@ private struct MarketWorkspaceBar: View {
 /// 工具条「数据截止日期」切换控件（行情分组与自选分组共用，统一全局配置）：
 /// - 切换按钮默认关闭 = 最新日期（不截断）；
 /// - 开启 = 按上次选中日期截断（首次默认当年年初第一天），并出现日期入口；
-/// - 点击日期入口弹出日期选择面板，可修改截止日期。
+/// - 点击日期入口弹出日期选择面板，可修改截止日期；
+/// - 紧凑态（<600）空间有限：只保留图标按钮，点击直接打开面板（面板内含切换开关与日期选择）。
 private struct MarketCutoffControl: View {
     @ObservedObject private var cutoff = DataCutoffStore.shared
+    var isCompact: Bool = false
     let onOpenPicker: () -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
+        if isCompact {
+            // 紧凑态：单个图标按钮 = 打开面板（面板内「按日期截止」开关 + 日期选择器）
             ToolbarIconButton(icon: "calendar",
-                              label: cutoff.isEnabled
-                                ? "数据截止日期（已开启，点击关闭恢复最新）"
-                                : "数据截止日期（已关闭，点击按日期截止）",
+                              label: cutoff.isEnabled ? "数据截止日期（已开启）" : "数据截止日期（已关闭）",
                               isActive: cutoff.isEnabled,
                               accessibilityIdentifier: "market.cutoff.toggle") {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    cutoff.setEnabled(!cutoff.isEnabled)
-                }
+                onOpenPicker()
             }
-            if cutoff.isEnabled {
-                Button(action: onOpenPicker) {
-                    Text(DataCutoffStore.displayText(cutoff.cutoffDate))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(AppColors.accent)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(height: 28)
-                        .background(Capsule().fill(AppColors.accent.opacity(0.12)))
-                        .contentShape(Rectangle())
+        } else {
+            HStack(spacing: 0) {
+                ToolbarIconButton(icon: "calendar",
+                                  label: cutoff.isEnabled
+                                    ? "数据截止日期（已开启，点击关闭恢复最新）"
+                                    : "数据截止日期（已关闭，点击按日期截止）",
+                                  isActive: cutoff.isEnabled,
+                                  accessibilityIdentifier: "market.cutoff.toggle") {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        cutoff.setEnabled(!cutoff.isEnabled)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("选择数据截止日期")
-                .accessibilityIdentifier("market.cutoff.date")
+                if cutoff.isEnabled {
+                    Button(action: onOpenPicker) {
+                        Text(DataCutoffStore.displayText(cutoff.cutoffDate))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(AppColors.accent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                            .background(Capsule().fill(AppColors.accent.opacity(0.12)))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("选择数据截止日期")
+                    .accessibilityIdentifier("market.cutoff.date")
+                }
             }
         }
     }
 }
 
-/// 数据截止日期选择面板：日期选择 + 取消 / 确定（开关关闭即恢复最新，面板不提供清除按钮）
+/// 数据截止日期选择面板：切换开关（默认关闭 = 最新日期）+ 开启后显示日期选择 + 取消 / 确定。
+/// 开关与日期均为草稿状态，点「确定」才写入全局配置（关闭开关 = 恢复最新日期）。
 private struct MarketCutoffDatePanel: View {
+    @Binding var draftEnabled: Bool
     @Binding var pickerDate: Date
-    let onConfirm: (Int) -> Void
+    let onConfirm: (Bool, Int) -> Void
     let onCancel: () -> Void
 
     var body: some View {
@@ -785,27 +806,42 @@ private struct MarketCutoffDatePanel: View {
         let maxDate = cal.startOfDay(for: Date())
         let boundDate = min(max(pickerDate, minDate), maxDate)
         return VStack(alignment: .leading, spacing: 12) {
-            Text("选择数据截止日期")
+            Text("数据截止日期")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundColor(AppColors.textPrimary)
-            Text("选择后隐藏该日期之后的行情表格、标的图表、账户与交割单数据；关闭截止开关即恢复最新")
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            DatePicker("", selection: Binding(
-                get: { boundDate },
-                set: { pickerDate = $0 }
-            ), in: minDate...maxDate, displayedComponents: .date)
-            .datePickerStyle(.graphical)
-            .labelsHidden()
-            .environment(\.locale, Locale(identifier: "zh_CN"))
+            Toggle(isOn: $draftEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("按日期截止")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(AppColors.textPrimary)
+                    Text(draftEnabled
+                         ? "已隐藏 \(DataCutoffStore.displayText(DataCutoffStore.yyyymmdd(from: boundDate))) 之后的行情、图表与账户数据"
+                         : "关闭时显示最新数据")
+                        .font(.system(size: 12))
+                        .foregroundColor(AppColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .tint(AppColors.accent)
+            .accessibilityIdentifier("market.cutoff.switch")
+            if draftEnabled {
+                DatePicker("", selection: Binding(
+                    get: { boundDate },
+                    set: { pickerDate = $0 }
+                ), in: minDate...maxDate, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+                .environment(\.locale, Locale(identifier: "zh_CN"))
+                .frame(maxWidth: .infinity)
+            }
             HStack(spacing: 10) {
                 Spacer(minLength: 8)
                 Button("取消") { onCancel() }
                     .buttonStyle(.plain)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(AppColors.textSecondary)
-                Button("确定") { onConfirm(DataCutoffStore.yyyymmdd(from: boundDate)) }
+                Button("确定") { onConfirm(draftEnabled, DataCutoffStore.yyyymmdd(from: boundDate)) }
                     .buttonStyle(.plain)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(AppColors.accent)
