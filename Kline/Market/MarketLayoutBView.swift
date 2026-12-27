@@ -754,12 +754,7 @@ private struct MarketCutoffControl: View {
     var body: some View {
         if isCompact {
             // 紧凑态：单个图标按钮 = 打开面板（面板内「按日期截止」开关 + 日期选择器）
-            ToolbarIconButton(icon: "calendar",
-                              label: cutoff.isEnabled ? "数据截止日期（已开启）" : "数据截止日期（已关闭）",
-                              isActive: cutoff.isEnabled,
-                              accessibilityIdentifier: "market.cutoff.toggle") {
-                onOpenPicker()
-            }
+            toggleButton(onTap: onOpenPicker)
         } else {
             HStack(spacing: 0) {
                 if cutoff.isEnabled {
@@ -777,18 +772,32 @@ private struct MarketCutoffControl: View {
                     .accessibilityLabel("选择数据截止日期")
                     .accessibilityIdentifier("market.cutoff.date")
                 }
-                ToolbarIconButton(icon: "calendar",
-                                  label: cutoff.isEnabled
-                                    ? "数据截止日期（已开启，点击关闭恢复最新）"
-                                    : "数据截止日期（已关闭，点击按日期截止）",
-                                  isActive: cutoff.isEnabled,
-                                  accessibilityIdentifier: "market.cutoff.toggle") {
+                toggleButton(onTap: {
                     withAnimation(.easeOut(duration: 0.15)) {
                         cutoff.setEnabled(!cutoff.isEnabled)
                     }
-                }
+                })
             }
         }
+    }
+
+    /// 切换按钮：高亮 / 非高亮样式与 K 线「联动光标」按钮一致（开启=强调色、关闭=三级文字色，无选中底色）；
+    /// 尺寸沿用 ToolbarIconButton 规格（40×40 视觉 / 44×44 命中 / 20pt 图标）。
+    private func toggleButton(onTap: @escaping () -> Void) -> some View {
+        Button(action: onTap) {
+            Image(systemName: "calendar")
+                .font(.system(size: 20, weight: .regular))
+                .foregroundColor(cutoff.isEnabled ? AppColors.accent : AppColors.textTertiary)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+        .accessibilityLabel(cutoff.isEnabled
+                            ? "数据截止日期（已开启，点击关闭恢复最新）"
+                            : "数据截止日期（已关闭，点击按日期截止）")
+        .accessibilityIdentifier("market.cutoff.toggle")
     }
 }
 
