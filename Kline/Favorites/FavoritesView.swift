@@ -9,50 +9,7 @@
 
 import SwiftUI
 
-// MARK: - 主页面（按布局偏好分发的容器）
-
-/// 自选页容器：按 `PageLayoutStore.favoritesLayout` 分发到四档布局。
-/// 页面状态（分组 Tab / 当前分组标的 / 排序快照 / 浮层 / 横向滚动）统一由 `FavoritesPageModel` 持有，
-/// 容器层只保留数据源观测（触发重算）与浮层挂载。
-struct FavoritesView: View {
-    @StateObject private var model = FavoritesPageModel()
-
-    // 容器层保留的观测对象：数据源变化（分组增删改 / 加载完毕 / 行数据到达 / 列配置变更）时
-    // 触发容器重绘，进而让各布局视图重算派生数据（写法与行情页 MarketView 同惯例）
-    @ObservedObject private var dbm = DatabaseManager.shared
-    @ObservedObject private var fav = FavoritesStore.shared
-    @ObservedObject private var rowCache = MarketRowCache.shared
-    @ObservedObject private var colCfg = MarketConfigStore.shared
-
-    var body: some View {
-        FavoritesLayoutBView(model: model)
-        // 异形屏横屏贴边已由 ContentView 根布局统一处理，此处仅实测宿主宽度
-        // （贴边后的真实可视宽），供 maxHOffset 计算横向滚动上限
-        .marketTableHostWidth(to: $model.tableVisibleWidth)
-        // 布局自带的常驻横向占位（B 档分组侧栏；紧凑宽下侧栏折叠为抽屉 → 0）
-        // → 修正表格横向滚动上限（容器实测的是整页宽度）
-        .onAppear {
-            if dbm.isLoaded { model.prefetchAllGroups() }
-            if model.tableWidthInset != sidebarInset { model.tableWidthInset = sidebarInset }
-        }
-        // 旋转 / 分屏让宿主宽跨过 600 阈值：B 档侧栏在「常驻 ↔ 抽屉收纳」间切换，inset 跟随重算
-        .onChange(of: model.tableVisibleWidth) { _ in
-            if model.tableWidthInset != sidebarInset { model.tableWidthInset = sidebarInset }
-        }
-        .onChange(of: dbm.isLoaded) { loaded in
-            if loaded { model.prefetchAllGroups() }
-        }
-        // 4 个呈现层（列配置 / 管理分组（含新建分组） / 公式编辑 / 加入分组）挂在容器层，四档共用
-        .favoritesSheets(model: model)
-    }
-
-    /// B 档常驻侧栏的表格横向占位：regular 宽（≥600）按分组名长度计算侧栏宽；
-    /// 紧凑宽（侧栏已折叠为抽屉、工作区占满整页）为 0。
-    private var sidebarInset: CGFloat {
-        let w = model.tableVisibleWidth
-        return CompactWidth.isCompact(w) ? 0 : FavoritesGroupSidebar.regularWidth(for: model)
-    }
-}
+// MARK: - 自选分组弹窗（自选页已并入行情页，原独立 FavoritesView / FavoritesLayoutBView 已删除）
 
 // MARK: - 辅助 Identifiable 包装
 
@@ -398,8 +355,4 @@ extension FavoritesStore {
         mutate(&groups[idx])
         saveToDisk()
     }
-}
-
-#Preview {
-    FavoritesView()
 }

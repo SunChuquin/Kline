@@ -419,8 +419,8 @@ struct MarketCategorySidebar: View {
                 }
                 .padding(.vertical, 6)
             }
-            // 自选分组管理入口（新建分组 / 管理分组，两按钮样式）：固定在侧栏底部，不随内容滚动
-            FavoritesGroupFooterButtons(model: favoritesModel)
+            // 自选分组管理入口：固定在侧栏底部，不随内容滚动
+            MarketFavoritesGroupFooter(model: favoritesModel)
         }
         .background(AppColors.cardBackground)
         .onAppear { expandActiveSection() }
@@ -506,6 +506,35 @@ struct MarketCategorySidebar: View {
         case .market: return model.selectedTab.rawValue == item.key
         case .picker: return model.pickerSeg.rawValue == item.key
         case .fav: return model.currentFavoritesGroup.id.uuidString == item.key
+        }
+    }
+}
+
+/// 行情页侧栏底部自选分组管理入口（原 FavoritesLayoutBView 内的 FavoritesGroupFooterButtons 迁入；
+/// 自选页已并入行情页，原独立自选页布局代码已删除）
+private struct MarketFavoritesGroupFooter: View {
+    @ObservedObject var model: FavoritesPageModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            Button(action: { model.showManageSheet = true }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 12, weight: .medium))
+                    Text("管理分组").font(.system(size: 12, weight: .medium))
+                }
+                .foregroundColor(AppColors.accent)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(RoundedRectangle(cornerRadius: 8)
+                    .fill(AppColors.pageBackground))
+                .overlay(RoundedRectangle(cornerRadius: 8)
+                    .stroke(AppColors.separator, lineWidth: 0.5))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(8)
+            .background(AppColors.cardBackground)
         }
     }
 }

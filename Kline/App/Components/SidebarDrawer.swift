@@ -50,8 +50,6 @@ struct SidebarDrawer<Selection: Hashable, RowContent: View, Footer: View>: View 
     let rowContent: (Selection, _ isActive: Bool) -> RowContent
     /// 面板停靠侧：默认 leading（左缘滑出，与常驻侧栏同侧）
     var edge: SidebarDrawerEdge = .leading
-    /// 面板宽度（nil = 默认最大 280，按屏幕宽度收缩）；调用方可按内容长度传入更窄宽度
-    var preferredWidth: CGFloat? = nil
     /// 面板底部操作区（默认空）
     let footer: () -> Footer
 
@@ -62,8 +60,7 @@ struct SidebarDrawer<Selection: Hashable, RowContent: View, Footer: View>: View 
          onSelect: @escaping (Selection) -> Void,
          @ViewBuilder rowContent: @escaping (Selection, _ isActive: Bool) -> RowContent,
          edge: SidebarDrawerEdge = .leading,
-         @ViewBuilder footer: @escaping () -> Footer = { EmptyView() },
-         preferredWidth: CGFloat? = nil) {
+         @ViewBuilder footer: @escaping () -> Footer = { EmptyView() }) {
         self._isPresented = isPresented
         self.title = title
         self.options = options
@@ -72,13 +69,12 @@ struct SidebarDrawer<Selection: Hashable, RowContent: View, Footer: View>: View 
         self.rowContent = rowContent
         self.edge = edge
         self.footer = footer
-        self.preferredWidth = preferredWidth
     }
 
-    /// 面板宽度：默认最大 280，调用方传入 preferredWidth 时按内容宽度适度收窄；
-    /// 极窄屏（如滑 Over 320）再收窄，两侧各留 16pt 边距
+    /// 面板最大宽 ~280：既放得下「图标 + 名称 + 数量」行，又不会在 414pt 窄屏盖过
+    /// 工作区；极窄屏（如滑 Over 320）再收窄，两侧各留 16pt 边距
     private var panelWidth: CGFloat {
-        min(preferredWidth ?? 280, UIScreen.main.bounds.width - 32)
+        min(280, UIScreen.main.bounds.width - 32)
     }
 
     /// 面板最大高：70% 屏高，行多时面板内滚动、不遮满整页
