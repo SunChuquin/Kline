@@ -100,12 +100,12 @@ enum MarketField: String, CaseIterable, Codable, Identifiable, Hashable {
         }
     }
 
-    /// 数值涨跌着色：true=上涨红色/下跌绿色
+    /// 数值涨跌着色：true=上涨红色/下跌绿色（振幅无方向，不着色，颜色同成交额 = 主文字色）
     var isTintedByChange: Bool {
         switch self {
         case .latestPrice, .prevClose, .change, .changePct,
              .open, .high, .low,
-             .amplitude, .volRatio,
+             .volRatio,
              .pct3d, .pct5d, .pct10d, .pct20d, .pct60d, .pctYTD:
             return true
         default:

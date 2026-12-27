@@ -250,11 +250,15 @@ final class MarketRow: Identifiable, Hashable {
         case .turnover:
             guard let v = number else { return "-" }
             return formatTurnover(v)
-        case .changePct, .amplitude, .turnoverRate,
+        case .changePct, .turnoverRate,
              .pct3d, .pct5d, .pct10d, .pct20d, .pct60d, .pctYTD:
             guard let v = number else { return "-" }
             let sign = v > 0 ? "+" : ""
             return "\(sign)\(String(format: "%.2f", v))%"
+        case .amplitude:
+            // 振幅为无方向百分比：不带 + 号（颜色同成交额 = 主文字色，不参与涨跌着色）
+            guard let v = number else { return "-" }
+            return String(format: "%.2f%%", v)
         case .change:
             guard let v = number else { return "-" }
             let sign = v > 0 ? "+" : ""
