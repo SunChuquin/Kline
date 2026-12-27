@@ -433,12 +433,12 @@ struct MarketCategorySidebar: View {
     var onItemSelected: (() -> Void)? = nil
     @ObservedObject private var collapseStore = MarketSidebarCollapseStore.shared
 
-    /// 侧栏宽度：非紧凑态按内容收窄（原页宽 1/4，现直接缩小 1/3 → 约页宽 1/6），
+    /// 侧栏宽度：非紧凑态按内容收窄（原页宽 1/4 → 1/6，再缩短 1/5 → 约页宽 1/7.5），
     /// 下限 112pt 保证「图标 + 4 字分类名」可读。
     /// 容器据此写入 model.tableWidthInset 修正表格横向滚动上限；首帧未实测（<=0）时退回屏幕宽估算。
     static func regularWidth(for pageWidth: CGFloat) -> CGFloat {
         let w = pageWidth > 0 ? pageWidth : UIScreen.main.bounds.width
-        return max(112, (w / 6).rounded())
+        return max(112, (w / 6 * 0.8).rounded())
     }
 
     var body: some View {
