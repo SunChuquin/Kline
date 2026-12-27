@@ -762,16 +762,6 @@ private struct MarketCutoffControl: View {
             }
         } else {
             HStack(spacing: 0) {
-                ToolbarIconButton(icon: "calendar",
-                                  label: cutoff.isEnabled
-                                    ? "数据截止日期（已开启，点击关闭恢复最新）"
-                                    : "数据截止日期（已关闭，点击按日期截止）",
-                                  isActive: cutoff.isEnabled,
-                                  accessibilityIdentifier: "market.cutoff.toggle") {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        cutoff.setEnabled(!cutoff.isEnabled)
-                    }
-                }
                 if cutoff.isEnabled {
                     Button(action: onOpenPicker) {
                         Text(DataCutoffStore.displayText(cutoff.cutoffDate))
@@ -786,6 +776,16 @@ private struct MarketCutoffControl: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("选择数据截止日期")
                     .accessibilityIdentifier("market.cutoff.date")
+                }
+                ToolbarIconButton(icon: "calendar",
+                                  label: cutoff.isEnabled
+                                    ? "数据截止日期（已开启，点击关闭恢复最新）"
+                                    : "数据截止日期（已关闭，点击按日期截止）",
+                                  isActive: cutoff.isEnabled,
+                                  accessibilityIdentifier: "market.cutoff.toggle") {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        cutoff.setEnabled(!cutoff.isEnabled)
+                    }
                 }
             }
         }

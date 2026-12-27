@@ -54,7 +54,9 @@ final class SearchPageModel: ObservableObject {
             // 回调本身在主线程，但模型是 @MainActor：显式跳回主 actor 再写状态
             Task { @MainActor in
                 guard let self = self, token == self.searchToken else { return }
-                self.searchResults = results
+                // 数据截止日期早于首次行情日期的标的（当时尚未上市、无数据）隐藏（与行情/自选表格同口径）
+                let cutoff = DataCutoffStore.shared.cutoffDate
+                self.searchResults = results.filter { $0.isVisible(underCutoff: cutoff) }
                 self.keywordSearched = true
             }
         }
@@ -69,14 +71,20 @@ final class SearchPageModel: ObservableObject {
             typeResults = []
         } else {
             typeFilter = type
-            typeResults = db.metaList.filter { $0.type == type }
+            typeResults = filteredType(type)
         }
     }
 
     /// 数据库刚加载完时补算一次：避免冷启动下先点类型芯片拿到空快照
     func reloadTypeResults() {
         guard let type = typeFilter else { return }
-        typeResults = db.metaList.filter { $0.type == type }
+        typeResults = filteredType(type)
+    }
+
+    /// 某类型下的可见标的（按数据截止日期隐藏截止日前未上市的标的）
+    private func filteredType(_ type: String) -> [MetaItem] {
+        let cutoff = DataCutoffStore.shared.cutoffDate
+        return db.metaList.filter { $0.type == type && $0.isVisible(underCutoff: cutoff) }
     }
 
     // MARK: 打开结果
