@@ -18,6 +18,7 @@ struct MarketChartAccountButton: View {
                           label: "K线买卖点账户",
                           style: .normal,
                           isActive: store.selection != .off,
+                          linkStyle: true,
                           accessibilityIdentifier: "market.chartAccount.entry") {
             MarketChartAccountRouter.shared.requestOpen()
         }

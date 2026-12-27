@@ -742,10 +742,9 @@ private struct MarketWorkspaceBar: View {
 // MARK: - 数据截止日期切换控件（行情/自选工具条共用）
 
 /// 工具条「数据截止日期」切换控件（行情分组与自选分组共用，统一全局配置）：
-/// - 切换按钮默认关闭 = 最新日期（不截断）；
-/// - 开启 = 按上次选中日期截断（首次默认当年年初第一天）；
-/// - 日期入口常显：开启显示当前截止日，关闭（最新）显示主库最新交易日；点击弹出日期选择面板；
-/// - 紧凑态（<600）空间有限：只保留图标按钮，点击直接打开面板（面板内含切换开关与日期选择）。
+/// - 日期入口常显（不再提供单独的日历切换按钮，启用/关闭由面板内「按日期截止」开关控制）：
+///   开启显示当前截止日，关闭（最新）显示主库最新交易日；点击弹出日期选择面板；
+/// - 紧凑态（<600）空间有限：日期用短格式（当年 MM-dd，非当年 yy-MM-dd），点击同样打开面板。
 private struct MarketCutoffControl: View {
     @ObservedObject private var cutoff = DataCutoffStore.shared
     /// 主库最新交易日（截止关闭时日期入口显示该日期）
@@ -753,62 +752,42 @@ private struct MarketCutoffControl: View {
     var isCompact: Bool = false
     let onOpenPicker: () -> Void
 
-    /// 日期入口文本：开启 = 当前截止日；关闭（最新）= 主库最新交易日
+    /// 日期入口文本：开启 = 当前截止日；关闭（最新）= 主库最新交易日。
+    /// 紧凑态用短格式避免挤占工具条（当年 MM-dd，非当年 yy-MM-dd）。
     private var dateText: String {
-        if cutoff.isEnabled { return DataCutoffStore.displayText(cutoff.cutoffDate) }
-        if let latest = db.latestTradeDate { return DataCutoffStore.displayText(latest) }
-        return "最新"
+        let date: Int?
+        if cutoff.isEnabled {
+            date = cutoff.cutoffDate
+        } else {
+            date = db.latestTradeDate
+        }
+        guard let date else { return "最新" }
+        let full = DataCutoffStore.displayText(date)
+        guard isCompact else { return full }
+        let year = date / 10000
+        let currentYear = Calendar.current.component(.year, from: Date())
+        if year == currentYear { return String(full.suffix(5)) }   // MM-dd
+        return String(full.suffix(8))                               // yy-MM-dd
     }
 
     var body: some View {
-        if isCompact {
-            // 紧凑态：单个图标按钮 = 打开面板（面板内「按日期截止」开关 + 日期选择器）
-            toggleButton(onTap: onOpenPicker)
-        } else {
-            HStack(spacing: 0) {
-                Button(action: onOpenPicker) {
-                    Text(dateText)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(cutoff.isEnabled ? AppColors.accent : AppColors.textSecondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(height: 28)
-                        .background(Capsule().fill(cutoff.isEnabled
-                                                   ? AppColors.accent.opacity(0.12)
-                                                   : AppColors.cardHoverBackground))
-                        // 视觉胶囊 28pt，命中区撑到 44pt 高（与右侧 ToolbarIconButton 触摸区域一致）
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(cutoff.isEnabled ? "选择数据截止日期" : "选择数据截止日期（当前显示最新交易日）")
-                .accessibilityIdentifier("market.cutoff.date")
-                toggleButton(onTap: {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        cutoff.setEnabled(!cutoff.isEnabled)
-                    }
-                })
-            }
-        }
-    }
-
-    /// 切换按钮：高亮 / 非高亮样式与 K 线「联动光标」按钮一致（开启=强调色、关闭=三级文字色，无选中底色）；
-    /// 尺寸沿用 ToolbarIconButton 规格（40×40 视觉 / 44×44 命中 / 20pt 图标）。
-    private func toggleButton(onTap: @escaping () -> Void) -> some View {
-        Button(action: onTap) {
-            Image(systemName: "calendar")
-                .font(.system(size: 20, weight: .regular))
-                .foregroundColor(cutoff.isEnabled ? AppColors.accent : AppColors.textTertiary)
-                .frame(width: 40, height: 40)
+        Button(action: onOpenPicker) {
+            Text(dateText)
+                .font(.system(size: isCompact ? 11 : 12, weight: .medium))
+                .foregroundColor(cutoff.isEnabled ? AppColors.accent : AppColors.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, isCompact ? 6 : 8)
+                .frame(height: 28)
+                .background(Capsule().fill(cutoff.isEnabled
+                                           ? AppColors.accent.opacity(0.12)
+                                           : AppColors.cardHoverBackground))
+                // 视觉胶囊 28pt，命中区撑到 44pt 高（与右侧 ToolbarIconButton 触摸区域一致）
+                .frame(height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
-        .accessibilityLabel(cutoff.isEnabled
-                            ? "数据截止日期（已开启，点击关闭恢复最新）"
-                            : "数据截止日期（已关闭，点击按日期截止）")
-        .accessibilityIdentifier("market.cutoff.toggle")
+        .accessibilityLabel(cutoff.isEnabled ? "选择数据截止日期" : "选择数据截止日期（当前显示最新交易日）")
+        .accessibilityIdentifier("market.cutoff.date")
     }
 }
 

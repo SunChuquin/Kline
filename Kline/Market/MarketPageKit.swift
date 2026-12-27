@@ -810,7 +810,7 @@ struct MarketToolBar: View {
             }
             MarketToolButton(icon: "arrow.left.and.right.square", title: "边线调整",
                              isActive: model.edgeAdjust,
-                             style: .accent) {
+                             linkStyle: true) {
                 model.edgeAdjust.toggle()
             }
             MarketToolButton(icon: "magnifyingglass", title: "搜索") {
@@ -831,6 +831,8 @@ struct MarketToolButton: View {
     let title: String
     var isActive: Bool = false
     var style: ToolbarIconButton.Style = .normal
+    /// 高亮/非高亮样式对齐「联动光标」按钮（强调色 / 三级文字色，无选中底色）
+    var linkStyle: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -838,6 +840,7 @@ struct MarketToolButton: View {
                           label: title,
                           style: style,
                           isActive: isActive,
+                          linkStyle: linkStyle,
                           action: action)
     }
 }

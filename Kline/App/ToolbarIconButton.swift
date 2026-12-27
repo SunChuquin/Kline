@@ -33,6 +33,8 @@ struct ToolbarIconButton: View {
     var style: Style = .normal
     /// 选中态（如编辑模式、边线调整）
     var isActive: Bool = false
+    /// 高亮/非高亮样式对齐 K 线「联动光标」按钮：高亮 = 强调色（无选中底色），非高亮 = 三级文字色
+    var linkStyle: Bool = false
     /// 进行中：显示进度圈替代图标（如刷新）
     var isBusy: Bool = false
     /// 右上角角标数字（如条件单监控数）
@@ -84,7 +86,7 @@ struct ToolbarIconButton: View {
         .frame(width: 40, height: 40)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isActive ? AppColors.selectedBackground : Color.clear)
+                .fill(isActive && !linkStyle ? AppColors.selectedBackground : Color.clear)
         )
     }
 
@@ -92,6 +94,7 @@ struct ToolbarIconButton: View {
     private var resolvedColor: Color {
         guard isEnabled else { return AppColors.statusIdle.opacity(0.55) }
         if isActive { return AppColors.accent }
+        if linkStyle { return AppColors.textTertiary }
         switch style {
         case .normal:      return AppColors.textSecondary
         case .accent:      return AppColors.accent
