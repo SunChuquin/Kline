@@ -483,6 +483,16 @@ struct ProfileDetailView: View {
         }
         .padding(16)
         .frame(maxWidth: 360)
+        // 实心卡片背景（避免透出下方设置列表）
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(AppColors.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(AppColors.separator.opacity(0.8), lineWidth: 0.5)
+        )
+        .shadow(color: Color.black.opacity(0.18), radius: 16, y: 6)
     }
 
     /// 预热档位说明（范围 + 实时数量；与 MarketRowCache.prewarmMetas 同口径）
