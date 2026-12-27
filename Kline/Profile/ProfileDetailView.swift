@@ -82,12 +82,6 @@ struct ProfileDetailView: View {
     @State private var showIndexCardGallery = false
     /// 启动预热档位选择弹窗开合（统一单选弹窗 SelectionPopover）
     @State private var showPrewarmLevelPanel = false
-    /// 数据截止日期选择面板开合
-    @State private var showCutoffDatePanel = false
-    /// 日期选择器当前选中值（确认后才写入全局截止日）
-    @State private var cutoffPickerDate = Date()
-    /// 全局数据截止日期（行情缓存卡片内选择/清除）
-    @ObservedObject private var dataCutoff = DataCutoffStore.shared
     /// 配置云同步（CNB 独立分支，五模式）
     @ObservedObject private var configCloud = ConfigCloudSync.shared
     /// 联机同步（局域网设备间同步，全屏 overlay）
@@ -186,16 +180,6 @@ struct ProfileDetailView: View {
                         withAnimation(.easeOut(duration: 0.15)) { showPrewarmLevelPanel = false }
                     }
                 )
-                .transition(.opacity)
-                .zIndex(1001)
-            }
-            // 数据截止日期选择面板（自绘卡片，避免被 ScrollView 裁剪）
-            if showCutoffDatePanel {
-                DismissibleOverlayCard(onDismiss: {
-                    withAnimation(.easeOut(duration: 0.15)) { showCutoffDatePanel = false }
-                }) {
-                    cutoffDatePanel
-                }
                 .transition(.opacity)
                 .zIndex(1001)
             }
@@ -399,34 +383,6 @@ struct ProfileDetailView: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 6)
                 }
-                insetDivider
-                SettingsSelectionRow(title: "数据截止日期",
-                                     value: DataCutoffStore.displayText(dataCutoff.cutoffDate),
-                                     minHeight: 52,
-                                     horizontalPadding: 16,
-                                     titleFontSize: 16,
-                                     valueFontSize: 14,
-                                     accessibilityIdentifier: "profile.dataCutoff.select") {
-                    cutoffPickerDate = dataCutoff.cutoffDate.flatMap(DataCutoffStore.date(from:)) ?? Date()
-                    showCutoffDatePanel = true
-                }
-                insetDivider
-                SettingsStatusRow(title: "清除日期（恢复最新日期）",
-                                  enabled: dataCutoff.cutoffDate != nil,
-                                  titleFontSize: 16,
-                                  horizontalPadding: 16,
-                                  action: { dataCutoff.setCutoff(nil) }) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundColor(dataCutoff.cutoffDate == nil ? AppColors.textTertiary : AppColors.statusError)
-                }
-                .accessibilityIdentifier("profile.dataCutoff.clear")
-                insetDivider
-                SettingsHintRow(text: dataCutoff.cutoffDate == nil
-                                ? "当前显示最新数据；选择历史日期后隐藏该日期之后的未来行情、图表与账户数据"
-                                : "已隐藏 \(DataCutoffStore.displayText(dataCutoff.cutoffDate)) 之后的行情表格、标的图表与账户数据")
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
             }
 
             LocalUpdateView()
@@ -531,66 +487,6 @@ struct ProfileDetailView: View {
         .buttonStyle(.plain)
         .disabled(configCloud.isBusy)
         .accessibilityIdentifier("profile.configCloud.\(mode.rawValue)")
-    }
-
-    /// 数据截止日期选择面板：日期选择 + 确定 / 清除（恢复最新）
-    private var cutoffDatePanel: some View {
-        let cal = Calendar.current
-        let minDate = DataCutoffStore.date(from: 19900101) ?? Date.distantPast
-        let maxDate = cal.startOfDay(for: Date())
-        let boundDate = min(max(cutoffPickerDate, minDate), maxDate)
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("选择数据截止日期")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(AppColors.textPrimary)
-            Text("选择后隐藏该日期之后的行情表格、标的图表、账户与交割单数据；清除后恢复最新")
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            DatePicker("", selection: Binding(
-                get: { boundDate },
-                set: { cutoffPickerDate = $0 }
-            ), in: minDate...maxDate, displayedComponents: .date)
-            .datePickerStyle(.graphical)
-            .labelsHidden()
-            .environment(\.locale, Locale(identifier: "zh_CN"))
-            HStack(spacing: 10) {
-                Button("清除日期（恢复最新）") {
-                    dataCutoff.setCutoff(nil)
-                    withAnimation(.easeOut(duration: 0.15)) { showCutoffDatePanel = false }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(dataCutoff.cutoffDate == nil ? AppColors.textTertiary : AppColors.statusError)
-                .disabled(dataCutoff.cutoffDate == nil)
-                Spacer(minLength: 8)
-                Button("取消") {
-                    withAnimation(.easeOut(duration: 0.15)) { showCutoffDatePanel = false }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(AppColors.textSecondary)
-                Button("确定") {
-                    dataCutoff.setCutoff(DataCutoffStore.yyyymmdd(from: boundDate))
-                    withAnimation(.easeOut(duration: 0.15)) { showCutoffDatePanel = false }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(AppColors.accent)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: 360)
-        // 实心卡片背景（避免透出下方设置列表）
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AppColors.cardBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(AppColors.separator.opacity(0.8), lineWidth: 0.5)
-        )
-        .shadow(color: Color.black.opacity(0.18), radius: 16, y: 6)
     }
 
     /// 预热档位说明（范围 + 实时数量；与 MarketRowCache.prewarmMetas 同口径）

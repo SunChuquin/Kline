@@ -13,9 +13,16 @@ import Combine
 final class DataCutoffStore: ObservableObject {
     static let shared = DataCutoffStore()
     static let key = "kline.data.cutoffDate"
+    /// 上次选中的截止日期（切换按钮关闭后再次开启时恢复；首次默认当年年初第一天）
+    static let lastKey = "kline.data.cutoffLastDate"
 
     /// 当前数据截止日期（YYYYMMDD；nil = 最新）
     @Published private(set) var cutoffDate: Int?
+    /// 上次选中的截止日期（YYYYMMDD；切换按钮开启时使用）
+    private(set) var lastDate: Int
+
+    /// 切换按钮状态：true = 按日期截止；false = 最新日期
+    var isEnabled: Bool { cutoffDate != nil }
 
     /// 线程安全读取（供后台数据库查询线程使用）
     static var currentCutoffDate: Int? {
@@ -23,9 +30,30 @@ final class DataCutoffStore: ObservableObject {
         return v > 0 ? v : nil
     }
 
+    /// 当年年初第一天（YYYYMMDD，如 20260101）——切换按钮首次开启时的默认日期
+    static func yearStartDate(_ now: Date = Date()) -> Int {
+        let year = Calendar.current.component(.year, from: now)
+        return year * 10000 + 101
+    }
+
     private init() {
         let v = UserDefaults.standard.integer(forKey: Self.key)
-        cutoffDate = v > 0 ? v : nil
+        let current = v > 0 ? v : nil
+        cutoffDate = current
+        let storedLast = UserDefaults.standard.integer(forKey: Self.lastKey)
+        if storedLast > 0 {
+            lastDate = storedLast
+        } else {
+            // 兼容历史直接写入的 cutoffDate：作为上次日期继承；否则默认当年年初第一天
+            let fallback = current ?? Self.yearStartDate()
+            lastDate = fallback
+            UserDefaults.standard.set(fallback, forKey: Self.lastKey)
+        }
+    }
+
+    /// 切换按钮：开启 = 按上次日期截止（首次为当年年初第一天）；关闭 = 最新日期
+    func setEnabled(_ enabled: Bool) {
+        setCutoff(enabled ? lastDate : nil)
     }
 
     /// 设置/清除截止日期（nil = 恢复最新），并驱动全 App 刷新
@@ -35,6 +63,10 @@ final class DataCutoffStore: ObservableObject {
         cutoffDate = next
         if let next {
             UserDefaults.standard.set(next, forKey: Self.key)
+            if next != lastDate {
+                lastDate = next
+                UserDefaults.standard.set(next, forKey: Self.lastKey)
+            }
         } else {
             UserDefaults.standard.removeObject(forKey: Self.key)
         }
