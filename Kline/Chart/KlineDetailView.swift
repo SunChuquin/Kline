@@ -831,13 +831,16 @@ struct KlineDetailView: View {
     /// 联动模式下的「光标联动开关」：关闭(灰)→ 各视图光标独立；开启(蓝)→ 任一视图的光标
     /// 按日期同步到所有视图；切换时自动清除屏幕上所有十字光标。
     @State private var cursorLinkEnabled = false
+    /// 联动「回溯历史数据」开关（默认关闭）：关闭 = 简单模式，仅按日期把各周期（不分大小周期）的
+    /// 十字光标同步触发，不做复盘合成 / 未来淡化 / 双竖轴范围框 / 来源周期数据加载；
+    /// 开启 = 完整联动复盘逻辑（大周期合成形成中K线 + 未来淡化、小周期双竖轴范围框）
+    @State private var linkedReplayEnabled = false
     /// 光标联动自动播放控制器（速度档位持久化；开始需屏幕已有光标，按光标所在视图周期推进）
     @StateObject private var linkedPlayback = LinkedPlaybackController()
-    /// 隐藏未来数据（不看未来）：开启后各视图右缘截断到当前光标日期并右对齐，像最新数据一样铺满。
-    /// 全市场全局持久化（UserDefaults），默认开启：光标联动开启时默认按隐藏未来数据运行。
-    @AppStorage("kline.linked.hideFutureData") private var hideFutureData = true
-    /// 传给 tile 的未来截断日期（仅隐藏未来开启且有光标时非 nil；光标清除时恢复 nil）
+    /// 传给 tile 的未来截断日期（仅自动播放隐藏未来时非 nil；暂停/停止/显示后恢复 nil）
     @State private var futureHideDate: Int? = nil
+    /// 未来数据当前是否处于隐藏态（自动播放触发隐藏；点击显示按钮立刻显示）
+    private var isFutureHidden: Bool { futureHideDate != nil || linkedPlayback.isPlaying }
     /// 当前是否存在联动光标（驱动开始/隐藏按钮可用状态；只在 nil↔非nil 切换时触发重绘）
     @State private var hasLinkCursor = false
     /// 自动播放速度档位下标（持久化到 UserDefaults；默认 1x）
@@ -924,8 +927,8 @@ struct KlineDetailView: View {
     }
     /// 从联动信息栏钻取到单图：nil=正常模式（单图 or 联动）；非 nil=正在显示某格子的钻取单图
     @State private var drillIn: (metaID: Int, period: KlinePeriod, name: String, code: String, type: String)? = nil
-    /// 钻取前联动页面的用户状态快照：cursorLinkEnabled/edgeAdjust/pinEnabled/rangeLinkEnabled/选区，返回联动时恢复
-    @State private var drillInSnapshot: (cursorLinkEnabled: Bool, edgeAdjust: Bool, pinEnabled: Bool,
+    /// 钻取前联动页面的用户状态快照：cursorLinkEnabled/linkedReplayEnabled/edgeAdjust/pinEnabled/rangeLinkEnabled/选区，返回联动时恢复
+    @State private var drillInSnapshot: (cursorLinkEnabled: Bool, linkedReplayEnabled: Bool, edgeAdjust: Bool, pinEnabled: Bool,
                                          rangeLinkEnabled: Bool, rangeSelection: LinkedRangeSelection?)? = nil
     /// 钻取模式下的 chartSeries（因为钻取 metaID/周期 可能与主 item 不一致，单独加载）
     @State private var drillInSeries: ChartSeries? = nil
@@ -1238,7 +1241,8 @@ struct KlineDetailView: View {
         .onReceive(linkSync.$cursorDate) { date in
             let has = date != nil
             if has != hasLinkCursor { hasLinkCursor = has }
-            if hideFutureData || linkedPlayback.isPlaying { futureHideDate = date }
+            // 隐藏未来只由自动播放触发（播放期间各视图右缘钉在光标日期并跟随推进）
+            if linkedPlayback.isPlaying { futureHideDate = date }
             if date == nil {
                 linkedPlayback.stop()
                 futureHideDate = nil
@@ -1246,17 +1250,18 @@ struct KlineDetailView: View {
         }
         .onChange(of: cursorLinkEnabled) { on in
             if !on {
+                linkedReplayEnabled = false
                 linkedPlayback.stop()
                 futureHideDate = nil
             }
         }
         // 自动播放期间锁定副图点击切标手势；暂停/停止后恢复。
-        // 自动播放统一按「隐藏未来数据」推进（各视图右缘钉在光标日期），暂停后恢复用户选择的显示/隐藏状态。
+        // 自动播放开始即隐藏未来数据（各视图右缘钉在光标日期并随播放推进），暂停/停止即恢复显示。
         .onChange(of: linkedPlayback.isPlaying) { playing in
             cardSwitch.isLocked = draftSession.isActive || playing
             if playing { cardSwitch.reset() }
             if let date = linkSync.cursorDate {
-                futureHideDate = (playing || hideFutureData) ? date : nil
+                futureHideDate = playing ? date : nil
             } else {
                 futureHideDate = nil
             }
@@ -1565,12 +1570,26 @@ struct KlineDetailView: View {
         linkedPlayback.start(interval: Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].interval)
     }
 
-    /// 切换隐藏/显示未来数据：隐藏以当前光标日期为右缘，无光标时不可用。
-    /// 自动播放期间始终按隐藏未来推进，暂停后按切换后的持久化状态恢复。
+    /// 显示未来数据（立刻生效）：隐藏只在点击自动播放时触发，点击本按钮不再隐藏；
+    /// 播放中点击则停止播放并立刻显示未来数据。已显示态点击无操作。
     private func toggleHideFutureData() {
         guard cursorLinkEnabled, linkSync.cursorDate != nil else { return }
-        hideFutureData.toggle()
-        futureHideDate = (hideFutureData || linkedPlayback.isPlaying) ? linkSync.cursorDate : nil
+        guard futureHideDate != nil || linkedPlayback.isPlaying else { return }
+        if linkedPlayback.isPlaying { linkedPlayback.stop() }
+        futureHideDate = nil
+    }
+
+    /// 切换「回溯历史数据」：开启 = 完整联动复盘（大周期合成形成中K线 + 未来淡化、小周期双竖轴范围框）；
+    /// 关闭 = 简单模式，仅按日期把各周期（不分大小周期）十字光标同步触发。切换时清除所有光标。
+    private func toggleLinkedReplay() {
+        linkedReplayEnabled.toggle()
+        linkedPlayback.stop()
+        pinEnabled = false
+        cursorClearToken = UUID()
+        linkSync.cursorDate = nil
+        linkSync.sourceRange = nil
+        linkSync.sourceID = nil
+        futureHideDate = nil
     }
 
     /// 播放 tick：按来源视图（光标所在视图）的日期序列推进到下一根；到末尾自动暂停
@@ -1625,6 +1644,7 @@ struct KlineDetailView: View {
                     // 恢复快照：用户之前在联动页面打开的 cursorLinkEnabled / edgeAdjust / pinEnabled / 范围框模式
                     if let snap = drillInSnapshot {
                         cursorLinkEnabled = snap.cursorLinkEnabled
+                        linkedReplayEnabled = snap.linkedReplayEnabled
                         edgeAdjust = snap.edgeAdjust
                         pinEnabled = snap.pinEnabled
                         // 先写选区再写开关：开关 on 时 base tile 的 onChange 会检查选区是否为空，
@@ -1769,6 +1789,19 @@ struct KlineDetailView: View {
             // 仅 cursorLinkOnly（联动 + 光标联动开启）时显示，位于光标联动按钮左侧；
             // 光标联动按钮保持最右，与之前「贴到最右侧图标按钮位置」一致。
             if cursorLinkOnly {
+                // 回溯历史数据（默认关闭）：关闭 = 简单模式，仅按日期同步各周期（不分大小周期）十字光标；
+                // 开启 = 完整联动复盘（大周期合成形成中K线 + 未来淡化、小周期双竖轴范围框）
+                Button(action: toggleLinkedReplay) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: iconSize, weight: .bold))
+                        .foregroundColor(linkedReplayEnabled ? AppColors.accent : AppColors.textSecondary)
+                        .frame(width: normW, height: btnH)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(linkedReplayEnabled ? "关闭回溯历史数据" : "开启回溯历史数据")
+                .accessibilityIdentifier("kline.linkedReplayButton")
+
                 // 自动播放速度档位：点击循环切换（0.5x / 1x / 2x / 4x），持久化到 UserDefaults
                 Button(action: cycleLinkedPlaySpeed) {
                     Text(Self.linkedPlaySpeedOptions[linkedPlaySpeedIndex].label)
@@ -1792,17 +1825,17 @@ struct KlineDetailView: View {
                 .disabled(!linkedPlayback.isPlaying && !hasLinkCursor)
                 .accessibilityLabel(linkedPlayback.isPlaying ? "暂停自动播放" : "开始自动播放")
 
-                // 隐藏 / 显示未来数据：隐藏时各视图右缘截断到当前光标日期并右对齐（像最新数据一样）
+                // 显示未来数据：点击立刻显示（不再点击隐藏）；隐藏只在点击自动播放时触发
                 Button(action: toggleHideFutureData) {
-                    Image(systemName: hideFutureData ? "eye.slash" : "eye")
+                    Image(systemName: isFutureHidden ? "eye.slash" : "eye")
                         .font(.system(size: iconSize, weight: .bold))
-                        .foregroundColor(hideFutureData ? AppColors.accent : AppColors.textSecondary)
+                        .foregroundColor(isFutureHidden ? AppColors.accent : AppColors.textSecondary)
                         .frame(width: normW, height: btnH)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasLinkCursor)
-                .accessibilityLabel(hideFutureData ? "显示未来数据" : "隐藏未来数据")
+                .accessibilityLabel(isFutureHidden ? "显示未来数据" : "未来数据已显示")
             }
 
             // 联动按钮（personalhotspot）：
@@ -1829,8 +1862,10 @@ struct KlineDetailView: View {
                     linkSync.rangeSelection = nil
                     withAnimation { dualLink = true }
                 } else {
-                    // 联动 → 切换光标联动开/关
+                    // 联动 → 切换光标联动开/关（进入按钮组；默认简单模式：仅按日期同步各周期十字光标，不回溯历史数据）
                     cursorLinkEnabled.toggle()
+                    // 进入/退出时复位「回溯历史数据」，保证进入后默认为简单模式
+                    linkedReplayEnabled = false
                     // 切换会清掉所有光标，固定光标状态一并复位（图钉只存在于「光标联动关闭」）
                     pinEnabled = false
                     cursorClearToken = UUID()
@@ -2124,7 +2159,7 @@ struct KlineDetailView: View {
         cursorClearToken = UUID()
         if let date = preserveDate {
             linkSync.cursorDate = date
-            futureHideDate = (hideFutureData || linkedPlayback.isPlaying) ? date : nil
+            futureHideDate = linkedPlayback.isPlaying ? date : nil
         } else {
             linkSync.cursorDate = nil
             linkSync.sourceRange = nil
@@ -2208,7 +2243,7 @@ struct KlineDetailView: View {
         cursorClearToken = UUID()
         if let date = preserveDate {
             linkSync.cursorDate = date
-            futureHideDate = (hideFutureData || linkedPlayback.isPlaying) ? date : nil
+            futureHideDate = linkedPlayback.isPlaying ? date : nil
         } else {
             linkSync.cursorDate = nil
             linkSync.sourceRange = nil
@@ -2378,6 +2413,7 @@ struct KlineDetailView: View {
                         // 所有 tile 共享同一个 cursorLinkEnabled / cursorClearToken / linkSync：
                         // 外层「联」字按钮统一控制光标联动开关、统一广播清光标
                         cursorLinkEnabled: cursorLinkEnabled,
+                        linkReplayEnabled: linkedReplayEnabled,
                         cursorClearToken: cursorClearToken,
                         mainLegendPortal: tilePortal(at: v.index),
                         sharedLinkSync: linkSync,
@@ -2710,6 +2746,7 @@ struct KlineDetailView: View {
                        // 单视图：cursorLinkEnabled 无意义，传 false（不传也有默认值）；
                        // 联动：此处 helper 仅单图分支在使用 → 传 false；tile 分支自己传 cursorLinkEnabled
                        cursorLinkEnabled: linked && cursorLinkEnabled,
+                       linkReplayEnabled: linked && cursorLinkEnabled && linkedReplayEnabled,
                        cursorClearToken: cursorClearToken,
                        isTrainingMode: trainingMaxDateValue != nil,
                        // 单图：保留"额"字段显示；联动 tile 分支传入 true 隐藏
@@ -2833,6 +2870,7 @@ struct KlineDetailView: View {
         // 1. 立即设置钻取状态：触发 effectiveDual=false，整页立刻切到单图布局（工具栏显示该标的信息）
         //    先 snapshot 再清，保证 snapshot 记录的是进入前的真实联动状态
         drillInSnapshot = (cursorLinkEnabled: cursorLinkEnabled,
+                           linkedReplayEnabled: linkedReplayEnabled,
                            edgeAdjust: edgeAdjust,
                            pinEnabled: pinEnabled,
                            rangeLinkEnabled: rangeLinkEnabled,

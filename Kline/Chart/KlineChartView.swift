@@ -88,6 +88,9 @@ struct KlineChartView: View {
     ///   true  → 本视图光标主动 publish 到 linkSync，并 apply 其它视图的联动
     ///   false → 视图光标完全独立，不参与发布与接收
     let cursorLinkEnabled: Bool
+    /// 联动「回溯历史数据」开关：false（默认）= 简单模式，仅按日期把各周期（不分大小周期）的十字光标同步触发，
+    /// 不做复盘合成 / 未来淡化 / 双竖轴范围框 / 来源周期数据懒加载；true = 完整联动复盘逻辑
+    let linkReplayEnabled: Bool
     /// 清光标广播令牌（外层切换 cursorLinkEnabled 或整体退出联动时更新 UUID，
     /// 本视图 onChange 清空自身 selectedIndex/pinnedIndex 等所有光标状态）
     let cursorClearToken: UUID
@@ -251,6 +254,7 @@ struct KlineChartView: View {
          isLinkedTile: Bool = false,
          linkAutoCenter: Bool = false,
          cursorLinkEnabled: Bool = false,
+         linkReplayEnabled: Bool = false,
          cursorClearToken: UUID = UUID(),
          hideLinkedCursors: Bool = false,
          isTrainingMode: Bool = false,
@@ -285,6 +289,7 @@ struct KlineChartView: View {
         self.isLinkedTile = isLinkedTile
         self.linkAutoCenter = linkAutoCenter
         self.cursorLinkEnabled = cursorLinkEnabled
+        self.linkReplayEnabled = linkReplayEnabled
         self.cursorClearToken = cursorClearToken
         self.hideLinkedCursors = hideLinkedCursors
         self.isTrainingMode = isTrainingMode

@@ -337,7 +337,7 @@ extension KlineChartView {
     ///   光标那根本就是真实K线，不合成、其后K线也不淡化（2026-09-14 用户确认调整，推翻早期"同周期也淡化"）；
     /// - 来源数据未加载/区间无K线（停牌）：synthetic=nil，回退真实K线显示，淡化仍生效。
     var linkReplayState: LinkReplay? {
-        guard cursorLinkEnabled, !drag.cursorDragging, !linkUserDragging,
+        guard cursorLinkEnabled, linkReplayEnabled, !drag.cursorDragging, !linkUserDragging,
               linkRangeIndices == nil,
               let date = linkSync.cursorDate,
               self.period.granularityRank > linkSync.sourcePeriod.granularityRank,
@@ -376,7 +376,7 @@ extension KlineChartView {
     /// 在光标日期到达与图表 onAppear（切周期/标的后重建）两个入口调用。
     func ensureLinkSourceBars() {
         // cursorDate 为 nil（无活动光标）时绝不请求，否则 onAppear 会用默认 sourcePeriod 误取
-        guard cursorLinkEnabled, linkSync.cursorDate != nil,
+        guard cursorLinkEnabled, linkReplayEnabled, linkSync.cursorDate != nil,
               self.period.granularityRank > linkSync.sourcePeriod.granularityRank,
               let meta = linkedMetaID else { return }
         linkSourceCache.request(metaID: meta, period: linkSync.sourcePeriod)
@@ -617,7 +617,7 @@ extension KlineChartView {
     /// 生效时本视图不显示十字光标，而由 linkRangeAxisOverlay 画两根无标签竖轴框住该范围。
     /// 本视图 K 线日期为周期末（通达信口径），按「所属周期起始日」落在来源区间内来选取。
     var linkRangeIndices: (left: Int, right: Int)? {
-        guard cursorLinkEnabled, !drag.cursorDragging, !linkUserDragging,
+        guard cursorLinkEnabled, linkReplayEnabled, !drag.cursorDragging, !linkUserDragging,
               linkSync.cursorDate != nil,
               let rng = linkSync.sourceRange,
               self.period.granularityRank < linkSync.sourcePeriod.granularityRank else { return nil }
@@ -790,6 +790,7 @@ extension KlineChartView {
     /// 不发布联动、不接管来源，再点也不会取消整组联动（只有来源视图再点一下才能取消）。
     var isLinkedReplayView: Bool {
         isLinkedNonSource
+            && linkReplayEnabled
             && linkRangeIndices == nil
             && self.period.granularityRank > linkSync.sourcePeriod.granularityRank
     }

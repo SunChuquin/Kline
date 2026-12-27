@@ -26,6 +26,8 @@ struct LinkedKlineTile: View {
     let suppressCrosshair: Bool
     /// 光标联动总开关：true → 本视图 publish/applyLink；false → 各视图光标独立
     let cursorLinkEnabled: Bool
+    /// 联动「回溯历史数据」开关：false（默认）= 仅按日期同步各周期十字光标；true = 完整联动复盘
+    var linkReplayEnabled: Bool = false
     /// 清光标广播令牌（外层切换光标联动开关/退出联动时更新）
     let cursorClearToken: UUID
     /// 信息栏「主图指标按钮」桥接（由详情页持有并渲染，本视图转交给图表同步标题/点击行为）
@@ -342,6 +344,7 @@ struct LinkedKlineTile: View {
                        // 仅作用于本格（放大 = 隐藏本格三个副图、主图裸K占满本格并全显本格数据）
                        isolatedSubs: true, isLinkedTile: true, linkAutoCenter: linkAutoCenter,
                        cursorLinkEnabled: cursorLinkEnabled,
+                       linkReplayEnabled: linkReplayEnabled,
                        cursorClearToken: cursorClearToken,
                        hideLinkedCursors: hideLinkedCursors,
                        isTrainingMode: trainingMaxDate != nil,
