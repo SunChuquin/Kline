@@ -963,6 +963,7 @@ struct KlineChartView: View {
         .onChange(of: renderCursorIndex) { _ in syncMainLegendPortal() }
         .onChange(of: count) { _ in syncMainLegendPortal() }
         .onDisappear {
+            switchProbe("chart.onDisappear meta=\(metaId.map(String.init) ?? "-") period=\(period.rawValue) linkedTile=\(isLinkedTile) idx=\(selfIndex) main=\(computation.mainCurves.count)")
             // 视图被移除（切换周期/退出详情页）时停止本视图的预计算任务：
             // 否则任务会继续向「共享的副图模型」写曲线，与切换后的新视图抢写，
             // 导致副图曲线错位/变空。其它周期由后台 prefetchOtherPeriod 独立补齐
