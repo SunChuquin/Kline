@@ -14,6 +14,8 @@ import UIKit
 struct FormulaEditorView: View {
     @ObservedObject private var store = CustomIndicatorStore.shared
     let data: [KlineItem]
+    /// 当前图表周期（公式测试时 PERIOD(周,月,季,年) 按此取值）
+    var period: KlinePeriod? = nil
     var onClose: () -> Void
     /// 保存成功后的回调（用于自动激活到对应图表）
     var onSaved: ((CustomIndicator) -> Void)? = nil
@@ -49,6 +51,7 @@ struct FormulaEditorView: View {
                 IndicatorEditSheet(
                     indicator: editing,
                     data: data,
+                    period: period,
                     onCancel: { showEditor = false; editing = nil },
                     onSave: { ind in
                         let saved = ind
@@ -140,6 +143,8 @@ struct FormulaEditorView: View {
 struct IndicatorEditSheet: View {
     let indicator: CustomIndicator?
     let data: [KlineItem]
+    /// 当前图表周期（公式测试时 PERIOD(周,月,季,年) 按此取值；nil = 默认周线）
+    let period: KlinePeriod?
     var onCancel: () -> Void
     var onSave: (CustomIndicator) -> Void
 
@@ -214,7 +219,8 @@ struct IndicatorEditSheet: View {
         }
     }
 
-    init(indicator: CustomIndicator?, data: [KlineItem], onCancel: @escaping () -> Void, onSave: @escaping (CustomIndicator) -> Void,
+    init(indicator: CustomIndicator?, data: [KlineItem], period: KlinePeriod? = nil,
+         onCancel: @escaping () -> Void, onSave: @escaping (CustomIndicator) -> Void,
          isSystemIndicator: Bool = false,
          displayName: String = "",
          systemInitialFormula: String = "",
@@ -227,6 +233,7 @@ struct IndicatorEditSheet: View {
          onSavePicker: ((String, String) -> Void)? = nil) {
         self.indicator = indicator
         self.data = data
+        self.period = period
         self.onCancel = onCancel
         self.onSave = onSave
         self.isSystemIndicator = isSystemIndicator
@@ -358,7 +365,7 @@ struct IndicatorEditSheet: View {
                             .frame(minHeight: 180)
                             .padding(8)
                             .background(Color(uiColor: .systemGray6)).cornerRadius(6)
-                            Text("支持：MA/EMA/SMA/REF/HHV/LLV/ABS/MAX/MIN/SUM/STD/COUNT/IF/CROSS/BARSLAST/AND/OR/NOT，数据 C/H/L/O/V/AMOUNT，运算符 + - * / < > <= >= == != ")
+                            Text("支持：MA/EMA/SMA/REF/HHV/LLV/ABS/MAX/MIN/SUM/STD/COUNT/IF/CROSS/BARSLAST/AND/OR/NOT/PERIOD(周,月,季,年)，数据 C/H/L/O/V/AMOUNT，运算符 + - * / < > <= >= == != ")
                                 .font(.system(size: 10)).foregroundColor(AppColors.textTertiary)
                         }
                         field("常用符号") {
@@ -488,7 +495,7 @@ struct IndicatorEditSheet: View {
                 }
                 return
             }
-            switch PyTDXFormulaBridge.evaluateText(formulas: [formula], data: data).first {
+            switch PyTDXFormulaBridge.evaluateText(formulas: [formula], data: data, period: period).first {
             case .some(.success(let lines)):
                 let desc = lines.map { line in
                     let last = line.values.last(where: { !$0.isNaN }).map { String(format: "%.3f", $0) } ?? "-"
@@ -722,6 +729,7 @@ struct SystemIndicatorEditorContainer: View {
             IndicatorEditSheet(
                 indicator: nil,
                 data: data,
+                period: period,
                 onCancel: onClose,
                 onSave: { _ in },
                 isSystemIndicator: true,

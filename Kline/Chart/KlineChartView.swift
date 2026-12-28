@@ -792,7 +792,7 @@ struct KlineChartView: View {
             // 公式编辑器：用 fullScreenCover（窗口级、不受联动 tile 半屏 frame 限制）呈现，做到真全屏。
             // 联动时多 tile 共享 showCustomEditor，只有「激活者」tile（selfIndex == editorOwnerIndex）真正弹出。
             .fullScreenCover(isPresented: customEditorBinding) {
-                FormulaEditorView(data: sortedData) {
+                FormulaEditorView(data: sortedData, period: period) {
                     showCustomEditor = false
                 } onSaved: { ind in
                     switch editorUI.editorTarget {

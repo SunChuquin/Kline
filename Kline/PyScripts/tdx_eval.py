@@ -796,6 +796,15 @@ def _eval_expr(e, vars_map, builtins, sar_box):
         return _binary(e["op"], a, b)
     if t == "call":
         fn = e["fn"].upper()
+        if fn == "PERIOD":
+            # 周期参数选择：PERIOD(周, 月, 季, 年) 只求值当前周期对应的那个参数（惰性求值）
+            args = e["args"]
+            if len(args) != 4:
+                raise TDxEvalError("函数 PERIOD 需要 4 个参数（周,月,季,年）")
+            idx = int(builtins.get("__period_idx__", 0))
+            if idx < 0 or idx > 3:
+                idx = 0
+            return _eval_expr(args[idx], vars_map, builtins, sar_box)
         vals = [_eval_expr(arg, vars_map, builtins, sar_box) for arg in e["args"]]
         r = _eval_call(fn, vals, builtins)
         if fn == "SAR":
@@ -912,11 +921,36 @@ def _make_builtins(bars):
     }
 
 
+_PERIOD_ORDER = {
+    "周线": 0, "月线": 1, "季线": 2, "年线": 3,
+    "weekly": 0, "monthly": 1, "quarterly": 2, "yearly": 3,
+    "W": 0, "M": 1, "Q": 2, "Y": 3,
+}
+
+
+def _resolve_period_idx(raw):
+    """把输入周期（中文 rawValue / 英文名 / 0..3 索引）归一化为 0..3；缺省按 0（周线）"""
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    if isinstance(raw, (int, float)):
+        v = int(raw)
+        return v if 0 <= v <= 3 else 0
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s in _PERIOD_ORDER:
+            return _PERIOD_ORDER[s]
+        if s.isdigit():
+            v = int(s)
+            return v if 0 <= v <= 3 else 0
+    return 0
+
+
 def run(kline_input):
     """桥接入口：入参 {bars, requests[, db]} → {ok, results[, audit]}。
     requests 与 results 按下标对齐；db 存在时附带读库对拍 audit（不影响求值输入）"""
     bars = kline_input["bars"]
     builtins = _make_builtins(bars)
+    builtins["__period_idx__"] = _resolve_period_idx(kline_input.get("period"))
     # 缠论计算审计通道（可选）：Swift 传入落点与输入区间摘要
     builtins["__chan_log__"] = kline_input.get("chan_log")
     builtins["__bars_span__"] = kline_input.get("bars_span")
@@ -1544,6 +1578,8 @@ def _run_text(kline_input):
     use_bin = bool(kline_input.get("__bin__")) and mode != "split"
     builtins = _make_builtins(bars) if mode != "split" else None
     if builtins is not None:
+        # 周期参数选择 PERIOD(周,月,季,年) 的当前周期索引（缺省 0=周线）
+        builtins["__period_idx__"] = _resolve_period_idx(kline_input.get("period"))
         # 缠论计算审计通道（可选）：Swift 传入落点与输入区间摘要
         builtins["__chan_log__"] = kline_input.get("chan_log")
         builtins["__bars_span__"] = kline_input.get("bars_span")

@@ -181,6 +181,8 @@ final class IndicatorComputationStore: ObservableObject {
 struct PrefetchCalcRequest {
     let calcStart: Int
     let calcEnd: Int
+    /// 当前周期（公式内 PERIOD(周,月,季,年) 按此取值）
+    let period: KlinePeriod
     let data: [KlineItem]        // 裁剪区间数据
     let volumes: [Double]        // 裁剪区间成交量
     let turnovers: [Double]      // 裁剪区间成交额
@@ -986,7 +988,8 @@ extension KlineChartView {
         let gen = computation.engineMainGen
         let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
         for f in formulas {
-            PyTDXWave.shared.submitFormula(barsKey: barsKey, data: calcData, formulaText: f.entry.formula) { units in
+            PyTDXWave.shared.submitFormula(barsKey: barsKey, data: calcData, formulaText: f.entry.formula,
+                                           period: period) { units in
                 // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
                 guard self.computation.engineMainGen == gen else { return }
                 let entry = entries[f.entryIndex]
@@ -1040,7 +1043,8 @@ extension KlineChartView {
         // 合并为**一次** Python call（bars 只零拷贝一份），结果按下标发回各请求方
         let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
         for p in pending {
-            PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: p.text) { r in
+            PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: p.text,
+                                    period: period) { r in
                 // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
                 guard self.computation.engineMainGen == gen else {
                     DebugLogger.shared.log("[PyTDXBridge] 诊断 主图completion丢弃 gen=\(gen) cur=\(self.computation.engineMainGen) unit=\(p.unitIndex)")
@@ -1347,7 +1351,8 @@ extension KlineChartView {
         let gen = computation.engineSubGens[key] ?? 0
         // 波次提交：与同帧主图请求合并为一次 Python call（bars 共享一份）
         let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
-        PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: formula) { r in
+        PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: formula,
+                                period: period) { r in
             // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
             guard self.computation.engineSubGens[key] == gen else {
                 DebugLogger.shared.log("[PyTDXBridge] 诊断 副图completion丢弃 kind=\(m.kind) gen=\(gen) cur=\(self.computation.engineSubGens[key] ?? -1)")
@@ -1516,7 +1521,8 @@ extension KlineChartView {
         }
         // 超时随根数放宽（整段重算成本随历史线性增长；周线上限约千根级）
         let timeout: TimeInterval = max(20.0, Double(req.data.count) / 1000.0 * 2.0 + 10.0)
-        let rs = PyTDXFormulaBridge.evaluateText(formulas: texts, data: req.data, timeout: timeout)
+        let rs = PyTDXFormulaBridge.evaluateText(formulas: texts, data: req.data, timeout: timeout,
+                                                 period: req.period)
         guard rs.count == texts.count else { return nil }
         var main = Array(repeating: [] as [TDXOutputLine], count: req.mainFormulas.count)
         var subs = Array(repeating: [] as [TDXOutputLine], count: req.subs.count)
@@ -1733,7 +1739,7 @@ extension KlineChartView {
             let formula = (sel.kind == "VOL" || sel.kind == "AMO") ? nil : store.formula(for: sel.kind, values: [:], period: period)
             subs.append(SubPrefetchRequest(kind: sel.kind, customFormula: customFormula, formula: formula, volPeriods: volMAFixedPeriods))
         }
-        return PrefetchCalcRequest(calcStart: 0, calcEnd: data.count - 1, data: data,
+        return PrefetchCalcRequest(calcStart: 0, calcEnd: data.count - 1, period: period, data: data,
                                    volumes: volumes, turnovers: turnovers, mainFormulas: main, mainIDs: mainIDs,
                                    subs: subs)
     }
@@ -1828,7 +1834,7 @@ extension KlineChartView {
                 subs.append(SubPrefetchRequest(kind: "", customFormula: nil, formula: nil, volPeriods: []))
             }
         }
-        return PrefetchCalcRequest(calcStart: req.calcStart, calcEnd: req.calcEnd,
+        return PrefetchCalcRequest(calcStart: req.calcStart, calcEnd: req.calcEnd, period: req.period,
                                    data: req.data, volumes: req.volumes, turnovers: req.turnovers,
                                    mainFormulas: mainFormulas, mainIDs: mainIDs, subs: subs)
     }

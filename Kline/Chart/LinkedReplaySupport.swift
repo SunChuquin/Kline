@@ -273,7 +273,8 @@ func evaluateAsOf(_ req: AsOfRequest) -> AsOfResult {
 
     // 一次 Python 批量求值（后台线程；引擎未就绪 → 整体失败，各槽不占位）
     guard !texts.isEmpty else { return result }
-    let perFormula = PyTDXFormulaBridge.evaluateFormulasWithUnits(formulas: texts, data: req.data)
+    let perFormula = PyTDXFormulaBridge.evaluateFormulasWithUnits(formulas: texts, data: req.data,
+                                                                  period: req.key.targetPeriod)
 
     // 回填：主图成功单元按序占位；副图行按保留规则逐行占位（规则与前台一致）
     var mainIndex = 0

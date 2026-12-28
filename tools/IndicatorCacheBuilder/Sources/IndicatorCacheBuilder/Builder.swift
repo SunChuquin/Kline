@@ -116,8 +116,9 @@ func chartSeriesMA(_ values: [Double], period: Int) -> [Double] {
 }
 
 /// 镜像 KlineChartView.evaluatePrefetchViaPython：主图+副图公式合并为一次求值；任一公式失败 → nil
+/// periodRaw：当前周期 rawValue（公式内 PERIOD(周,月,季,年) 按此取值）
 func evaluatePrefetch(mainFormulas: [String], subs: [SubRequest], bars: [KlineItem],
-                      worker: TDXWorker) -> CalcResult? {
+                      worker: TDXWorker, periodRaw: String) -> CalcResult? {
     var texts: [String] = []
     var mainSlots: [Int] = []
     var subSlots: [Int] = []
@@ -140,7 +141,7 @@ func evaluatePrefetch(mainFormulas: [String], subs: [SubRequest], bars: [KlineIt
     )
     let rs: [Result<[TDXOutputLine], FormulaFailure>]
     do {
-        rs = try worker.evaluate(texts: texts, bars: barsData)
+        rs = try worker.evaluate(texts: texts, bars: barsData, period: periodRaw)
     } catch {
         log("Python 求值失败：\(error)")
         return nil
@@ -228,7 +229,7 @@ func commitToCache(mainIDs: [String], subs: [SubRequest], result: CalcResult,
 // MARK: - 单条 (meta, period) 构建
 
 func buildEntry(bars: [KlineItem], worker: TDXWorker, mainEntries: [MainIndicatorEntry],
-                subs: [SubRequest], fingerprint: String) -> CacheEntry {
+                subs: [SubRequest], fingerprint: String, periodRaw: String) -> CacheEntry {
     var entry = CacheEntry()
     entry.configFingerprint = fingerprint
     if bars.isEmpty {
@@ -243,7 +244,8 @@ func buildEntry(bars: [KlineItem], worker: TDXWorker, mainEntries: [MainIndicato
         if let f = r.formula, !f.isEmpty { return true }
         return r.kind == "VOL" || r.kind == "AMO"
     }
-    let result = evaluatePrefetch(mainFormulas: mainFormulas, subs: subs, bars: bars, worker: worker)
+    let result = evaluatePrefetch(mainFormulas: mainFormulas, subs: subs, bars: bars,
+                                  worker: worker, periodRaw: periodRaw)
         ?? CalcResult(main: Array(repeating: [], count: mainFormulas.count),
                       subs: Array(repeating: [], count: subs.count))
     if hasMain || hasSub {
@@ -267,7 +269,7 @@ func buildOneMeta(metaId: Int, slot: WorkerSlot, mainEntries: [MainIndicatorEntr
     for (pi, p) in allPeriods.enumerated() {
         let bars = slot.db.fetchBars(metaId: metaId, table: p.table)
         let entry = buildEntry(bars: bars, worker: slot.worker, mainEntries: mainEntries,
-                               subs: subs, fingerprint: fingerprint)
+                               subs: subs, fingerprint: fingerprint, periodRaw: p.raw)
         let blob = EntryDiskCodec.encode(entry)
         let meta = EntryMeta(metaId: metaId, period: p.raw, offset: 0, length: blob.count,
                              coverageStart: entry.coverageStart,

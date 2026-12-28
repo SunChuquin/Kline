@@ -238,9 +238,10 @@ final class TDXWorker {
     }
 
     /// 批量求值（与 iOS evaluateText 同构：每条公式返回全部输出行 / 失败原因）
-    func evaluate(texts: [String], bars: BarsData) throws -> [Result<[TDXOutputLine], FormulaFailure>] {
+    /// period：当前周期 rawValue（公式内 PERIOD(周,月,季,年) 按此取值）
+    func evaluate(texts: [String], bars: BarsData, period: String? = nil) throws -> [Result<[TDXOutputLine], FormulaFailure>] {
         guard !texts.isEmpty else { return [] }
-        let req: [String: Any] = [
+        var req: [String: Any] = [
             "__text__": 1,
             "__bin__": 1,
             "mode": "eval",
@@ -250,6 +251,7 @@ final class TDXWorker {
                 "o": bars.o, "v": bars.v, "a": bars.a
             ]
         ]
+        if let period { req["period"] = period }
         var payload: Data
         do {
             payload = try JSONSerialization.data(withJSONObject: req, options: [])

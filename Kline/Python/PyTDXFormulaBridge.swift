@@ -42,7 +42,7 @@ enum PyTDXFormulaBridge {
     /// text op 统一核心：texts 过桥（零拷贝 bars）→ 解码为按 text 对齐的结果数组。
     /// data 为 nil 时传哑序列（split 模式不读 bars）。失败 → 所有下标同报错误。
     private static func runTextOp(texts: [String], mode: String, data: [KlineItem]?,
-                                  timeout: TimeInterval) -> [Result<[String: Any], String>] {
+                                  timeout: TimeInterval, period: KlinePeriod?) -> [Result<[String: Any], String>] {
         assert(!Thread.isMainThread, "PyTDXFormulaBridge text op 禁止主线程调用（blockingCallBin）")
         guard !texts.isEmpty else { return [] }
         // 哑序列（split 不读 bars；eval 用真实 data 零拷贝）
@@ -57,6 +57,10 @@ enum PyTDXFormulaBridge {
             "mode": mode,
             "texts": texts.enumerated().map { ["id": $0.offset, "text": $0.element] },
         ]
+        if let period {
+            // 公式内 PERIOD(周,月,季,年) 按当前周期取值（缺省时引擎按周线处理）
+            input["period"] = period.rawValue
+        }
         // 缠论计算审计日志：Python 侧每**实际执行一次** chan 计算，就往这个文件追加一行
         // （序号 / bars 指纹 / 输入区间起止与根数 / 耗时），供 PC 侧经 KlineHTTP 取回比对
         // 「滑动是否触发重算」。split 模式不读 bars，不需要。
@@ -129,8 +133,9 @@ enum PyTDXFormulaBridge {
     // MARK: - 四个公开入口（全部仅后台线程）
 
     /// 公式文本 → 每输出行单元 [{name, text}]（与 formulas 下标对齐；解析失败对应下标 .failure）
-    static func splitUnits(formulas: [String], timeout: TimeInterval = 20) -> [Result<[PyUnit], String>] {
-        runTextOp(texts: formulas, mode: "split", data: nil, timeout: timeout).map { r in
+    static func splitUnits(formulas: [String], timeout: TimeInterval = 20,
+                           period: KlinePeriod? = nil) -> [Result<[PyUnit], String>] {
+        runTextOp(texts: formulas, mode: "split", data: nil, timeout: timeout, period: period).map { r in
             switch r {
             case .failure(let m): return .failure(m)
             case .success(let dict):
@@ -192,16 +197,18 @@ enum PyTDXFormulaBridge {
     /// 单元文本 → 该单元输出行（与 texts 下标对齐；单元失败/解析失败 → .failure）。
     /// PyTDXWave 主图波次用——单元已是拆分后的最小求值粒度。
     static func evaluateUnitTexts(texts: [String], data: [KlineItem],
-                                  timeout: TimeInterval = 20) -> [Result<[TDXOutputLine], String>] {
-        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout)
+                                  timeout: TimeInterval = 20,
+                                  period: KlinePeriod? = nil) -> [Result<[TDXOutputLine], String>] {
+        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout, period: period)
             .map { $0.map { decodeUnitLines($0) } }
     }
 
     /// 公式文本 → 单元数组（单元级错误隔离；与 formulas 下标对齐）。
     /// evaluateAsOf 用——单元成败决定主图曲线占位，与前台规则严格一致。
     static func evaluateFormulasWithUnits(formulas: [String], data: [KlineItem],
-                                          timeout: TimeInterval = 20) -> [Result<[PyUnitEval], String>] {
-        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout)
+                                          timeout: TimeInterval = 20,
+                                          period: KlinePeriod? = nil) -> [Result<[PyUnitEval], String>] {
+        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout, period: period)
             .map { $0.map { decodeUnitEvals($0) } }
     }
 
@@ -210,8 +217,9 @@ enum PyTDXFormulaBridge {
     /// 成功 → 各单元目标行（每单元最后一行）按输出行顺序拼接。
     /// 编辑器/筛选/回测/预取的统一入口。
     static func evaluateText(formulas: [String], data: [KlineItem],
-                             timeout: TimeInterval = 20) -> [Result<[TDXOutputLine], String>] {
-        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout)
+                             timeout: TimeInterval = 20,
+                             period: KlinePeriod? = nil) -> [Result<[TDXOutputLine], String>] {
+        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout, period: period)
             .map { $0.flatMap { decodeTextLines($0) } }
     }
 
@@ -219,8 +227,9 @@ enum PyTDXFormulaBridge {
     /// 返回与 texts 顺序对齐的原始结果 dict；调用方按 kind 解码
     /// （unit → decodeUnitLines；formula → decodeUnitEvals）。
     static func evaluateWaveRaw(texts: [String], data: [KlineItem],
-                                timeout: TimeInterval = 20) -> [Result<[String: Any], String>] {
-        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout)
+                                timeout: TimeInterval = 20,
+                                period: KlinePeriod? = nil) -> [Result<[String: Any], String>] {
+        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout, period: period)
     }
 
     // MARK: - 文本行组装（样式下沉：opts 由 Python 随行返回）
@@ -315,6 +324,7 @@ final class PyTDXWave {
         let barsKey: String
         let data: [KlineItem]
         let unitText: String
+        let period: KlinePeriod?
         let completion: (Result<[TDXOutputLine], String>) -> Void
     }
 
@@ -324,6 +334,7 @@ final class PyTDXWave {
         let barsKey: String
         let data: [KlineItem]
         let formulaText: String
+        let period: KlinePeriod?
         let completion: ([PyTDXFormulaBridge.PyUnitEval]) -> Void
     }
 
@@ -334,18 +345,22 @@ final class PyTDXWave {
     /// 主线程提交一次单元求值请求（unitText = 主图行缓存的单元文本 / 副图整式文本）。
     /// 同一 runloop tick 内的多个提交在下一 tick 冲刷时按 barsKey 分组合并。
     func submit(barsKey: String, data: [KlineItem], unitText: String,
+                period: KlinePeriod? = nil,
                 completion: @escaping (Result<[TDXOutputLine], String>) -> Void) {
         assert(Thread.isMainThread, "PyTDXWave.submit 仅限主线程（与 recompute 同帧）")
-        pending.append(Pending(barsKey: barsKey, data: data, unitText: unitText, completion: completion))
+        pending.append(Pending(barsKey: barsKey, data: data, unitText: unitText,
+                               period: period, completion: completion))
         scheduleFlush()
     }
 
     /// 主线程提交一次公式级求值请求（首开/改指标：免独立 split 轮次）
     func submitFormula(barsKey: String, data: [KlineItem], formulaText: String,
+                       period: KlinePeriod? = nil,
                        completion: @escaping ([PyTDXFormulaBridge.PyUnitEval]) -> Void) {
         assert(Thread.isMainThread, "PyTDXWave.submitFormula 仅限主线程（与 recompute 同帧）")
         formulaPending.append(FormulaPending(barsKey: barsKey, data: data,
-                                             formulaText: formulaText, completion: completion))
+                                             formulaText: formulaText, period: period,
+                                             completion: completion))
         scheduleFlush()
     }
 
@@ -366,18 +381,32 @@ final class PyTDXWave {
         // 一起进**一次** text_eval 调用；结果按全局下标回填（防分组重排错位）
         var order: [String] = []
         var dataByKey: [String: [KlineItem]] = [:]
+        var periodByKey: [String: KlinePeriod] = [:]
         var unitIdxByKey: [String: [Int]] = [:]
         var formulaIdxByKey: [String: [Int]] = [:]
+        func groupKey(_ period: KlinePeriod?, _ barsKey: String) -> String {
+            "\(period?.rawValue ?? "-")|\(barsKey)"
+        }
         for (i, p) in unitBatch.enumerated() {
-            if dataByKey[p.barsKey] == nil { dataByKey[p.barsKey] = p.data; order.append(p.barsKey) }
-            unitIdxByKey[p.barsKey, default: []].append(i)
+            let k = groupKey(p.period, p.barsKey)
+            if dataByKey[k] == nil {
+                dataByKey[k] = p.data
+                if let period = p.period { periodByKey[k] = period }
+                order.append(k)
+            }
+            unitIdxByKey[k, default: []].append(i)
         }
         for (i, p) in formulaBatch.enumerated() {
-            if dataByKey[p.barsKey] == nil { dataByKey[p.barsKey] = p.data; order.append(p.barsKey) }
-            formulaIdxByKey[p.barsKey, default: []].append(i)
+            let k = groupKey(p.period, p.barsKey)
+            if dataByKey[k] == nil {
+                dataByKey[k] = p.data
+                if let period = p.period { periodByKey[k] = period }
+                order.append(k)
+            }
+            formulaIdxByKey[k, default: []].append(i)
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            var unitOut = [Result<[TDXOutputLine], String>](repeating: .failure("波次未求值"),
+            var unitOut = [Result<[TDXOutputLine], String]](repeating: .failure("波次未求值"),
                                                             count: unitBatch.count)
             var formulaOut = [[PyTDXFormulaBridge.PyUnitEval]](repeating: [],
                                                                 count: formulaBatch.count)
@@ -387,7 +416,8 @@ final class PyTDXWave {
                 let fIdx = formulaIdxByKey[key] ?? []
                 let texts = uIdx.map { unitBatch[$0].unitText }
                     + fIdx.map { formulaBatch[$0].formulaText }
-                let raw = PyTDXFormulaBridge.evaluateWaveRaw(texts: texts, data: data)
+                let raw = PyTDXFormulaBridge.evaluateWaveRaw(texts: texts, data: data,
+                                                              period: periodByKey[key])
                 for (k, gi) in uIdx.enumerated() {
                     if k < raw.count {
                         unitOut[gi] = raw[k].map { PyTDXFormulaBridge.decodeUnitLines($0) }

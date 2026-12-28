@@ -332,6 +332,7 @@ struct FormulaCenterView: View {
             IndicatorEditSheet(
                 indicator: editingCustom,
                 data: sampleData,
+                period: period,
                 onCancel: {
                     showCustomSheet = false
                     editingCustom = nil

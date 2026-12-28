@@ -1139,7 +1139,7 @@ final class MarketRowCache: ObservableObject {
                 return
             }
             computeQueue.async {
-                switch PyTDXFormulaBridge.evaluateText(formulas: [formulaRaw], data: bars).first {
+                switch PyTDXFormulaBridge.evaluateText(formulas: [formulaRaw], data: bars, period: .weekly).first {
                 case .some(.success(let outputs)):
                     guard let first = outputs.first else {
                         completion(false); return
