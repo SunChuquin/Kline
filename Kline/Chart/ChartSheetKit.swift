@@ -283,7 +283,7 @@ extension KlineChartView {
         HStack {
             Text(title).font(.system(size: 16, weight: .bold)).foregroundColor(AppColors.textPrimary)
             Spacer()
-            Button("恢复缓存配置") { editorUI.restoreCacheConfigAlert = .confirm }
+            Button("重置内置指标") { editorUI.restoreCacheConfigAlert = .confirm }
                 .font(.system(size: 13)).foregroundColor(AppColors.statusError)
             Button("完成") { onClose() }.font(.system(size: 14)).foregroundColor(AppColors.accent)
         }
@@ -293,12 +293,12 @@ extension KlineChartView {
             switch item {
             case .confirm:
                 return Alert(
-                    title: Text("恢复指标缓存配置"),
-                    message: Text("将把四个周期的主图/副图指标选择，以及所选指标的公式与参数恢复为当前指标缓存生成时的配置，确定恢复吗？"),
-                    primaryButton: .destructive(Text("恢复")) { performRestoreCachedIndicatorConfig() },
+                    title: Text("重置内置指标"),
+                    message: Text("将把四个周期的主图/副图指标选择，以及所选内置指标的公式与参数恢复为当前指标缓存生成时的配置，确定重置吗？"),
+                    primaryButton: .destructive(Text("重置")) { performRestoreCachedIndicatorConfig() },
                     secondaryButton: .cancel(Text("取消")))
             case .failed(let msg):
-                return Alert(title: Text("无法恢复缓存配置"),
+                return Alert(title: Text("无法重置内置指标"),
                              message: Text(msg),
                              dismissButton: .default(Text("好")))
             }

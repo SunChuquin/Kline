@@ -150,10 +150,10 @@ struct IndicatorEditSheet: View {
     let systemInitialFormula: String
     /// 是否可「恢复编译时内容」（系统指标 true，自定义指标 false）
     let canRestoreBuiltin: Bool
-    /// 恢复编译时内容回调：返回恢复后的模板（nil 表示恢复失败）
-    var onRestoreBuiltin: (() -> String?)?
-    /// 系统指标保存回调（传入编辑后的公式模板）
-    var onSaveSystem: ((String) -> Void)?
+    /// 恢复编译时内容回调：入参为适用范围周期集合，返回当前周期恢复后的模板（nil 表示恢复失败）
+    var onRestoreBuiltin: ((Set<KlinePeriod>) -> String?)?
+    /// 系统指标保存回调（传入编辑后的公式模板与适用范围周期集合）
+    var onSaveSystem: ((String, Set<KlinePeriod>) -> Void)?
     /// 顶部标题显示的指标名称（系统指标传入 id，自定义指标走 indicator.name）
     var displayName: String = ""
 
@@ -219,8 +219,8 @@ struct IndicatorEditSheet: View {
          displayName: String = "",
          systemInitialFormula: String = "",
          canRestoreBuiltin: Bool = false,
-         onRestoreBuiltin: (() -> String?)? = nil,
-         onSaveSystem: ((String) -> Void)? = nil,
+         onRestoreBuiltin: ((Set<KlinePeriod>) -> String?)? = nil,
+         onSaveSystem: ((String, Set<KlinePeriod>) -> Void)? = nil,
          isPicker: Bool = false,
          pickerInitialName: String = "",
          pickerInitialFormula: String = "",
@@ -344,7 +344,9 @@ struct IndicatorEditSheet: View {
                                     }
                                 }
                             }
-                            Text("选择该指标可用的周期。不同周期各有一份独立参数副本（USER_<名称>.tdx），可单独编辑")
+                            Text(isSystemIndicator
+                                 ? "选择该指标修改生效的周期；不同周期各有一份独立参数副本，可单独编辑"
+                                 : "选择该指标可用的周期。不同周期各有一份独立参数副本（USER_<名称>.tdx），可单独编辑")
                                 .font(.system(size: 10)).foregroundColor(AppColors.textTertiary)
                         }
                         }
@@ -517,9 +519,9 @@ struct IndicatorEditSheet: View {
             onSavePicker?(trimmedName, formula)
             return
         }
-        // 系统指标：直接回调保存公式模板（由外部写回 .tdx）
+        // 系统指标：回调保存公式模板与适用范围（由外部写回对应周期 .tdx）
         if isSystemIndicator {
-            onSaveSystem?(formula)
+            onSaveSystem?(formula, applicablePeriods)
             return
         }
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
@@ -533,9 +535,9 @@ struct IndicatorEditSheet: View {
         onSave(ind)
     }
 
-    /// 恢复编译时内容：从内置模板恢复当前编辑的系统指标公式
+    /// 恢复编译时内容：从内置模板恢复当前编辑的系统指标公式（按当前适用范围周期）
     private func restoreBuiltin() {
-        guard let onRestoreBuiltin, let restored = onRestoreBuiltin() else { return }
+        guard let onRestoreBuiltin, let restored = onRestoreBuiltin(applicablePeriods) else { return }
         formula = restored
         testMessage = nil
         testError = false
@@ -726,12 +728,23 @@ struct SystemIndicatorEditorContainer: View {
                 displayName: id,
                 systemInitialFormula: SystemIndicatorStore.shared.template(for: id, period: period) ?? "",
                 canRestoreBuiltin: true,
-                onRestoreBuiltin: {
-                    guard SystemIndicatorStore.shared.restoreBuiltin(for: id, period: period) else { return nil }
-                    return SystemIndicatorStore.shared.template(for: id, period: period)
+                onRestoreBuiltin: { periods in
+                    let targets = periods.isEmpty ? [period] : periods
+                    var ok = true
+                    for p in KlinePeriod.allCases where targets.contains(p) {
+                        if !SystemIndicatorStore.shared.restoreBuiltin(for: id, period: p) { ok = false }
+                    }
+                    return ok ? SystemIndicatorStore.shared.template(for: id, period: period) : nil
                 },
-                onSaveSystem: { template in
-                    if SystemIndicatorStore.shared.saveTemplate(template, for: id, period: period) {
+                onSaveSystem: { template, periods in
+                    let targets = periods.isEmpty ? [period] : periods
+                    var ok = false
+                    for p in KlinePeriod.allCases where targets.contains(p) {
+                        if SystemIndicatorStore.shared.saveTemplate(template, for: id, period: p) { ok = true }
+                    }
+                    if ok {
+                        // 多周期模板变更后通知所有图表按新配置重载（含联动多图其它周期视图）
+                        ChartConfigStore.shared.bumpIndicatorConfigRevision()
                         onSaved(id)
                     }
                     onClose()
