@@ -34,6 +34,8 @@ struct KlineApp: App {
         // 排障取证通道：debug_log.txt（本次）/ debug_log.prev.txt（上次）/ py_stderr.log
         DebugLogger.shared.rollOnLaunch()
         SwitchProbe.shared.rollOnLaunch()
+        let buildNo = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "-"
+        switchProbe("app.launch version=\(KlineApp.appVersion) build=\(buildNo) engine=\(PythonEngineHost.sourceLabelCached())")
         DebugLogger.shared.log("== App 启动 == 版本:\(KlineApp.appVersion)")
 
         // 启动本地 HTTP 服务器（A2 本地更新安装 + 🥈 远程更新触发）
