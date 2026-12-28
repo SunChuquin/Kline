@@ -655,21 +655,22 @@ struct KlineChartView: View {
             let legendHeight: CGFloat = 18
             // 时间轴固定紧凑高度，把剩余空间全部还给主图，消除底部大块空白
             let timeHeight: CGFloat = 18
-            // 行情数据行固定高度（与时间轴同高）：位于主图指标两行下方、主图上方
+            // 行情数据行 + 百分比行固定高度（各与时间轴同高）：两行位于主图指标两行下方、主图上方
             let quoteHeight = Self.quoteRowHeight
-            let chartHeight = max(1, geometry.size.height - 4 * legendHeight - timeHeight - quoteHeight)
+            let quoteTotalHeight = quoteHeight * 2
+            let chartHeight = max(1, geometry.size.height - 4 * legendHeight - timeHeight - quoteTotalHeight)
             // 主图放大模式下副图（含名称/指标栏）完全不显示，主图占满全部剩余空间
             let sub1Height = mainFullscreen ? 0 : chartHeight * 0.15
             let sub2Height = sub1Height
             let sub3Height = sub1Height
             let mainHeight = mainFullscreen
-                // 放大模式：副图不显示，主图占满 legend 行 + 行情行 + 时间轴之外的剩余空间，
+                // 放大模式：副图不显示，主图占满 legend 行 + 行情行 + 百分比行 + 时间轴之外的剩余空间，
                 // 保证 VStack 总高度仍等于屏幕高度，顶部 legend 栏和底部时间轴位置不因居中而偏移
-                ? max(1, geometry.size.height - legendHeight - timeHeight - quoteHeight)
+                ? max(1, geometry.size.height - legendHeight - timeHeight - quoteTotalHeight)
                 : max(1, chartHeight - sub1Height - sub2Height - sub3Height)
 
-            // 主图面板顶 = 主图指标数值栏 + 行情数据行（行情数据行位于主图指标两行下方、主图上方）
-            let mainTop = legendHeight + quoteHeight
+            // 主图面板顶 = 主图指标数值栏 + 行情数据行 + 百分比行
+            let mainTop = legendHeight + quoteTotalHeight
             let mainBottom = mainTop + mainHeight
             let mainCenterY = mainTop + mainHeight / 2
             let s1Top = mainBottom + legendHeight
@@ -683,8 +684,10 @@ struct KlineChartView: View {
                 VStack(spacing: 0) {
                     mainLegendRow(height: legendHeight).zIndex(30)
                     // 行情数据行：位于主图指标两行下方、主图上方，
-                    // 十字光标出现时显示光标所在K线 开/收/高/低/涨/额，无光标时显示最右边K线数据
+                    // 十字光标出现时显示光标所在K线 开/收/高/低/额，无光标时显示最右边K线数据
                     axisQuoteRow(width: width, height: quoteHeight)
+                    // 百分比行：位于行情数据行正下方，显示 开/收/高/低 相对昨收百分比 + 振幅百分比
+                    axisQuotePctRow(width: width, height: quoteHeight)
                     mainChart(width: width, candleSpacing: candleSpacing, height: mainHeight,
                               secondCursorIndex: (isLinkedSecondCursorView && !hideLinkedCursors) ? secondCursorIndex : nil)
                     if !mainFullscreen {
