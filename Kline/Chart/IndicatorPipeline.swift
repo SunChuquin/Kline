@@ -80,12 +80,21 @@ final class IndicatorComputationStore: ObservableObject {
         if let metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let fingerprint = KlineChartView.currentConfigFingerprint(period: period)
-            // 恢复条件：配置一致 + 主图曲线非空且长度与当前数据一致（空数组 allSatisfy 恒真，必须显式排除）
+            // 恢复条件：配置一致 + 主图曲线非空且不超出当前数据长度（空数组 allSatisfy 恒真，必须显式排除）。
+            // 主库追加新 K 线后缓存曲线会短于当前数据（如周线/季线新一周/新一季）：前缀仍对应当前数据
+            // （追加型更新）→ 复用并尾部补 NaN，切卡后立即显示已算历史（避免该周期几秒内只有 K 线），
+            // 后台全量预取随后精确刷新；缓存长于当前数据（主库删减）不复用。
             if entry.configFingerprint == fingerprint,
                !entry.mainCurves.isEmpty,
-               entry.mainCurves.allSatisfy({ $0.values.count == all.count }) {
-                mainCurves = entry.mainCurves
-                mainCache = entry.mainCache
+               entry.mainCurves.allSatisfy({ $0.values.count <= all.count }) {
+                let aligned = entry.mainCurves.allSatisfy({ $0.values.count == all.count })
+                if aligned {
+                    mainCurves = entry.mainCurves
+                    mainCache = entry.mainCache
+                } else {
+                    mainCurves = entry.mainCurves.map { Self.padLine($0, to: all.count) }
+                    mainCache = Self.paddedCache(entry.mainCache, to: all.count)
+                }
                 indicatorCoverageStart = entry.coverageStart
                 // 覆盖末端钳制到当前数据长度：缓存来自更长数据（主库变化/历史日期截断）时，
                 // 不能恢复越界值，否则 calcEnd 越界使 calcData 为空、指标不显示
@@ -93,6 +102,36 @@ final class IndicatorComputationStore: ObservableObject {
                 bgCoverageEnd = min(entry.bgCoverageEnd, all.count - 1)
             }
         }
+    }
+
+    /// 曲线尾部补 NaN 到指定长度（缓存曲线短于当前数据时复用前缀，用于主库追加新 K 线后的过渡显示）
+    static func padLine(_ line: IndicatorLine, to length: Int) -> IndicatorLine {
+        guard line.values.count < length else { return line }
+        var out = line
+        let missing = length - line.values.count
+        out.values = line.values + Array(repeating: .nan, count: missing)
+        if let v2 = line.values2 {
+            out.values2 = v2 + Array(repeating: .nan, count: max(0, length - v2.count))
+        }
+        if let mc = line.markerColors {
+            out.markerColors = mc + Array(repeating: Color.clear, count: max(0, length - mc.count))
+        }
+        return out
+    }
+
+    /// 主图行缓存深复制并补齐曲线长度（与 padLine 同口径，不污染 entry 内的原缓存）
+    static func paddedCache(_ src: MainIndicatorCache, to length: Int) -> MainIndicatorCache {
+        let c = MainIndicatorCache()
+        c.units = src.units
+        for (id, var set) in c.units {
+            for i in set.rows.indices {
+                if let line = set.rows[i].line {
+                    set.rows[i].line = padLine(line, to: length)
+                }
+            }
+            c.units[id] = set
+        }
+        return c
     }
 
     /// 跳空缺口计算（采用维护缺口列表的线性算法：缺口形成后，某根后续K线价格触及缺口区间即视为回补，
@@ -717,13 +756,18 @@ extension KlineChartView {
         // 后台正确计算已覆盖整个可见窗口且指标配置未变（如退出放大恢复显示）：
         // 直接从缓存恢复完整曲线，避免在主线程全量重算所有主图指标造成明显卡顿。
         // 配置真正变化时指纹不一致，不会命中恢复，照常走下方 force 重算
-        if computation.bgCoverageEnd >= endIndex, let metaId = metaId {
+        if computation.bgCoverageEnd >= endIndex - 1, let metaId = metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let aligned = entry.mainCurves.allSatisfy { $0.values.count == sortedData.count }
+            // 前缀可用（缓存短于当前数据，如主库追加新 K 线）：允许差 1 根，init 已补齐到当前长度
+            let prefix = !entry.mainCurves.isEmpty
+                && entry.mainCurves.allSatisfy { $0.values.count <= sortedData.count }
             if entry.configFingerprint == Self.currentConfigFingerprint(period: self.period),
-               entry.bgCoverageEnd >= endIndex, !entry.mainCurves.isEmpty, aligned {
-                computation.mainCurves = entry.mainCurves
-                computation.mainCache = entry.mainCache
+               entry.bgCoverageEnd >= endIndex - 1, !entry.mainCurves.isEmpty, aligned || prefix {
+                if aligned {
+                    computation.mainCurves = entry.mainCurves
+                    computation.mainCache = entry.mainCache
+                }
                 return
             }
         }
@@ -1128,15 +1172,18 @@ extension KlineChartView {
         // 后台正确计算已覆盖整个可见窗口且指标配置未变（如退出放大恢复显示）：
         // 直接从缓存恢复该槽位完整曲线，避免在主线程全量重算副图指标造成明显卡顿。
         // 配置真正变化时指纹不一致，不会命中恢复，照常走下方 force 重算
-        if computation.bgCoverageEnd >= endIndex, let metaId = metaId {
+        if computation.bgCoverageEnd >= endIndex - 1, let metaId = metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let slot = m === subTop ? 0 : (m === subBottom ? 1 : 2)
             if entry.configFingerprint == Self.currentConfigFingerprint(period: self.period),
-               entry.bgCoverageEnd >= endIndex,
+               entry.bgCoverageEnd >= endIndex - 1,
                let curves = entry.subCurves[slot], !curves.isEmpty,
-               curves.allSatisfy({ $0.values.count == sortedData.count }) {
-                klineDebug("[KlineDebug] 恢复缓存: \(m.kind) curves=\(curves.count)")
-                m.curves = curves
+               curves.allSatisfy({ $0.values.count <= sortedData.count }) {
+                // 缓存曲线短于当前数据（主库追加新 K 线）：尾部补 NaN 复用前缀，先完整显示已算历史
+                let padded = curves.allSatisfy({ $0.values.count == sortedData.count })
+                    ? curves : curves.map { IndicatorComputationStore.padLine($0, to: sortedData.count) }
+                klineDebug("[KlineDebug] 恢复缓存: \(m.kind) curves=\(padded.count)")
+                m.curves = padded
                 m.curvesOwner = dataOwnerKey
                 let customInd = customStore.indicators.first { $0.id == m.activeCustomID }
                 m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
@@ -1392,6 +1439,10 @@ extension KlineChartView {
             return
         }
         Task { @MainActor in
+            // 让同帧提交的前台预热波次（PyTDXWave 下一 tick 冲刷）先进入引擎队列：
+            // 否则全量预取会抢占引擎队列，预热曲线迟迟不返回，切卡后几秒内只有 K 线、指标不显示
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            guard self.computation.prefetchToken == token else { return }
             let r = await Task.detached(priority: .utility) {
                 Self.evaluatePrefetchViaPython(req)
             }.value

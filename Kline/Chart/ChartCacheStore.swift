@@ -167,6 +167,13 @@ final class ChartCacheStore {
         }
         guard let e = target else { return false }
         guard e.configFingerprint != currentFingerprint else { return false }
+        // 新建空条目（尚无任何旧配置缓存）：只记录当前配置指纹，不算「配置变化」。
+        // 若返回 true，调用方会立即启动后台全量预取（Python 全历史），抢占同帧的前台预热波次，
+        // 导致切卡后新标的几秒内只有 K 线、指标迟迟不显示（预热结果迟到还会被全量完成后的保护忽略）
+        if e.configFingerprint.isEmpty {
+            e.configFingerprint = currentFingerprint
+            return false
+        }
         e.prefetchDone = false
         e.bgCoverageEnd = 0
         e.mainCurves = []
