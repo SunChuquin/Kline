@@ -521,16 +521,16 @@ extension KlineChartView {
                     axisKV("振", String(format: "%.2f%%", amplitude), AppColors.textPrimary)
                 }
                 .frame(height: rowHeight)
-                let rows = VStack(spacing: 0) {
+                let rows = VStack(alignment: .leading, spacing: 0) {
                     quoteRowContent
                     pctRowContent
                 }
                 Group {
                     if isLinkedTile {
                         // fixedSize：两行内容按完整单行自然宽呈现，不压缩/省略，超宽靠拖动查看；
-                        // initiallyCentered：初始在可视范围内居中（指标数据栏仍左对齐）
+                        // 初始左对齐（与指标数据栏一致），不居中
                         InfoPannerCenter(ownerIndex: selfIndex,
-                                         initiallyCentered: true,
+                                         initiallyCentered: false,
                                          onDragStateChange: { dirty in if dirty { self.onInfoRowPanned?(true) } }) {
                             rows.fixedSize(horizontal: true, vertical: false)
                         }
@@ -539,7 +539,7 @@ extension KlineChartView {
                     }
                 }
                 .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(width: width, height: height)
