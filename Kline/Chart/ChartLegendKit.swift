@@ -171,17 +171,21 @@ extension KlineChartView {
                                 ForEach(Array(computation.mainCurves.enumerated()), id: \.offset) { li, line in
                                     // 联动复盘：合成点指标读数用 as-of 重算值（镜像取负仍由 legendItem 处理）；
                                     // 本地第二光标存在时数值栏跟随第二光标读真实值，必须关闭 as-of 覆盖
+                                    // 主图指标信息栏字段字号与行情信息栏一致（11pt）
                                     legendItem(line, mirrored: config.mainMirrored,
-                                               valueOverride: legendFollowsSecondCursor ? nil : asOfMainOverride(li))
+                                               valueOverride: legendFollowsSecondCursor ? nil : asOfMainOverride(li),
+                                               valueFontSize: 11)
                                 }
                             }
                             .fixedSize(horizontal: true, vertical: false)
                         }
                     } else {
                         // 单图：保持原始紧凑布局（数值区随内容自适应排列，末尾 Spacer 把右侧按钮推向右端）
+                        // 主图指标信息栏字段字号与行情信息栏一致（11pt）
                         ForEach(Array(computation.mainCurves.enumerated()), id: \.offset) { li, line in
                             legendItem(line, mirrored: config.mainMirrored,
-                                       valueOverride: legendFollowsSecondCursor ? nil : asOfMainOverride(li))
+                                       valueOverride: legendFollowsSecondCursor ? nil : asOfMainOverride(li),
+                                       valueFontSize: 11)
                         }
                         Spacer()
                     }
@@ -317,7 +321,7 @@ extension KlineChartView {
     }
 
     func legendItem(_ line: IndicatorLine, format: String = "%.2f", mirrored: Bool = false, formatter: ((Double) -> String)? = nil,
-                            valueOverride: Double? = nil) -> some View {
+                            valueOverride: Double? = nil, valueFontSize: CGFloat = 12) -> some View {
         // NOTEXT_ 前缀的输出线：不显示名称也不显示数值（仅保留线条）
         if line.hideValue { return AnyView(EmptyView()) }
         let name = legendName(line)
@@ -330,7 +334,7 @@ extension KlineChartView {
             let v = mirrored ? -value : value
             let valueText = formatter?(v) ?? String(format: format, v)
             return AnyView(Text("\(name):\(valueText)")
-                .font(.system(size: 12))
+                .font(.system(size: valueFontSize))
                 .foregroundColor(color))
         } else {
             return AnyView(Text(name)
