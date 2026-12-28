@@ -152,7 +152,7 @@ nonisolated final class SwitchProbe: @unchecked Sendable {
             let fm = FileManager.default
             guard fm.fileExists(atPath: url.path) else { return }
             let prev = url.deletingLastPathComponent().appendingPathComponent("switch_probe.prev.log")
-            if fm.fileExists(atPath: prev.path) { try? fm.removeItem(atPath: prev) }
+            if fm.fileExists(atPath: prev.path) { try? fm.removeItem(atPath: prev.path) }
             try? fm.moveItem(at: url, to: prev)
         }
     }
