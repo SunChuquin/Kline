@@ -34,6 +34,8 @@ extension KlineChartView {
                 let startInS2 = isInPanel(sy, s2Top, s2Bottom)
                 let startInS3 = isInPanel(sy, s3Top, s3Bottom)
                 if !startInMain && (startInS1 || startInS2 || startInS3) {
+                    // 训练态不处理副图触摸信号：直接返回，不写任何手势状态
+                    if isTrainingMode { return }
                     // 副图手势交给 subAreaTapGesture：这里每帧都会进入 onChanged，
                     // 必须避免重复写 @State（否则每个拖动帧都让整个 KlineChartView body 重算，旧设备明显掉帧）
                     if !drag.startedInSubchart { drag.startedInSubchart = true }
@@ -187,6 +189,25 @@ extension KlineChartView {
                 // 松开后 startPrefetch 会因 token 仍在（任务在跑）而直接跳过，不会重复启动
             }
             .onEnded { value in
+                // 训练态：起点落在副图的手势整体不处理（不切标、不放置光标、不做惯性/收尾）
+                if isTrainingMode {
+                    let sy = value.startLocation.y
+                    if !isInPanel(sy, mainTop, mainBottom),
+                       isInPanel(sy, s1Top, s1Bottom) || isInPanel(sy, s2Top, s2Bottom)
+                            || isInPanel(sy, s3Top, s3Bottom) {
+                        drag.isDragging = false
+                        drag.cursorDragging = false
+                        drag.secondCursorDragging = false
+                        drag.dragMode = .none
+                        drag.lastPanWidth = 0
+                        drag.lastPanHeight = 0
+                        drag.twoFingerActive = false
+                        drag.beginLogged = false
+                        drag.needsRefreshAfterDrag = false
+                        linkUserDragging = false
+                        return
+                    }
+                }
                 // 副图起点手势由 subAreaTapGesture 负责，这里直接复位防御性状态并返回
                 if drag.startedInSubchart {
                     drag.startedInSubchart = false

@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import Combine
 
 struct ContentView: View {
     /// 启动默认落在「行情」页（自选已并入行情页；tab 下标：首页 0 / 行情 1 / 模拟 2）
@@ -22,15 +23,22 @@ struct ContentView: View {
     /// 想点「首页 / 模拟」切换时容易误触到按钮（它比 Tab 更靠上、命中区 56/128.8pt 也更大）
     @State private var bottomBarHeight: CGFloat = 0
     @ObservedObject private var detailRouter = DetailRouter.shared
-    /// 「K 线单人训练」运行控制器：`meta` 非 nil 即训练态，根层呈现全屏训练 K 线页
-    @ObservedObject private var trainer = TrainingSessionController.shared
+    /// 训练页当前标的（meta 非 nil 即训练态）。
+    /// 不用 @ObservedObject 观察 TrainingSessionController：它每次推进训练日都会发布，
+    /// 会把根视图整树重算（含悬浮按钮），训练态悬浮按钮响应会变慢。
+    /// 这里只订阅低频的 `$meta` 变化，训练日推进不再触发根视图重绘。
+    @State private var trainingMeta: MetaItem? = nil
     /// 训练设置窗（自绘居中浮层，要盖住底部导航栏，故由根层承载）
     @ObservedObject private var trainingSetupRouter = TrainingSetupRouter.shared
     /// 训练条件单 / 预警记录页（训练态浮层，同样盖住底部导航栏）
     @ObservedObject private var trainingCondRouter = TrainingCondRouter.shared
     /// 全屏布局编辑器（首页/个人中心入口都置位它，见 PageLayoutEditorView.swift）
     @ObservedObject private var layoutEditorRouter = HomeLayoutEditorRouter.shared
-    @ObservedObject private var accessoryCoordinator = FloatingAccessoryCoordinator.shared
+    /// 悬浮按钮可见性依赖的两个低频标志：由 coordinator 对应 publisher 驱动本地状态。
+    /// 不直接 @ObservedObject 观察 coordinator，否则旋转推进光标 / 手势占用 / 吸附等高频发布
+    /// 会触发根视图整树重算，悬浮按钮拖动、转圈和点击响应明显变慢。
+    @State private var accessoryPopupActive = false
+    @State private var accessoryDetailLoaded = false
     /// 全 App 显示主题（个人中心可切换：日间 / 夜间 / 跟随系统）
     @ObservedObject private var themeStore = KlineThemeStore.shared
     /// 图表配置（K 线设置「悬浮按钮」开关；默认关闭）
@@ -51,7 +59,7 @@ struct ContentView: View {
 
     /// 悬浮按钮是否启用：普通 K 线页跟随 K 线设置开关（默认关闭）；训练态强制常驻开启、不可关闭
     private var isAccessoryEnabled: Bool {
-        chartConfig.showFloatingAccessory || trainer.meta != nil
+        chartConfig.showFloatingAccessory || trainingMeta != nil
     }
 
     /// 悬浮按钮当前是否应显示：悬浮按钮已启用
@@ -61,8 +69,8 @@ struct ContentView: View {
     private var isButtonVisible: Bool {
         isAccessoryEnabled
             && !isAccessoryPanelPresented && !trainingCondRouter.isPresented
-            && !accessoryCoordinator.isDetailViewPopupActive
-            && accessoryCoordinator.isDetailViewLoaded
+            && !accessoryPopupActive
+            && accessoryDetailLoaded
     }
 
     var body: some View {
@@ -141,12 +149,12 @@ struct ContentView: View {
 
             // 全屏训练 K 线页（覆盖整个屏幕，含底部栏）：压在同层最后，保证在最上层；
             // trainer.close() 会置 meta = nil，页面随之消失
-            if let meta = trainer.meta {
+            if let meta = trainingMeta {
                 KlineDetailView(item: meta, isTraining: true,
                                 onOpenQuickPanel: {
                                     withAnimation(.easeOut(duration: 0.2)) { isAccessoryPanelPresented = true }
                                 },
-                                onClose: { trainer.close() })
+                                onClose: { TrainingSessionController.shared.close() })
                     .transition(.opacity)
             }
         }
@@ -164,9 +172,14 @@ struct ContentView: View {
             if h > 0 { bottomBarHeight = h }
         }
         // 训练激活即清掉普通详情页，避免两个全屏页叠加
-        .onChange(of: trainer.meta) { newValue in
+        .onChange(of: trainingMeta) { newValue in
             if newValue != nil { DetailRouter.shared.close() }
         }
+        // 只订阅低频的「训练标的」和悬浮按钮可见性标志；高频发布（训练日推进 / 转圈命令 /
+        // 手势占用等）不会触发根视图重算，训练态悬浮按钮操作响应保持跟手
+        .onReceive(TrainingSessionController.shared.$meta) { trainingMeta = $0 }
+        .onReceive(FloatingAccessoryCoordinator.shared.$isDetailViewPopupActive) { accessoryPopupActive = $0 }
+        .onReceive(FloatingAccessoryCoordinator.shared.$isDetailViewLoaded) { accessoryDetailLoaded = $0 }
         // 全局禁用键盘避让：键盘弹出/缩小/收起全程不参与本页布局，
         // 导航栏与页面位置恒定；搜索栏均锚定在页面顶部无需腾空间；
         // 需要避让的公式编辑器走 fullScreenCover 独立呈现图层，不受此全局设置影响
@@ -194,7 +207,7 @@ struct ContentView: View {
         .overlay(
             Group {
                 // 普通 K 线页仅开启「悬浮按钮」设置时创建；训练态强制常驻开启（不可关闭）
-                if (detailItem != nil || trainer.meta != nil), isAccessoryEnabled {
+                if (detailItem != nil || trainingMeta != nil), isAccessoryEnabled {
                     // 新按钮（转圈驱动光标）：点击 B' 让被驱动那一格的窗口朝更新方向平移一根（内部走协调对象命令，
                     // 不需要外层注入 action）；面板呈现期间同样隐藏，否则它会压在面板的全屏遮罩之上
                     FloatingAccessoryWheel(bottomClearance: bottomBarHeight)
@@ -222,7 +235,8 @@ struct ContentView: View {
         // 主内容区、底部栏、K 线全屏页、个人中心等所有覆盖层一并实时跟随
         .preferredColorScheme(themeStore.theme.colorScheme)
         // 训练设置窗浮层（居中卡片 + 遮罩）：挂在根层最上方，可盖住底部导航栏
-        .trainingSetupSheet(isPresented: $trainingSetupRouter.isPresented)
+        .trainingSetupSheet(isPresented: $trainingSetupRouter.isPresented,
+                            blindMode: trainingSetupRouter.isBlind)
         // 训练条件单 / 预警记录页（训练态浮层）：挂在最上层，盖住底部导航栏
         .trainingCondSheet(isPresented: $trainingCondRouter.isPresented)
     }

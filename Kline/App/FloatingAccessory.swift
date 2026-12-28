@@ -131,24 +131,29 @@ private struct QuickTrainingPanelView: View {
     /// 训练信息行：标的名 + 代码、训练日、已交易笔数，结束态追加「训练已完成」
     private func infoRow(meta: MetaItem) -> some View {
         HStack(spacing: 8) {
-            Text(meta.name)
+            // 双盲训练：隐藏标的名称与代码（含训练日日期），避免面板泄露标的信息
+            Text(training.isBlind ? "双盲训练" : meta.name)
                 .font(.system(size: 13, weight: .bold))
                 .foregroundColor(AppColors.textPrimary)
                 .lineLimit(1)
-            Text(meta.code)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
+            if !training.isBlind {
+                Text(meta.code)
+                    .font(.system(size: 11))
+                    .foregroundColor(AppColors.textSecondary)
+                    .lineLimit(1)
+            }
             Text(training.settlementRule.title)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(AppColors.textSecondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(Capsule().fill(AppColors.cardHoverBackground))
-            Text("训练日 \(TrainSessionRecord.dateText(training.trainingDate))")
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
+            if !training.isBlind {
+                Text("训练日 \(TrainSessionRecord.dateText(training.trainingDate))")
+                    .font(.system(size: 11))
+                    .foregroundColor(AppColors.textSecondary)
+                    .lineLimit(1)
+            }
             Text("已交易 \(training.trades.count) 笔")
                 .font(.system(size: 11))
                 .foregroundColor(AppColors.textSecondary)
@@ -274,9 +279,11 @@ private struct QuickTrainingPanelView: View {
 
                 ForEach(training.pendingOrders) { o in
                     HStack(spacing: 8) {
-                        Text(TrainSessionRecord.dateText(o.placedDate))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(AppColors.textSecondary)
+                        if !training.isBlind {
+                            Text(TrainSessionRecord.dateText(o.placedDate))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(AppColors.textSecondary)
+                        }
                         Text(o.direction == .buy ? "买" : "卖")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundColor(Color.white)
@@ -320,9 +327,11 @@ private struct QuickTrainingPanelView: View {
     /// 单笔成交行：日期 · 买卖标记 · 成交价 × 数量 · 触发来源（条件单）· 已实现盈亏（买入为「—」）
     private func tradeRow(_ t: TrainTradeRecord) -> some View {
         HStack(spacing: 8) {
-            Text(t.tradeDateText)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(AppColors.textSecondary)
+            if !training.isBlind {
+                Text(t.tradeDateText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(AppColors.textSecondary)
+            }
             Text(t.direction == .buy ? "买" : "卖")
                 .font(.system(size: 10, weight: .bold))
                 .foregroundColor(Color.white)

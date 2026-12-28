@@ -188,7 +188,10 @@ extension KlineChartView {
             // 第二个光标时第二行显示 两光标间振幅 / 最大回撤 / 最大上涨 / 涨幅；宽度按两行中最宽一行贴边判定
             let compareStats = compare.flatMap { pinnedRangeStats(index, $0) }
             let amplitude = cursorAmplitudePct(at: index, item: item)
-            let dateText = "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
+            // 双盲训练：隐藏日期（只保留振幅，避免通过光标标签泄露具体时间）
+            let dateText = isBlindTraining
+                ? "振幅\(String(format: "%.2f%%", amplitude))"
+                : "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
             let dateSecondLine = compareStats.map { String(format: "%.2f%%  %+.2f%%  %+.2f%%  %+.2f%%", $0.amplitude, $0.drawdown, $0.rally, $0.change) }
             let dateW = max(labelTextWidth(dateText, fontSize: 10),
                             dateSecondLine.map { labelTextWidth($0, fontSize: 10) } ?? 0)
@@ -225,7 +228,7 @@ extension KlineChartView {
             // 联动「历史时点复盘」态（本视图周期严格大于来源周期）不显示：数据末根属于光标之后的
             // 「未来淡化区」（站在光标时点尚未发生），"距今涨幅/周期数"在复盘语义下不成立。
             // 联动范围框视图的本地第二光标（secondary）按需求只有顶部/左侧两个标签，底部同样不绘制。
-            if !secondary, linkReplayState?.idx != index, let last = sortedData.last, last.close > 0 {
+            if !secondary, !isBlindTraining, linkReplayState?.idx != index, let last = sortedData.last, last.close > 0 {
                 let pct = (last.close - item.close) / item.close * 100
                 let periodCount = max(0, (sortedData.count - 1) - index)
                 let pctSecondLine = compareStats.map { String(format: "%@  %@", formatVolume($0.volSum), formatAmount($0.amoSum)) }
@@ -402,7 +405,9 @@ extension KlineChartView {
         // 顶部日期标签：与该光标竖线顶部标签同尺寸同位置（含右侧振幅百分比），重叠时在标签横向区间断开横线
         let item = cursorDisplayItem(at: index)
         let amplitude = cursorAmplitudePct(at: index, item: item)
-        let dateText = "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
+        let dateText = isBlindTraining
+            ? "振幅\(String(format: "%.2f%%", amplitude))"
+            : "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
         let dateLine2 = stats.map { String(format: "%.2f%%  %+.2f%%  %+.2f%%  %+.2f%%", $0.amplitude, $0.drawdown, $0.rally, $0.change) }
         let dateW = max(labelTextWidth(dateText, fontSize: 10),
                         dateLine2.map { labelTextWidth($0, fontSize: 10) } ?? 0)

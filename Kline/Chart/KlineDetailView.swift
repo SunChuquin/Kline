@@ -956,6 +956,8 @@ struct KlineDetailView: View {
 
     /// 是否处于训练态：入口参数开启且控制器确有会话（数据始终以控制器为准）
     private var trainingActive: Bool { isTraining && trainer.isActive }
+    /// 是否处于双盲训练态：隐藏标的名称/代码与时间轴，避免暴露标的信息与日期
+    private var blindTrainingActive: Bool { trainingActive && trainer.isBlind }
     /// 透传给各 K 线图的右边界训练日（非训练态为 nil）
     private var trainingMaxDateValue: Int? { trainingActive ? trainer.trainingDate : nil }
 
@@ -1184,7 +1186,7 @@ struct KlineDetailView: View {
                       let page = detailRouter.peekPage(dir).map(makeCardPage) else { return false }
                 return isNeighborPageReady(page)
             }
-            cardSwitch.isLocked = draftSession.isActive || linkedPlayback.isPlaying
+            cardSwitch.isLocked = draftSession.isActive || linkedPlayback.isPlaying || trainingActive
             if databaseManager.isLoaded {
                 loadData()
             } else {
@@ -1256,7 +1258,7 @@ struct KlineDetailView: View {
         // 自动播放期间锁定副图点击切标手势；暂停/停止后恢复。
         // 自动播放开始即隐藏未来数据（各视图右缘钉在光标日期并随播放推进），暂停/停止即恢复显示。
         .onChange(of: linkedPlayback.isPlaying) { playing in
-            cardSwitch.isLocked = draftSession.isActive || playing
+            cardSwitch.isLocked = draftSession.isActive || playing || trainingActive
             if playing { cardSwitch.reset() }
             if let date = linkSync.cursorDate {
                 futureHideDate = playing ? date : nil
@@ -1265,7 +1267,7 @@ struct KlineDetailView: View {
             }
         }
         .onChange(of: draftSession.isActive) { active in
-            cardSwitch.isLocked = active || linkedPlayback.isPlaying
+            cardSwitch.isLocked = active || linkedPlayback.isPlaying || trainingActive
             if active { showSearch = false; searchText = ""; searchFocused = false }
             cardSwitch.reset()
         }
@@ -1657,7 +1659,13 @@ struct KlineDetailView: View {
             .accessibilityIdentifier("kline.backButton")
 
             // 单图（普通单图 or 钻取单图）：在返回按钮右侧直接显示「标的名称 + 标的代码」，替代原先的独立信息栏
-            if !compact {
+            if blindTrainingActive {
+                // 双盲训练：隐藏标的名称与代码，仅保留中性的模式名
+                Text("双盲训练")
+                    .font(.system(size: compact ? 12 : 14, weight: .bold))
+                    .foregroundColor(AppColors.textPrimary)
+                    .lineLimit(1)
+            } else if !compact {
                 // 预览切换时用目标页标题，避免等当前页重建完成才更新（钻取单图切标不再滞后）
                 Text(previewHeaderMeta?.name ?? effectiveName)
                     .font(.system(size: 14, weight: .bold))
@@ -2001,14 +2009,16 @@ struct KlineDetailView: View {
             } else {
                 // 单图：主图指标名称按钮保持在图表主图指标栏左侧，此处不重复显示
                 HStack(spacing: 6) {
-                    Text(item.name)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(AppColors.textPrimary)
-                        .lineLimit(1)
-                    Text(item.displayCode)
-                        .font(.system(size: 11))
-                        .foregroundColor(AppColors.textTertiary)
-                        .lineLimit(1)
+                    if !blindTrainingActive {
+                        Text(item.name)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(AppColors.textPrimary)
+                            .lineLimit(1)
+                        Text(item.displayCode)
+                            .font(.system(size: 11))
+                            .foregroundColor(AppColors.textTertiary)
+                            .lineLimit(1)
+                    }
                     Spacer()
                     Text(item.type)
                         .font(.system(size: 10))
@@ -2049,6 +2059,7 @@ struct KlineDetailView: View {
                 LinkedInfoCell(portal: tilePortal(at: v.index),
                                name: v.name,
                                code: v.displayCode,
+                               showsIdentity: !blindTrainingActive,
                                isModified: isLinkedViewModified(v),
                                onReset: {
                                     // 重置按钮：先把该视图被拖动的信息行内容恢复默认对齐（行情数据行居中、指标数据栏左对齐），清拖动标记，再重置视图配置
@@ -2394,6 +2405,8 @@ struct KlineDetailView: View {
                         cursorClearToken: cursorClearToken,
                         mainLegendPortal: tilePortal(at: v.index),
                         sharedLinkSync: linkSync,
+                        // 双盲训练：各格同样隐藏标的名称/代码与时间轴
+                        isBlindTraining: blindTrainingActive,
                         // 训练态：各格右缘同样钳制到「日期 ≤ 训练日」的最后一根
                         trainingMaxDate: trainingMaxDateValue,
                         // 隐藏未来数据：各格右缘截断到当前光标日期并右对齐（训练态优先）
@@ -2726,6 +2739,7 @@ struct KlineDetailView: View {
                        linkReplayEnabled: linked && cursorLinkEnabled && linkedReplayEnabled,
                        cursorClearToken: cursorClearToken,
                        isTrainingMode: trainingMaxDateValue != nil,
+                       isBlindTraining: blindTrainingActive,
                        // 单图：保留"额"字段显示；联动 tile 分支传入 true 隐藏
                        hideQuoteTurnover: false,
                        // 训练态右边界：右缘钳制到训练日（nil = 正常模式）
@@ -2775,9 +2789,11 @@ struct KlineDetailView: View {
             Text("暂无K线数据")
                 .foregroundColor(AppColors.textTertiary)
 
-            Text("\(item.name) (\(item.code))")
-                .font(.system(size: 12))
-                .foregroundColor(AppColors.textTertiary)
+            if !blindTrainingActive {
+                Text("\(item.name) (\(item.code))")
+                    .font(.system(size: 12))
+                    .foregroundColor(AppColors.textTertiary)
+            }
         }
         .frame(maxHeight: .infinity)
         .frame(maxWidth: .infinity)
@@ -2908,6 +2924,8 @@ private struct LinkedInfoCell: View {
     @ObservedObject var portal: MainLegendPortal
     let name: String
     let code: String
+    /// 是否显示标的名称与代码（双盲训练隐藏）
+    var showsIdentity: Bool = true
     /// 单视图重置：视图配置被改过（切标的/调周期）时高亮可点，点击恢复该视图默认配置；
     /// 样式对齐副图一指标栏 arrow.right 按钮（22×22、12pt semibold、灰0.35/蓝）
     var isModified: Bool = false
@@ -2928,18 +2946,20 @@ private struct LinkedInfoCell: View {
             IndicatorNameButton(title: portal.title,
                                 onTap: { portal.onTap?() })
                 .layoutPriority(2)
-            Text(name)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-                .layoutPriority(1)
-            Text(code)
-                .font(.system(size: 10))
-                .foregroundColor(AppColors.textTertiary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-                .layoutPriority(0.5)
+            if showsIdentity {
+                Text(name)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(AppColors.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                    .layoutPriority(1)
+                Text(code)
+                    .font(.system(size: 10))
+                    .foregroundColor(AppColors.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                    .layoutPriority(0.5)
+            }
             Spacer(minLength: 6)
             if let onReset {
                 Button(action: onReset) {

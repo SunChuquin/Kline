@@ -34,6 +34,8 @@ struct LinkedKlineTile: View {
     let mainLegendPortal: MainLegendPortal
     /// 多视图共享的 DualLinkSync 联动同步对象：所有 tile 共用同一个，光标 publish/apply 才能真正互通
     let sharedLinkSync: DualLinkSync
+    /// 是否双盲训练：透传给内部 K 线图隐藏标的名称/代码与时间轴
+    var isBlindTraining: Bool = false
     /// 训练态右边界日期（YYYYMMDD；nil = 正常模式）：透传给内部 K 线图，把右缘锁到「日期 ≤ 训练日」的最后一根
     var trainingMaxDate: Int? = nil
     /// 隐藏未来数据时的右缘截断日期（光标联动「隐藏未来」开关；训练态优先）
@@ -324,7 +326,7 @@ struct LinkedKlineTile: View {
             Image(systemName: "chart.bar.xaxis")
                 .font(.system(size: 40))
                 .foregroundColor(AppColors.textTertiary.opacity(0.5))
-            Text("暂无\(view.displayCode) \(view.period.rawValue)数据")
+            Text(isBlindTraining ? "暂无数据" : "暂无\(view.displayCode) \(view.period.rawValue)数据")
                 .font(.system(size: 12))
                 .foregroundColor(AppColors.textTertiary)
         }
@@ -348,6 +350,7 @@ struct LinkedKlineTile: View {
                        cursorClearToken: cursorClearToken,
                        hideLinkedCursors: hideLinkedCursors,
                        isTrainingMode: trainingMaxDate != nil,
+                       isBlindTraining: isBlindTraining,
                        // 联动复盘：本视图标的 metaID，供大周期视图用本标的来源周期数据合成"形成中K线"
                        linkedMetaID: view.metaID,
                        // 联动：时间轴上一行 + 时间轴 pinned 覆盖 都不显示"额"（成交额）

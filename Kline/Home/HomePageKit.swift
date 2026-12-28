@@ -30,6 +30,8 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
     case alertRecords
     /// 单人训练（TrainingSetupSheet）
     case training
+    /// 双盲训练（TrainingSetupSheet，训练图表隐藏标的名称/代码与时间轴）
+    case blindTraining
     /// 布局编辑器（PageLayoutEditorView）
     case layoutEditor
     /// 联机同步（局域网设备间同步，LANSyncView）
@@ -50,6 +52,7 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return "个人中心"
         case .alertRecords: return "触发记录"
         case .training: return "单人训练"
+        case .blindTraining: return "双盲训练"
         case .layoutEditor: return "布局编辑"
         case .lanSync: return "联机同步"
         case .pythonLab: return "引擎实验室"
@@ -67,6 +70,7 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return "主题与页面布局"
         case .alertRecords: return "条件单触发历史"
         case .training: return "逐根复盘历史行情"
+        case .blindTraining: return "隐藏标的与时间轴"
         case .layoutEditor: return "自定义四档页面布局"
         case .lanSync: return "局域网设备间同步"
         case .pythonLab: return "Python 引擎下载与调试"
@@ -84,6 +88,7 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return "person.circle"
         case .alertRecords: return "clock.arrow.circlepath"
         case .training: return "graduationcap"
+        case .blindTraining: return "eye.slash"
         case .layoutEditor: return "square.grid.3x3"
         case .lanSync: return "arrow.triangle.2.circlepath.circle"
         case .pythonLab: return "terminal"
@@ -101,6 +106,7 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return AppColors.accent
         case .alertRecords: return .pink
         case .training: return AppColors.statusSuccess
+        case .blindTraining: return AppColors.accent
         case .layoutEditor: return .indigo
         case .lanSync: return .cyan
         case .pythonLab: return .mint
@@ -113,8 +119,8 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .tech: return .tech
         case .picker: return .picker
         case .strategy: return .strategy
-        case .search, .condOrder, .profile, .alertRecords, .training, .layoutEditor,
-             .lanSync, .pythonLab: return nil
+        case .search, .condOrder, .profile, .alertRecords, .training, .blindTraining,
+             .layoutEditor, .lanSync, .pythonLab: return nil
         }
     }
 }

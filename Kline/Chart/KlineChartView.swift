@@ -98,6 +98,8 @@ struct KlineChartView: View {
     let hideLinkedCursors: Bool
     /// 是否为训练态（隐藏未来数据也复用 trainingMaxDate 截断机制，但只有训练态禁止副图点击切标）
     let isTrainingMode: Bool
+    /// 是否双盲训练态：隐藏时间轴与光标日期标签（避免暴露具体日期）
+    let isBlindTraining: Bool
     /// 联动复盘：本视图显示标的的 metaID（tile 传入；单图为 nil）。
     /// 大周期视图合成"形成中K线"时，用它取**本标的**的来源周期数据（跨标的互不借用）。
     let linkedMetaID: Int?
@@ -258,6 +260,7 @@ struct KlineChartView: View {
          cursorClearToken: UUID = UUID(),
          hideLinkedCursors: Bool = false,
          isTrainingMode: Bool = false,
+         isBlindTraining: Bool = false,
          linkedMetaID: Int? = nil,
          hideQuoteTurnover: Bool = false,
          trainingMaxDate: Int? = nil,
@@ -293,6 +296,7 @@ struct KlineChartView: View {
         self.cursorClearToken = cursorClearToken
         self.hideLinkedCursors = hideLinkedCursors
         self.isTrainingMode = isTrainingMode
+        self.isBlindTraining = isBlindTraining
         self.linkedMetaID = linkedMetaID
         self.hideQuoteTurnover = hideQuoteTurnover
         self.trainingMaxDate = trainingMaxDate
@@ -653,8 +657,9 @@ struct KlineChartView: View {
             let width = max(1, geometry.size.width)
             let candleSpacing = width / CGFloat(max(1, count))
             let legendHeight: CGFloat = 18
-            // 时间轴固定紧凑高度，把剩余空间全部还给主图，消除底部大块空白
-            let timeHeight: CGFloat = 18
+            // 时间轴固定紧凑高度，把剩余空间全部还给主图，消除底部大块空白；
+            // 双盲训练隐藏整条时间轴（高度置 0 且不渲染时间轴行，多出的高度还给图表）
+            let timeHeight: CGFloat = isBlindTraining ? 0 : 18
             // 行情数据行 + 百分比行固定高度（各与时间轴同高）：两行位于主图指标两行下方、主图上方
             let quoteHeight = Self.quoteRowHeight
             let quoteTotalHeight = quoteHeight * 2
@@ -699,8 +704,10 @@ struct KlineChartView: View {
                         subChart(model: subThird, width: width, candleSpacing: candleSpacing, height: sub3Height,
                                  slot: .third, secondCursorIndex: (isLinkedSecondCursorView && !hideLinkedCursors) ? secondCursorIndex : nil)
                     }
-                    // 底部仅剩时间轴一行（贴底）
-                    timeAxis(width: width, candleSpacing: candleSpacing, height: timeHeight)
+                    // 底部仅剩时间轴一行（贴底）；双盲训练隐藏时间轴
+                    if !isBlindTraining {
+                        timeAxis(width: width, candleSpacing: candleSpacing, height: timeHeight)
+                    }
                 }
                 // 双指手势层：按面板分片覆盖（主图/各副图各一块），不覆盖 legend 行的按钮，
                 // 面板上的单指触摸沿响应链派发给祖先 ZStack 上的 chartDragGesture
@@ -715,11 +722,13 @@ struct KlineChartView: View {
             .gesture(chartDragGesture(width: width, candleSpacing: candleSpacing, mainTop: mainTop, mainBottom: mainBottom,
                                       s1Top: s1Top, s1Bottom: s1Bottom, s2Top: s2Top, s2Bottom: s2Bottom,
                                       s3Top: s3Top, s3Bottom: s3Bottom))
+            // 训练态不挂副图轻点手势（含手动手势识别开销），避免副图点击信号影响训练态交互
             .simultaneousGesture(subAreaTapGesture(
                 chartOriginY: geometry.frame(in: .named(KlineCardSwitchController.coordinateName)).minY,
                 s1Top: s1Top, s1Bottom: s1Bottom,
                 s2Top: s2Top, s2Bottom: s2Bottom,
-                s3Top: s3Top, s3Bottom: s3Bottom))
+                s3Top: s3Top, s3Bottom: s3Bottom),
+                including: isTrainingMode ? GestureMask.none : .all)
             .overlay {
                 // 本层全部是纯装饰覆盖（范围框蓝轴/底纹、十字光标横竖线与标签、联动第二光标），
                 // 不含任何可点击控件；整体禁用命中测试，避免大面积 Rectangle（尤其范围框底纹）

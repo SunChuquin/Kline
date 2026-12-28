@@ -43,6 +43,8 @@ final class TrainingSessionController: ObservableObject {
 
     /// 训练标的；非 nil 即处于训练态
     @Published private(set) var meta: MetaItem?
+    /// 是否双盲训练：训练图表隐藏标的名称/代码与时间轴
+    @Published private(set) var isBlind: Bool = false
     /// 训练账户类型（百分比 / 仓位金额）
     @Published private(set) var accountType: TrainAccountType = .percent
     /// 仓位金额账户的初始本金（百分比账户 = 名义本金）
@@ -210,7 +212,8 @@ final class TrainingSessionController: ObservableObject {
     func begin(meta: MetaItem, startDate: Int,
                accountType: TrainAccountType = .percent,
                capital: Double = TrainAccountRule.defaultCapital,
-               tradeMode: TrainTradeMode = .sameDayClose) -> Bool {
+               tradeMode: TrainTradeMode = .sameDayClose,
+               blind: Bool = false) -> Bool {
         // 查询量很小（单只标的），允许同步调用
         let raw = DatabaseManager.shared.fetchWeeklyData(metaId: meta.id)  // date 降序
         let sorted = raw.sorted { $0.date < $1.date }                      // 升序
@@ -222,6 +225,7 @@ final class TrainingSessionController: ObservableObject {
         bars = sorted
         // 训练页与非训练详情页一致：打开标的即联动多图（联动布局全局共享，configs(for:) 为纯推导）
         self.meta = meta
+        self.isBlind = blind
         self.accountType = accountType
         // 百分比账户用名义本金做「仓位比例 → 股数」的换算基，不参与资金校验
         self.initialCapital = accountType == .fixedAmount ? max(0, capital) : TrainAccountRule.notionalCapital
@@ -309,6 +313,7 @@ final class TrainingSessionController: ObservableObject {
             TrainingStore.shared.finishSession(id: sessionID, endDate: trainingDate)
         }
         meta = nil
+        isBlind = false
         trades = []
         conditions = []
         alerts = []

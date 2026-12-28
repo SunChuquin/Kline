@@ -31,7 +31,8 @@ struct HomeEntryActions {
         case .condOrder: onOpenCondOrder()
         case .profile: onProfile()
         case .alertRecords: onOpenAlertRecords()
-        case .training: TrainingSetupRouter.shared.isPresented = true
+        case .training: TrainingSetupRouter.shared.present(blind: false)
+        case .blindTraining: TrainingSetupRouter.shared.present(blind: true)
         case .layoutEditor: onOpenLayoutEditor()
         case .lanSync: onOpenLANSync()
         case .pythonLab: onOpenPythonLab()

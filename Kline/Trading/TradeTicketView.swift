@@ -126,7 +126,7 @@ struct TradeTicketView: View {
         .onChange(of: priceType) { _ in
             refreshPriceText()
         }
-        .confirmationDialog("确认卖出 \(name) \(SimFormat.shares(qty)) 股？",
+        .confirmationDialog("确认卖出 \(training.isActive && training.isBlind ? "双盲标的" : name) \(SimFormat.shares(qty)) 股？",
                             isPresented: $showSellConfirm,
                             titleVisibility: .visible) {
             Button("确认卖出", role: .destructive) { performSubmit(.sell) }
