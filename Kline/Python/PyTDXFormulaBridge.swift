@@ -407,7 +407,7 @@ final class PyTDXWave {
             formulaIdxByKey[k, default: []].append(i)
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            var unitOut = [Result<[TDXOutputLine], String]](repeating: .failure("波次未求值"),
+            var unitOut = [Result<[TDXOutputLine], String>](repeating: .failure("波次未求值"),
                                                             count: unitBatch.count)
             var formulaOut = [[PyTDXFormulaBridge.PyUnitEval]](repeating: [],
                                                                 count: formulaBatch.count)
