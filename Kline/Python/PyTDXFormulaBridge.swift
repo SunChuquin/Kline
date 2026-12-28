@@ -385,7 +385,8 @@ final class PyTDXWave {
         var unitIdxByKey: [String: [Int]] = [:]
         var formulaIdxByKey: [String: [Int]] = [:]
         func groupKey(_ period: KlinePeriod?, _ barsKey: String) -> String {
-            "\(period?.rawValue ?? "-")|\(barsKey)"
+            let p = period?.rawValue ?? "-"
+            return p + "|" + barsKey
         }
         for (i, p) in unitBatch.enumerated() {
             let k = groupKey(p.period, p.barsKey)
