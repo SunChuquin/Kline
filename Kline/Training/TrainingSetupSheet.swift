@@ -21,15 +21,7 @@ import SwiftUI
 final class TrainingSetupRouter: ObservableObject {
     static let shared = TrainingSetupRouter()
     @Published var isPresented = false
-    /// 是否以双盲训练模式打开设置窗（训练图表隐藏标的名称/代码与时间轴）
-    @Published var isBlind = false
     private init() {}
-
-    /// 打开设置窗并指定模式：先把 isBlind 落定，再置 isPresented，避免浮层首帧闪错模式
-    func present(blind: Bool) {
-        isBlind = blind
-        isPresented = true
-    }
 }
 
 // MARK: - 分类
@@ -47,7 +39,7 @@ private enum TrainingCategory: String, CaseIterable, Identifiable {
 
 // MARK: - 日期工具（YYYYMMDD ↔ Date；固定用 Calendar.current 避免时区偏差）
 
-private enum TrainingDateMath {
+enum TrainingDateMath {
     /// YYYYMMDD → 当日 0 点 Date
     static func date(fromInt v: Int) -> Date? {
         let y = v / 10000
@@ -84,6 +76,14 @@ private enum TrainingDateMath {
         guard let lower = minDate(of: meta), let upper = maxDate(of: meta) else { return false }
         return lower <= upper
     }
+
+    /// [lower, upper] 内随机一个自然日（实际交易日由 begin 吸附）
+    static func randomDate(lower: Date, upper: Date) -> Date? {
+        guard lower <= upper else { return nil }
+        let days = Calendar.current.dateComponents([.day], from: lower, to: upper).day ?? 0
+        let offset = days > 0 ? Int.random(in: 0...days) : 0
+        return Calendar.current.date(byAdding: .day, value: offset, to: lower)
+    }
 }
 
 // MARK: - 设置窗
@@ -92,8 +92,6 @@ private enum TrainingDateMath {
 /// 自带滚动，高度随屏幕自适应。
 struct TrainingSetupSheet: View {
     @Binding var isPresented: Bool
-    /// 双盲训练模式：开始训练时写入训练会话，训练图表隐藏标的名称/代码与时间轴
-    var blindMode: Bool = false
 
     @ObservedObject private var db = DatabaseManager.shared
     @ObservedObject private var favorites = FavoritesStore.shared
@@ -181,7 +179,7 @@ struct TrainingSetupSheet: View {
 
     private var header: some View {
         HStack {
-            Text(blindMode ? "双盲训练" : "单人训练")
+            Text("单人训练")
                 .font(.system(size: 17, weight: .semibold))
             Spacer()
             Button { isPresented = false } label: {
@@ -661,7 +659,7 @@ struct TrainingSetupSheet: View {
             }
             if TrainingSessionController.shared.begin(meta: meta, startDate: startInt,
                                                       accountType: .fixedAmount, capital: capitalValue,
-                                                      tradeMode: tradeMode, blind: blindMode) {
+                                                      tradeMode: tradeMode) {
                 isPresented = false
             } else {
                 errorText = "该标的暂无行情数据，无法开始训练"
@@ -672,7 +670,7 @@ struct TrainingSetupSheet: View {
         // 百分比账户：不校验资金
         if TrainingSessionController.shared.begin(meta: meta, startDate: TrainingDateMath.int(from: date),
                                                   accountType: .percent,
-                                                  tradeMode: tradeMode, blind: blindMode) {
+                                                  tradeMode: tradeMode) {
             isPresented = false
         } else {
             errorText = "该标的暂无行情数据，无法开始训练"
@@ -685,19 +683,18 @@ struct TrainingSetupSheet: View {
 extension View {
     /// 挂载训练设置窗浮层（居中卡片 + 遮罩）。
     /// 由 `ContentView` 根层承载——要盖住底部导航栏，页面内 overlay 盖不住底栏。
-    func trainingSetupSheet(isPresented: Binding<Bool>, blindMode: Bool = false) -> some View {
-        modifier(TrainingSetupSheetModifier(isPresented: isPresented, blindMode: blindMode))
+    func trainingSetupSheet(isPresented: Binding<Bool>) -> some View {
+        modifier(TrainingSetupSheetModifier(isPresented: isPresented))
     }
 }
 
 private struct TrainingSetupSheetModifier: ViewModifier {
     @Binding var isPresented: Bool
-    let blindMode: Bool
 
     func body(content: Content) -> some View {
         content.overlay {
             if isPresented {
-                TrainingSetupSheet(isPresented: $isPresented, blindMode: blindMode)
+                TrainingSetupSheet(isPresented: $isPresented)
                     .transition(.opacity)
                     .zIndex(2000)
             }

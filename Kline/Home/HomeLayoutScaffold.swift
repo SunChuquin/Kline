@@ -31,8 +31,10 @@ struct HomeEntryActions {
         case .condOrder: onOpenCondOrder()
         case .profile: onProfile()
         case .alertRecords: onOpenAlertRecords()
-        case .training: TrainingSetupRouter.shared.present(blind: false)
-        case .blindTraining: TrainingSetupRouter.shared.present(blind: true)
+        case .training: TrainingSetupRouter.shared.isPresented = true
+        case .blindTraining:
+            // 双盲训练不走设置窗：点击入口立即随机抽取标的与起始日，直接进入训练图表
+            Task { @MainActor in _ = await TrainingSessionController.shared.beginBlindRandom() }
         case .layoutEditor: onOpenLayoutEditor()
         case .lanSync: onOpenLANSync()
         case .pythonLab: onOpenPythonLab()

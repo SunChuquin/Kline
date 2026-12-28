@@ -203,6 +203,68 @@ final class TrainingSessionController: ObservableObject {
 
     // MARK: - 生命周期
 
+    /// 双盲训练快捷启动是否在途（防止连续点击重复开后端流程）
+    private var blindStartInFlight = false
+
+    /// 首页「双盲训练」快捷入口：不走设置窗，立即随机抽取可训练标的与起始日并开始训练。
+    /// 账户类型 / 本金 / 交易模式沿用单人训练上次的持久化设置；金额账户无满足条件标的时回落百分比账户。
+    @discardableResult
+    func beginBlindRandom() async -> Bool {
+        guard !isActive, !blindStartInFlight else { return false }
+        blindStartInFlight = true
+        defer { blindStartInFlight = false }
+
+        let defaults = UserDefaults.standard
+        let accountType = TrainAccountType(rawValue: defaults.string(forKey: "training.accountType") ?? "percent") ?? .percent
+        let capitalText = defaults.string(forKey: "training.capitalText") ?? "100000"
+        let capital = Double(capitalText.filter { $0.isNumber }) ?? 0
+        let tradeMode = TrainTradeMode(rawValue: defaults.string(forKey: "training.tradeMode") ?? "sameDayClose") ?? .sameDayClose
+        let pool = DatabaseManager.shared.metaList.filter { TrainingDateMath.isTrainable($0) }
+        guard !pool.isEmpty else {
+            DebugLogger.shared.log("[Training] 双盲训练启动失败：无可训练标的")
+            return false
+        }
+
+        if accountType == .fixedAmount, capital > 0 {
+            if let picked = await pickAffordableBlind(from: pool, capital: capital) {
+                return begin(meta: picked.meta, startDate: TrainingDateMath.int(from: picked.date),
+                             accountType: .fixedAmount, capital: capital,
+                             tradeMode: tradeMode, blind: true)
+            }
+            DebugLogger.shared.log("[Training] 双盲训练启动：金额账户无满足 2 手标的，回落百分比账户")
+        }
+
+        guard let meta = pool.randomElement(),
+              let lower = TrainingDateMath.minDate(of: meta),
+              let upper = TrainingDateMath.maxDate(of: meta),
+              let date = TrainingDateMath.randomDate(lower: lower, upper: upper) else { return false }
+        return begin(meta: meta, startDate: TrainingDateMath.int(from: date),
+                     accountType: .percent, tradeMode: tradeMode, blind: true)
+    }
+
+    /// 双盲训练金额账户随机抽取：每只候选最多试 2 个起始日，校验 2 手可买，上限 60 只
+    private func pickAffordableBlind(from pool: [MetaItem], capital: Double) async -> (meta: MetaItem, date: Date)? {
+        let lot = SimTradeRuleConstants.lotSize
+        for meta in pool.shuffled().prefix(60) {
+            guard let lower = TrainingDateMath.minDate(of: meta),
+                  let upper = TrainingDateMath.maxDate(of: meta), lower <= upper else { continue }
+            for _ in 0..<2 {
+                guard let day = TrainingDateMath.randomDate(lower: lower, upper: upper),
+                      let close = anchorClose(meta: meta, startDate: TrainingDateMath.int(from: day)),
+                      close > 0 else { continue }
+                let need: Double
+                do {
+                    need = try await TrainAccountRule.minCapital(price: close, lotSize: lot)
+                } catch {
+                    DebugLogger.shared.log("[Training] 双盲训练预检：引擎不可用 \(error)")
+                    return nil
+                }
+                if capital >= need { return (meta, day) }
+            }
+        }
+        return nil
+    }
+
     /// 开始训练：取全量周线（升序缓存）→ 吸附起始日 → 建会话 → 起始日即最新日则直接结束
     /// - Parameters:
     ///   - accountType: 百分比账户（不校验资金）/ 仓位金额账户（固定本金，买入校验）

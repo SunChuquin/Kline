@@ -235,8 +235,7 @@ struct ContentView: View {
         // 主内容区、底部栏、K 线全屏页、个人中心等所有覆盖层一并实时跟随
         .preferredColorScheme(themeStore.theme.colorScheme)
         // 训练设置窗浮层（居中卡片 + 遮罩）：挂在根层最上方，可盖住底部导航栏
-        .trainingSetupSheet(isPresented: $trainingSetupRouter.isPresented,
-                            blindMode: trainingSetupRouter.isBlind)
+        .trainingSetupSheet(isPresented: $trainingSetupRouter.isPresented)
         // 训练条件单 / 预警记录页（训练态浮层）：挂在最上层，盖住底部导航栏
         .trainingCondSheet(isPresented: $trainingCondRouter.isPresented)
     }
