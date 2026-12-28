@@ -255,20 +255,6 @@ final class PythonEngineHost: ObservableObject {
         return nil
     }
 
-    /// 引擎来源标签（仅诊断日志用；首次解析后缓存，避免每次调用枚举安装目录）
-    nonisolated(unsafe) private static var cachedSourceLabel: String?
-    static func sourceLabelCached() -> String {
-        if let cachedSourceLabel { return cachedSourceLabel }
-        let label: String
-        switch shared.locateEngineDir()?.source {
-        case .embedded: label = "embedded"
-        case .engineApp: label = "engineApp"
-        case .none: label = "none"
-        }
-        cachedSourceLabel = label
-        return label
-    }
-
     /// 损坏文案按来源参数化（同一种损坏，两来源给不同修复指引）
     private func corruptedReason(_ base: String, source: PythonEngineSource) -> String {
         switch source {

@@ -186,11 +186,9 @@ struct LinkedKlineTile: View {
 
     /// onAppear 阶段的加载决策（共享槽 + 在途登记 → 绝大多数命中后根本不查 DB）
     private func tryLoadOnAppear() {
-        let t0 = CFAbsoluteTimeGetCurrent()
         let s = currentSlot
         // 1) 命中已成功缓存过的同目标 → 直接用，根本不碰 DB
         if s.loadedMetaID == view.metaID, s.loadedPeriod == view.period {
-            switchProbe("tile.onAppear idx=\(view.index) owner=\(ownerMetaID) meta=\(view.metaID) p=\(view.period.rawValue) slotHit=true rows=\(s.series?.sorted.count ?? 0) \(probeMs(t0))ms")
             DebugLogger.shared.log("[LinkedTile#\(view.index)] onAppear⤵️ 命中缓存 meta=\(view.metaID) period=\(view.period.rawValue) rows=\(s.series?.sorted.count ?? 0)")
             // 即便已缓存，若 DB 未就绪仍保持 loading 外观
             if !databaseManager.isLoaded {
@@ -227,7 +225,6 @@ struct LinkedKlineTile: View {
     private func loadData(targetMetaID: Int, targetPeriod: KlinePeriod,
                           initiator: String = "caller", owner: Int? = nil,
                           tileIndex: Int? = nil) {
-        let t0 = CFAbsoluteTimeGetCurrent()
         let idx = tileIndex ?? view.index
         // 共享槽归属 owner：默认取当前视图的 ownerMetaID；onChange 旧快照路径显式传入新 owner
         let ownerID = owner ?? ownerMetaID
@@ -264,7 +261,6 @@ struct LinkedKlineTile: View {
             ticket = loadTicket  // 仅用于日志展示当前值，不影响任何守卫
         }
         DebugLogger.shared.log("[LinkedTile#\(idx)] loadData⤴️ [\(initiator)] ticket=\(ticket) \(started ? "START" : "SKIP(inFlight)") targetMeta=\(targetMetaID) targetPeriod=\(targetPeriod.rawValue) owner=\(ownerID)")
-        switchProbe("tile.loadData idx=\(idx) owner=\(ownerID) meta=\(targetMetaID) p=\(targetPeriod.rawValue) initiator=\(initiator) \(started ? "START" : "SKIP(inFlight)")")
         guard started else {
             // 已经有完全相同目标在飞：仅把本地 UI 显示为 loading，其余交给在途结果写入共享槽。
             linkedStore.markLoading(ownerMetaID: ownerID, tileIndex: idx)
@@ -315,7 +311,6 @@ struct LinkedKlineTile: View {
                                                          metaId: targetMetaID)
                     self.chartSeries = newSeries
                     self.isLoading = false
-                    switchProbe("tile.loadData done idx=\(idx) owner=\(ownerID) meta=\(targetMetaID) p=\(targetPeriod.rawValue) initiator=\(initiator) rows=\(rows.count) elapsed=\(probeMs(t0))ms")
                     DebugLogger.shared.log("[LinkedTile#\(idx)] loadData✅ [\(initiator)] ticket=\(ticket) rows=\(rows.count) period=\(targetPeriod.rawValue) firstDate=\(newSeries.sorted.first?.date ?? 0) lastDate=\(newSeries.sorted.last?.date ?? 0)")
                 }
             }

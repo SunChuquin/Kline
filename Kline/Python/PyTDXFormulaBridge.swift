@@ -45,8 +45,6 @@ enum PyTDXFormulaBridge {
                                   timeout: TimeInterval) -> [Result<[String: Any], String>] {
         assert(!Thread.isMainThread, "PyTDXFormulaBridge text op 禁止主线程调用（blockingCallBin）")
         guard !texts.isEmpty else { return [] }
-        let t0 = CFAbsoluteTimeGetCurrent()
-        let barsCount = data?.count ?? 0
         // 哑序列（split 不读 bars；eval 用真实 data 零拷贝）
         let dummy = [Double](repeating: 0, count: 1)
         let seriesBin: [String: [Double]] = data.map { d in
@@ -79,19 +77,15 @@ enum PyTDXFormulaBridge {
                                                         timeout: timeout) {
         case .failure(let err):
             let m = errText(err)
-            switchProbe("py.textOp fail mode=\(mode) texts=\(texts.count) bars=\(barsCount) elapsed=\(probeMs(t0))ms err=\(m.prefix(80)) engine=\(PythonEngineHost.sourceLabelCached()) \(probeThread())")
             return texts.map { _ in .failure(m) }
         case .success(let bin):
             guard (bin.payload["ok"] as? Bool) == true,
                   let results = bin.payload["results"] as? [[String: Any]],
                   results.count == texts.count else {
-                switchProbe("py.textOp invalid mode=\(mode) texts=\(texts.count) bars=\(barsCount) elapsed=\(probeMs(t0))ms engine=\(PythonEngineHost.sourceLabelCached()) \(probeThread())")
                 return texts.map { _ in .failure("text op 输出非法") }
             }
             // __bin_out__ 行（行内 "b" 键）在此内联回 "v" 数组，下游解码器无需感知二进制通道
             let resolved = Self.inlineBinaryLines(results, arrays: bin.arrays)
-            let okCount = resolved.filter { ($0["ok"] as? Bool) == true }.count
-            switchProbe("py.textOp done mode=\(mode) texts=\(texts.count) bars=\(barsCount) ok=\(okCount)/\(texts.count) elapsed=\(probeMs(t0))ms engine=\(PythonEngineHost.sourceLabelCached()) \(probeThread())")
             return resolved.enumerated().map { i, r in
                 if (r["ok"] as? Bool) == true {
                     return .success(r)
@@ -321,7 +315,6 @@ final class PyTDXWave {
         let barsKey: String
         let data: [KlineItem]
         let unitText: String
-        let enqueuedAt: CFAbsoluteTime
         let completion: (Result<[TDXOutputLine], String>) -> Void
     }
 
@@ -331,7 +324,6 @@ final class PyTDXWave {
         let barsKey: String
         let data: [KlineItem]
         let formulaText: String
-        let enqueuedAt: CFAbsoluteTime
         let completion: ([PyTDXFormulaBridge.PyUnitEval]) -> Void
     }
 
@@ -344,8 +336,7 @@ final class PyTDXWave {
     func submit(barsKey: String, data: [KlineItem], unitText: String,
                 completion: @escaping (Result<[TDXOutputLine], String>) -> Void) {
         assert(Thread.isMainThread, "PyTDXWave.submit 仅限主线程（与 recompute 同帧）")
-        pending.append(Pending(barsKey: barsKey, data: data, unitText: unitText,
-                               enqueuedAt: CFAbsoluteTimeGetCurrent(), completion: completion))
+        pending.append(Pending(barsKey: barsKey, data: data, unitText: unitText, completion: completion))
         scheduleFlush()
     }
 
@@ -354,9 +345,7 @@ final class PyTDXWave {
                        completion: @escaping ([PyTDXFormulaBridge.PyUnitEval]) -> Void) {
         assert(Thread.isMainThread, "PyTDXWave.submitFormula 仅限主线程（与 recompute 同帧）")
         formulaPending.append(FormulaPending(barsKey: barsKey, data: data,
-                                             formulaText: formulaText,
-                                             enqueuedAt: CFAbsoluteTimeGetCurrent(),
-                                             completion: completion))
+                                             formulaText: formulaText, completion: completion))
         scheduleFlush()
     }
 
@@ -387,8 +376,6 @@ final class PyTDXWave {
             if dataByKey[p.barsKey] == nil { dataByKey[p.barsKey] = p.data; order.append(p.barsKey) }
             formulaIdxByKey[p.barsKey, default: []].append(i)
         }
-        let oldest = (unitBatch.map(\.enqueuedAt) + formulaBatch.map(\.enqueuedAt)).min() ?? CFAbsoluteTimeGetCurrent()
-        switchProbe("wave.flush units=\(unitBatch.count) formulas=\(formulaBatch.count) keys=\(order.count) oldestWait=\(probeMs(oldest))ms")
         DispatchQueue.global(qos: .userInitiated).async {
             var unitOut = [Result<[TDXOutputLine], String>](repeating: .failure("波次未求值"),
                                                             count: unitBatch.count)
@@ -400,9 +387,7 @@ final class PyTDXWave {
                 let fIdx = formulaIdxByKey[key] ?? []
                 let texts = uIdx.map { unitBatch[$0].unitText }
                     + fIdx.map { formulaBatch[$0].formulaText }
-                let tEval = CFAbsoluteTimeGetCurrent()
                 let raw = PyTDXFormulaBridge.evaluateWaveRaw(texts: texts, data: data)
-                switchProbe("wave.eval key=\(key) texts=\(texts.count) bars=\(data.count) elapsed=\(probeMs(tEval))ms \(probeThread())")
                 for (k, gi) in uIdx.enumerated() {
                     if k < raw.count {
                         unitOut[gi] = raw[k].map { PyTDXFormulaBridge.decodeUnitLines($0) }
@@ -421,9 +406,7 @@ final class PyTDXWave {
                     }
                 }
             }
-            let tBgDone = CFAbsoluteTimeGetCurrent()
             DispatchQueue.main.async {
-                switchProbe("wave.deliver units=\(unitBatch.count) formulas=\(formulaBatch.count) mainDelay=\(probeMs(tBgDone))ms")
                 for (i, p) in unitBatch.enumerated() { p.completion(unitOut[i]) }
                 for (i, p) in formulaBatch.enumerated() { p.completion(formulaOut[i]) }
             }

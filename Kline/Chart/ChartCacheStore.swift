@@ -79,21 +79,17 @@ final class ChartCacheStore {
             // 草稿模式锁定当前标的：其他标的（理论上不会出现）返回不落库的临时条目，避免污染全量缓存
             return Entry()
         }
-        let t0 = CFAbsoluteTimeGetCurrent()
         let e: Entry
         if let existing = entries[key] {
             e = existing
-            switchProbe("cache.entry src=mem meta=\(metaId) p=\(period.rawValue) \(probeMs(t0))ms \(probeThread())")
         } else if let diskEntry = IndicatorDiskCache.shared.loadEntry(
             metaId: metaId, period: period,
             currentFingerprint: KlineChartView.currentConfigFingerprint(period: period)) {
             entries[key] = diskEntry
             e = diskEntry
-            switchProbe("cache.entry src=disk meta=\(metaId) p=\(period.rawValue) main=\(diskEntry.mainCurves.count) subLines=\(diskEntry.subCurves.values.reduce(0) { $0 + $1.count }) bgEnd=\(diskEntry.bgCoverageEnd) fp=\(diskEntry.configFingerprint.prefix(16)) \(probeMs(t0))ms \(probeThread())")
         } else {
             e = Entry()
             entries[key] = e
-            switchProbe("cache.entry src=empty meta=\(metaId) p=\(period.rawValue) curFp=\(KlineChartView.currentConfigFingerprint(period: period).prefix(16)) \(probeMs(t0))ms \(probeThread())")
         }
         touch(metaId)
         return e
