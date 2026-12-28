@@ -184,11 +184,14 @@ extension KlineChartView {
                     .position(x: xPosition, y: topCut + lineHeight / 2)
             }
             // 顶部日期+星期标签：位于主图顶部坐标值那一行、跟随竖线位置，样式与横轴数值一致（天蓝色背景、白字加粗）；
-            // 第二个光标时第二行显示 两光标间振幅 / 最大回撤 / 最大上涨 / 涨幅；宽度按最宽一行（第二行）贴边判定
+            // 右侧追加本根K线振幅百分比（形如「2026/05/15/五 振幅3.46%」）；
+            // 第二个光标时第二行显示 两光标间振幅 / 最大回撤 / 最大上涨 / 涨幅；宽度按两行中最宽一行贴边判定
             let compareStats = compare.flatMap { pinnedRangeStats(index, $0) }
-            let dateText = item.formattedDateWithWeekday
+            let amplitude = cursorAmplitudePct(at: index, item: item)
+            let dateText = "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
             let dateSecondLine = compareStats.map { String(format: "%.2f%%  %+.2f%%  %+.2f%%  %+.2f%%", $0.amplitude, $0.drawdown, $0.rally, $0.change) }
-            let dateW = dateSecondLine.map { labelTextWidth($0, fontSize: 10) } ?? labelTextWidth(dateText, fontSize: 10)
+            let dateW = max(labelTextWidth(dateText, fontSize: 10),
+                            dateSecondLine.map { labelTextWidth($0, fontSize: 10) } ?? 0)
             let (dateAlign, dateOffset) = crosshairLabelAlignment(x: xPosition, labelWidth: dateW, width: width)
             VStack(spacing: 1) {
                 Text(dateText)
@@ -372,6 +375,13 @@ extension KlineChartView {
         return min(max(height - half, half), max(half, height - 8))
     }
 
+    /// 单根 K 线振幅百分比 = (最高 − 最低) / 昨收 × 100；首根无昨收时以开盘价为基数（与行情表口径一致）。
+    /// 镜像模式分子分母同号，振幅数值不变，直接用原始价格计算。
+    func cursorAmplitudePct(at index: Int, item: KlineItem) -> Double {
+        let base = quotePctBase(at: index, item: item)
+        return base > 0 ? (item.high - item.low) / base * 100 : 0
+    }
+
     /// 标签居中对齐后的实际中心 x（由 crosshairLabelAlignment 的对齐结果换算成中心坐标）
     func labelCenter(_ align: Alignment, offset: CGFloat, labelWidth: CGFloat, width: CGFloat) -> CGFloat {
         switch align {
@@ -389,10 +399,13 @@ extension KlineChartView {
         guard index >= startIndex, index <= endIndex else { return nil }
         let xPos = (CGFloat(index - startIndex) + 0.5) * candleSpacing
         let stats = compare.flatMap { pinnedRangeStats(index, $0) }
-        // 顶部日期标签：与该光标竖线顶部标签同尺寸同位置，重叠时在标签横向区间断开横线
-        let dateText = sortedData[index].formattedDateWithWeekday
+        // 顶部日期标签：与该光标竖线顶部标签同尺寸同位置（含右侧振幅百分比），重叠时在标签横向区间断开横线
+        let item = cursorDisplayItem(at: index)
+        let amplitude = cursorAmplitudePct(at: index, item: item)
+        let dateText = "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
         let dateLine2 = stats.map { String(format: "%.2f%%  %+.2f%%  %+.2f%%  %+.2f%%", $0.amplitude, $0.drawdown, $0.rally, $0.change) }
-        let dateW = dateLine2.map { labelTextWidth($0, fontSize: 10) } ?? labelTextWidth(dateText, fontSize: 10)
+        let dateW = max(labelTextWidth(dateText, fontSize: 10),
+                        dateLine2.map { labelTextWidth($0, fontSize: 10) } ?? 0)
         let dateHalf: CGFloat = stats != nil ? 15 : 8
         let dateCenterY = mainTop + cursorTopLabelY(hasSecondLine: stats != nil, height: mainHeight)
         if cy >= dateCenterY - dateHalf && cy <= dateCenterY + dateHalf {

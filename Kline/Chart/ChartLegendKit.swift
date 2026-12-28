@@ -484,7 +484,7 @@ extension KlineChartView {
 
     /// 行情信息栏两行（位于主图指标两行下方、主图上方）：
     /// - 上行绝对值：开/收/高/低/额；
-    /// - 下行百分比：开/收/高/低 相对昨收百分比 + 振幅百分比（涨跌方向红涨绿跌，振幅无方向主文字色）。
+    /// - 下行百分比：开/收/高/低 相对昨收百分比（涨跌方向红涨绿跌）。
     /// 十字光标出现时显示光标所在K线数据，无光标时显示屏幕最右边那根（固定光标数据改由时间轴覆盖显示）。
     /// 联动多图 tile：两行作为同一块内容由单个 InfoPannerCenter 承载——左右拖动同步移动，
     /// 可隐藏/可拖出范围完全一致（不再因两行各自独立居中而拖动边界不同）。
@@ -502,7 +502,6 @@ extension KlineChartView {
                 let closePct = base > 0 ? (item.close - base) / base * 100 : 0
                 let highPct = base > 0 ? (item.high - base) / base * 100 : 0
                 let lowPct = base > 0 ? (item.low - base) / base * 100 : 0
-                let amplitude = base > 0 ? (item.high - item.low) / base * 100 : 0
                 let quoteRowContent = HStack(spacing: 6) {
                     axisKV("开", String(format: "%.2f", o), AppColors.textPrimary)
                     axisKV("收", String(format: "%.2f", c), isUpMirror ? upColor : downColor)
@@ -518,7 +517,6 @@ extension KlineChartView {
                     axisKV("收", String(format: "%+.2f%%", closePct), closePct >= 0 ? upColor : downColor)
                     axisKV("高", String(format: "%+.2f%%", highPct), highPct >= 0 ? upColor : downColor)
                     axisKV("低", String(format: "%+.2f%%", lowPct), lowPct >= 0 ? upColor : downColor)
-                    axisKV("振", String(format: "%.2f%%", amplitude), AppColors.textPrimary)
                 }
                 .frame(height: rowHeight)
                 let rows = VStack(alignment: .leading, spacing: 0) {
