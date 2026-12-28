@@ -366,7 +366,6 @@ extension KlineChartView {
         ChartCacheStore.shared.discardMemoryEntries(forPeriods: Set(restoredPeriods))
         DebugLogger.shared.log("[恢复缓存配置] 已恢复周期：\(restoredPeriods.map(\.rawValue).joined(separator: "/"))")
         syncSubSelectionsFromStore()
-        syncCustomAfterStoreChange()
         config.bumpIndicatorConfigRevision()
     }
 
