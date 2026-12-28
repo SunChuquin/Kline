@@ -283,26 +283,109 @@ extension KlineChartView {
         HStack {
             Text(title).font(.system(size: 16, weight: .bold)).foregroundColor(AppColors.textPrimary)
             Spacer()
-            Button("重置内置指标") { editorUI.showResetBuiltinConfirm = true }
+            Button("恢复缓存配置") { editorUI.restoreCacheConfigAlert = .confirm }
                 .font(.system(size: 13)).foregroundColor(AppColors.statusError)
             Button("完成") { onClose() }.font(.system(size: 14)).foregroundColor(AppColors.accent)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
-        .alert("重置内置指标", isPresented: Binding(get: { editorUI.showResetBuiltinConfirm },
-                                              set: { editorUI.showResetBuiltinConfirm = $0 })) {
-            Button("重置", role: .destructive) { performResetBuiltin() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将把所有内置指标恢复为编译时的内容，确定重置吗？")
+        .alert(item: Binding(get: { editorUI.restoreCacheConfigAlert },
+                             set: { editorUI.restoreCacheConfigAlert = $0 })) { item in
+            switch item {
+            case .confirm:
+                return Alert(
+                    title: Text("恢复指标缓存配置"),
+                    message: Text("将把四个周期的主图/副图指标选择，以及所选指标的公式与参数恢复为当前指标缓存生成时的配置，确定恢复吗？"),
+                    primaryButton: .destructive(Text("恢复")) { performRestoreCachedIndicatorConfig() },
+                    secondaryButton: .cancel(Text("取消")))
+            case .failed(let msg):
+                return Alert(title: Text("无法恢复缓存配置"),
+                             message: Text(msg),
+                             dismissButton: .default(Text("好")))
+            }
         }
     }
 
-    /// 重置所有内置指标为编译时内容，并立即重算主图与三个副图
-    func performResetBuiltin() {
-        SystemIndicatorStore.shared.restoreAllBuiltin(period: self.period)
-        recomputeMainCurves(force: true)
-        for m in [subTop, subBottom, subThird] { recomputeSub(m, force: true) }
+    /// 一键恢复到当前指标缓存的配置：
+    /// 从磁盘缓存 manifest 的 partFingerprints（主图 + 3 副图，串内含指标选择与完整公式/参数）
+    /// 恢复四个周期的主图/副图选择与所选指标的公式模板，并清掉内存中旧配置缓存条目，
+    /// 让图表重新按恢复后的指纹命中磁盘缓存（无需 Python 重算）。
+    func performRestoreCachedIndicatorConfig() {
+        let disk = IndicatorDiskCache.shared
+        let sysStore = SystemIndicatorStore.shared
+        let config = ChartConfigStore.shared
+        var restoredPeriods: [KlinePeriod] = []
+        for p in KlinePeriod.allCases {
+            guard let parts = disk.cachedConfigParts(for: p) else { continue }
+            // 主图 part：`id::formula` 以 § 分隔；自定义主图 id = MainIndicatorCache.customKey
+            var mainIDs = Set<String>()
+            var templates: [String: String] = [:]
+            var mainCustomFormula: String?
+            for item in parts.main.split(separator: "§", omittingEmptySubsequences: true) {
+                let s = String(item)
+                guard let r = s.range(of: "::") else { continue }
+                let id = String(s[..<r.lowerBound])
+                let formula = String(s[r.upperBound...])
+                if id == MainIndicatorCache.customKey {
+                    mainCustomFormula = formula
+                } else {
+                    mainIDs.insert(id)
+                    templates[id] = formula
+                }
+            }
+            // 副图 part：`kind|formula` / `kind|CUSTOM|formula` / `VOL|5,10,...`
+            var subs: [SubChartSelection] = []
+            for part in parts.subs.prefix(3) {
+                let pieces = part.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+                let kind = pieces.first.map(String.init) ?? ""
+                let rest = pieces.count > 1 ? String(pieces[1]) : ""
+                if rest.hasPrefix("CUSTOM|") {
+                    let formula = String(rest.dropFirst("CUSTOM|".count))
+                    subs.append(SubChartSelection(kind: kind,
+                                                  customID: cachedCustomIndicatorID(formula: formula, scope: .sub)))
+                } else if kind == "VOL" || kind == "AMO" {
+                    subs.append(SubChartSelection(kind: kind, customID: nil))
+                } else {
+                    if !rest.isEmpty { templates[kind] = rest }
+                    subs.append(SubChartSelection(kind: kind, customID: nil))
+                }
+            }
+            guard subs.count == 3 else { continue }
+            _ = sysStore.restoreTemplates(templates, for: p)
+            let activeCustom = mainCustomFormula.map {
+                cachedCustomIndicatorID(formula: $0, scope: .main)
+            }
+            config.restoreCachedSelection(period: p, main: mainIDs, subs: subs, activeCustom: activeCustom)
+            restoredPeriods.append(p)
+        }
+        guard !restoredPeriods.isEmpty else {
+            DebugLogger.shared.log("[恢复缓存配置] 未找到可用的缓存配置（缓存未就绪或 manifest 缺少 partFingerprints）")
+            editorUI.restoreCacheConfigAlert = .failed("当前没有可用的指标缓存配置（缓存未就绪或该缓存不含配置信息）。")
+            return
+        }
+        // 丢弃内存中旧配置的 (标的,周期) 条目：随后 entry(for:) 会按恢复后的指纹重新读磁盘缓存并恢复曲线
+        ChartCacheStore.shared.discardMemoryEntries(forPeriods: Set(restoredPeriods))
+        DebugLogger.shared.log("[恢复缓存配置] 已恢复周期：\(restoredPeriods.map(\.rawValue).joined(separator: "/"))")
+        syncSubSelectionsFromStore()
+        syncCustomAfterStoreChange()
+        config.bumpIndicatorConfigRevision()
     }
 
-
+    /// 按公式内容查找/创建自定义指标（缓存 manifest 只记录公式文本，不记录自定义指标名称/颜色/id）
+    private func cachedCustomIndicatorID(formula: String, scope: IndicatorScope) -> UUID {
+        let store = CustomIndicatorStore.shared
+        if let hit = store.indicators.first(where: { $0.scope == scope && $0.formula == formula }) {
+            return hit.id
+        }
+        let existingNames = Set(store.indicators.map(\.name))
+        var idx = store.indicators.filter { $0.name.hasPrefix("缓存恢复自定义") }.count + 1
+        var name = "缓存恢复自定义\(idx)"
+        while existingNames.contains(name) {
+            idx += 1
+            name = "缓存恢复自定义\(idx)"
+        }
+        let ind = CustomIndicator(id: UUID(), name: name, formula: formula, scope: scope,
+                                  colorHex: "1E88E5", applicablePeriods: nil)
+        store.add(ind)
+        return ind.id
+    }
 }

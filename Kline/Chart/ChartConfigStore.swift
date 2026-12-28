@@ -202,6 +202,25 @@ final class ChartConfigStore: ObservableObject {
         apply(sels[1], to: subBottom)
         apply(sels[2], to: subThird)
     }
+
+    /// 一键恢复到指标缓存配置：把某周期的主图/副图选择与主图激活自定义指标写回仓库并持久化
+    func restoreCachedSelection(period: KlinePeriod, main: Set<String>,
+                                subs: [SubChartSelection], activeCustom: UUID?) {
+        if mainIndicatorsByPeriod[period] != main {
+            var copy = mainIndicatorsByPeriod
+            copy[period] = main
+            mainIndicatorsByPeriod = copy
+        }
+        let normalizedSubs = subs.count == 3 ? subs : Self.defaultSubSelections
+        if subscriptByPeriod[period] != normalizedSubs {
+            var copy = subscriptByPeriod
+            copy[period] = normalizedSubs
+            subscriptByPeriod = copy
+        }
+        if activeCustomByPeriod[period] != activeCustom {
+            setActiveCustom(activeCustom, for: period)
+        }
+    }
     /// 记录三副图的选择（含自定义指标 id）到某周期。
     /// 必须显式传入调用方图表的三副图模型：联动多图（isolatedSubs）下各格使用独立模型，
     /// 共享仓库的 subTop/subBottom/subThird 并不是该格实际选择，读取它们会记错周期记忆。

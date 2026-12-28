@@ -866,6 +866,15 @@ final class IndicatorDiskCache {
         return cacheValid
     }
 
+    /// 读取磁盘缓存 manifest 记录的各周期指标配置（主图+3 副图 part 串，含指标选择与公式/参数）。
+    /// 用于「一键恢复到当前指标缓存的配置」；nil = 缓存未就绪 / 该周期无效 / manifest 无配置信息。
+    func cachedConfigParts(for period: KlinePeriod) -> IndicatorConfigParts? {
+        guard ensurePrepared(), cacheValid, packValidPeriods.contains(period),
+              let parts = manifest?.partFingerprints?[period.rawValue],
+              parts.subs.count == 3 else { return nil }
+        return parts
+    }
+
     /// 计算单周期更新计划：clean / partial(仅变更 part) / full
     func periodUpdatePlan(metas: [MetaItem], period: KlinePeriod) -> IndicatorPeriodUpdate {
         guard ensurePrepared(), cacheValid, packValidPeriods.contains(period),

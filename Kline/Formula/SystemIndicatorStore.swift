@@ -271,6 +271,28 @@ final class SystemIndicatorStore: ObservableObject {
         return ok
     }
 
+    /// 按指标缓存配置恢复某周期若干内置指标的公式模板（含参数，保留原 KIND/NAME/SCOPE/GROUP/COORD）。
+    /// 目标指标在当前周期定义缺失时，回退从 bundle 内置模板解析元信息后写回。
+    @discardableResult
+    func restoreTemplates(_ templates: [String: String], for period: KlinePeriod) -> Bool {
+        var ok = true
+        for (id, formula) in templates {
+            let def = defs(for: period)[id]
+                ?? builtinContent(for: id).flatMap { parse(content: $0, id: id) }
+            guard let def else { ok = false; continue }
+            let scopeStr = def.scope == .main ? "main" : "sub"
+            let groupLine = def.group.isEmpty ? "" : "GROUP=\(def.group)\n"
+            let coordLine = def.coord.map { "COORD=\($0)\n" } ?? ""
+            let content = "KIND=TECH\nNAME=\(def.name)\nSCOPE=\(scopeStr)\n\(groupLine)\(coordLine)FORMULA:\n\(formula)"
+            if IndicatorDraftGate.suppressPersistence {
+                if !applyDraftContent(content, for: id, period: period) { ok = false }
+            } else if !write(content, for: id, period: period) {
+                ok = false
+            }
+        }
+        return ok
+    }
+
     // MARK: - 指标试算草稿（内存试算，不写 .tdx 磁盘文件）
 
     /// 草稿期间改过的模板：key = "\(folderName)/\(id)"，value = 完整 .tdx 原文

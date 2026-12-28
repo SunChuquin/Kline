@@ -10,6 +10,18 @@
 import Foundation
 import Combine
 
+/// 恢复缓存配置弹窗状态：确认 / 失败提示
+enum RestoreCacheConfigAlert: Identifiable {
+    case confirm
+    case failed(String)
+    var id: String {
+        switch self {
+        case .confirm: return "confirm"
+        case .failed(let msg): return "failed-\(msg)"
+        }
+    }
+}
+
 /// 编辑器 / 指标面板的 UI 瞬时状态：sheet 开关、编辑器目标、精度修改后的挂起重算。
 /// 全部为低频离散状态（用户点按钮/面板交互时变化），无 .onChange 挂钩，安全独立成 model。
 final class ChartEditorUIState: ObservableObject {
@@ -17,8 +29,8 @@ final class ChartEditorUIState: ObservableObject {
     @Published var showMainSheet = false
     /// 副图指标选择 sheet 打开
     @Published var showSubSheet = false
-    /// 重置内置指标确认对话框打开
-    @Published var showResetBuiltinConfirm = false
+    /// 恢复缓存配置弹窗（确认 / 失败提示）
+    @Published var restoreCacheConfigAlert: RestoreCacheConfigAlert? = nil
     /// 当前编辑的副图槽位（.top/.bottom/.third）
     @Published var editingSlot: SubSlot = .top
     /// 自定义指标编辑器目标（.main 或 .sub）
