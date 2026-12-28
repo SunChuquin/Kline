@@ -683,11 +683,9 @@ struct KlineChartView: View {
             ZStack {
                 VStack(spacing: 0) {
                     mainLegendRow(height: legendHeight).zIndex(30)
-                    // 行情数据行：位于主图指标两行下方、主图上方，
-                    // 十字光标出现时显示光标所在K线 开/收/高/低/额，无光标时显示最右边K线数据
-                    axisQuoteRow(width: width, height: quoteHeight)
-                    // 百分比行：位于行情数据行正下方，显示 开/收/高/低 相对昨收百分比 + 振幅百分比
-                    axisQuotePctRow(width: width, height: quoteHeight)
+                    // 行情信息栏（两行）：上行 开/收/高/低/额 绝对值，下行 开/收/高/低 相对昨收百分比 + 振幅百分比；
+                    // 联动 tile 中两行作为一个整体同步横向拖动
+                    axisQuoteRows(width: width, height: quoteTotalHeight)
                     mainChart(width: width, candleSpacing: candleSpacing, height: mainHeight,
                               secondCursorIndex: (isLinkedSecondCursorView && !hideLinkedCursors) ? secondCursorIndex : nil)
                     if !mainFullscreen {

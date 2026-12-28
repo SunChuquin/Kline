@@ -482,18 +482,27 @@ extension KlineChartView {
         return item.open
     }
 
-    /// 行情数据行（位于主图指标两行下方、主图上方）：
-    /// 十字光标出现时显示光标所在K线 开/收/高/低/额（绝对值），
-    /// 无光标时显示当前屏幕最右边那根K线的行情数据（固定光标的行情数据改由时间轴覆盖显示）
-    func axisQuoteRow(width: CGFloat, height: CGFloat) -> some View {
-        ZStack {
+    /// 行情信息栏两行（位于主图指标两行下方、主图上方）：
+    /// - 上行绝对值：开/收/高/低/额；
+    /// - 下行百分比：开/收/高/低 相对昨收百分比 + 振幅百分比（涨跌方向红涨绿跌，振幅无方向主文字色）。
+    /// 十字光标出现时显示光标所在K线数据，无光标时显示屏幕最右边那根（固定光标数据改由时间轴覆盖显示）。
+    /// 联动多图 tile：两行作为同一块内容由单个 InfoPannerCenter 承载——左右拖动同步移动，
+    /// 可隐藏/可拖出范围完全一致（不再因两行各自独立居中而拖动边界不同）。
+    func axisQuoteRows(width: CGFloat, height: CGFloat) -> some View {
+        let rowHeight = height / 2
+        return ZStack {
             let quoteIndex = quoteRowIndex
             if quoteIndex >= startIndex, quoteIndex <= endIndex, quoteIndex >= 0, quoteIndex < sortedData.count {
                 let item = quoteRowItem(at: quoteIndex)
                 // 空头镜像：开/收/高/低取负显示
                 let o = mir(item.open), c = mir(item.close), h = mir(item.high), l = mir(item.low)
                 let isUpMirror = mainMirrored ? !item.isUp : item.isUp
-                // 行情数据行：多图可单指横向拖动查看完整数据；单图保持原始紧凑布局
+                let base = quotePctBase(at: quoteIndex, item: item)
+                let openPct = base > 0 ? (item.open - base) / base * 100 : 0
+                let closePct = base > 0 ? (item.close - base) / base * 100 : 0
+                let highPct = base > 0 ? (item.high - base) / base * 100 : 0
+                let lowPct = base > 0 ? (item.low - base) / base * 100 : 0
+                let amplitude = base > 0 ? (item.high - item.low) / base * 100 : 0
                 let quoteRowContent = HStack(spacing: 6) {
                     axisKV("开", String(format: "%.2f", o), AppColors.textPrimary)
                     axisKV("收", String(format: "%.2f", c), isUpMirror ? upColor : downColor)
@@ -503,42 +512,7 @@ extension KlineChartView {
                         axisKV("额", item.formattedTurnover, AppColors.textPrimary)
                     }
                 }
-                Group {
-                    if isLinkedTile {
-                        // fixedSize：行情内容按完整单行自然宽呈现，不压缩/省略，超宽靠拖动查看；
-                        // initiallyCentered：行情数据栏初始在可视范围内居中（指标数据栏仍左对齐）
-                        InfoPannerCenter(ownerIndex: selfIndex,
-                                         initiallyCentered: true,
-                                         onDragStateChange: { dirty in if dirty { self.onInfoRowPanned?(true) } }) {
-                            quoteRowContent.fixedSize(horizontal: true, vertical: false)
-                        }
-                    } else {
-                        quoteRowContent
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
-        }
-        .frame(width: width, height: height)
-        .background(AppColors.pageBackground)
-    }
-
-    /// 行情百分比行（位于行情数据行正下方、主图上方）：
-    /// 显示光标所在K线（无光标时最右K线）的开盘/收盘/最高/最低相对昨收的百分比与振幅百分比；
-    /// 涨跌方向按正负红涨绿跌着色，振幅无方向用主文字色。
-    func axisQuotePctRow(width: CGFloat, height: CGFloat) -> some View {
-        ZStack {
-            let quoteIndex = quoteRowIndex
-            if quoteIndex >= startIndex, quoteIndex <= endIndex, quoteIndex >= 0, quoteIndex < sortedData.count {
-                let item = quoteRowItem(at: quoteIndex)
-                let base = quotePctBase(at: quoteIndex, item: item)
-                let openPct = base > 0 ? (item.open - base) / base * 100 : 0
-                let closePct = base > 0 ? (item.close - base) / base * 100 : 0
-                let highPct = base > 0 ? (item.high - base) / base * 100 : 0
-                let lowPct = base > 0 ? (item.low - base) / base * 100 : 0
-                let amplitude = base > 0 ? (item.high - item.low) / base * 100 : 0
+                .frame(height: rowHeight)
                 let pctRowContent = HStack(spacing: 6) {
                     axisKV("开", String(format: "%+.2f%%", openPct), openPct >= 0 ? upColor : downColor)
                     axisKV("收", String(format: "%+.2f%%", closePct), closePct >= 0 ? upColor : downColor)
@@ -546,19 +520,25 @@ extension KlineChartView {
                     axisKV("低", String(format: "%+.2f%%", lowPct), lowPct >= 0 ? upColor : downColor)
                     axisKV("振", String(format: "%.2f%%", amplitude), AppColors.textPrimary)
                 }
+                .frame(height: rowHeight)
+                let rows = VStack(spacing: 0) {
+                    quoteRowContent
+                    pctRowContent
+                }
                 Group {
                     if isLinkedTile {
+                        // fixedSize：两行内容按完整单行自然宽呈现，不压缩/省略，超宽靠拖动查看；
+                        // initiallyCentered：初始在可视范围内居中（指标数据栏仍左对齐）
                         InfoPannerCenter(ownerIndex: selfIndex,
                                          initiallyCentered: true,
                                          onDragStateChange: { dirty in if dirty { self.onInfoRowPanned?(true) } }) {
-                            pctRowContent.fixedSize(horizontal: true, vertical: false)
+                            rows.fixedSize(horizontal: true, vertical: false)
                         }
                     } else {
-                        pctRowContent
+                        rows
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
