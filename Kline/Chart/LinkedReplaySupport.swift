@@ -216,15 +216,38 @@ final class AsOfValueCache {
 /// 全部为低频异步写入（合成内容/光标日期/指标配置变化时才调度），写入触发本视图重绘（与原 @State 一致，性能中性）。
 final class ReplayAsOfModel: ObservableObject {
     /// 主图 as-of 结果：曲线数组下标 → 合成点值（仅合成索引一个点）
-    @Published var main: [Int: Double] = [:]
+    var main: [Int: Double] = [:]
     /// 三个副图各自 as-of 结果：槽位下标 → 曲线数组下标 → 合成点值
-    @Published var subs: [[Int: Double]] = [[:], [:], [:]]
+    var subs: [[Int: Double]] = [[:], [:], [:]]
     /// 上述结果对应的**合成点全局索引**（nil = 无结果）。曲线与图例只按这个索引来替换该点：
     /// as-of 在途期间整条曲线保持上一次结果不动（既不空一下、也不拿库内可能含未来数据的值顶上），
     /// 新结果回包后与 `main`/`subs` 一起**一次性更换**。
-    @Published var appliedIndex: Int?
-    /// as-of 后台任务序号：只接受最新一次调度的结果，快速拖动时过期结果直接丢弃
-    @Published var ticket = 0
+    var appliedIndex: Int?
+    /// as-of 后台任务序号：只接受最新一次调度的结果，过期结果直接丢弃（非 UI 状态，不触发重绘）
+    var ticket = 0
+    /// 是否有 as-of 后台求值在途；在途期间新触发只覆盖 pendingTrigger，
+    /// 避免连续点击/拖动把多条全历史 Python 求值堆进串行引擎队列
+    var inFlight = false
+    /// 在途期间到来的最新一次触发（完成后只补算它）
+    var pendingTrigger: AsOfTrigger?
+
+    /// 一次性应用 as-of 结果并只发一次对象变更通知（避免 main/subs/appliedIndex 三次重绘）
+    func apply(main: [Int: Double], subs: [[Int: Double]], appliedIndex: Int) {
+        self.main = main
+        self.subs = subs
+        self.appliedIndex = appliedIndex
+        objectWillChange.send()
+    }
+
+    /// 清空全部 as-of 覆盖（值本就为空时不发多余通知）
+    func clear() {
+        guard appliedIndex != nil || !main.isEmpty
+                || subs.contains(where: { !$0.isEmpty }) else { return }
+        main = [:]
+        subs = [[:], [:], [:]]
+        appliedIndex = nil
+        objectWillChange.send()
+    }
 }
 
 /// as-of 后台求值请求（主线程构造：公式文本与数据在此取齐，后台只做纯计算，不碰任何 ObservableObject）
@@ -541,24 +564,28 @@ extension KlineChartView {
 
     /// 按 trigger 调度 as-of 重算（缓存命中即时应用；否则后台求值、序号防过期）。
     /// trigger 为 nil 时清空所有 override（同周期/范围框/无光标/退联动）。
+    /// 合并策略：同一视图同一时刻只允许一条 as-of 求值在途；在途期间到来的新触发只保留最新一个，
+    /// 当前回包后再补算最新触发。连续点击训练日/快速拖动时不会把多条全历史 Python 求值排队堆积。
     func scheduleAsOf(_ t: AsOfTrigger?) {
         asOfModel.ticket += 1
         guard let t else {
-            asOfModel.main = [:]
-            asOfModel.subs = [[:], [:], [:]]
-            asOfModel.appliedIndex = nil
+            asOfModel.pendingTrigger = nil
+            asOfModel.clear()
             return
         }
         let metaID = linkedMetaID ?? metaId ?? 0
         let key = AsOfKey(metaID: metaID, targetPeriod: period, sourcePeriod: t.sourcePeriod,
                           date: t.date, fingerprint: t.fingerprint)
         if let cached = AsOfValueCache.shared.get(key) {
-            asOfModel.main = cached.main
-            asOfModel.subs = cached.subs
-            asOfModel.appliedIndex = t.idx
+            asOfModel.pendingTrigger = nil
+            asOfModel.apply(main: cached.main, subs: cached.subs, appliedIndex: t.idx)
             return
         }
         guard t.idx >= 0, t.idx < sortedData.count else { return }
+        if asOfModel.inFlight {
+            asOfModel.pendingTrigger = t
+            return
+        }
         // 主线程构造请求：取齐公式文本与[0...idx]截断数据（末项替换为合成K线）
         let synth = KlineItem(date: sortedData[t.idx].date, open: t.open, high: t.high, low: t.low,
                               close: t.close, volume: t.volume, turnover: t.turnover)
@@ -584,15 +611,21 @@ extension KlineChartView {
         let req = AsOfRequest(key: key, data: data,
                               mainFormulas: entries.map(\.formula), subs: subs)
         let ticket = asOfModel.ticket
+        asOfModel.inFlight = true
         DispatchQueue.global(qos: .userInitiated).async {
             let result = evaluateAsOf(req)
             DispatchQueue.main.async {
+                self.asOfModel.inFlight = false
                 // 期间已有更新的调度（或光标消失/清场）→ 丢弃本次结果
-                guard ticket == self.asOfModel.ticket else { return }
-                AsOfValueCache.shared.put(key, result)
-                self.asOfModel.main = result.main
-                self.asOfModel.subs = result.subs
-                self.asOfModel.appliedIndex = t.idx
+                if ticket == self.asOfModel.ticket {
+                    AsOfValueCache.shared.put(key, result)
+                    self.asOfModel.apply(main: result.main, subs: result.subs, appliedIndex: t.idx)
+                }
+                // 在途期间到来了更新的触发：只补算最新那一个
+                if let pending = self.asOfModel.pendingTrigger {
+                    self.asOfModel.pendingTrigger = nil
+                    self.scheduleAsOf(pending)
+                }
             }
         }
     }

@@ -327,19 +327,20 @@ struct KlineChartView: View {
         self._showSystemEditor = showSystemEditor
         let all = series.sorted
         self.sortedAll = all
-        self.baseCloses = all.map(\.close)
-        self.baseHighs = all.map(\.high)
-        self.baseLows = all.map(\.low)
-        self.baseOpens = all.map(\.open)
-        self.baseVolumes = all.map(\.volume)
-        self.baseTurnovers = all.map(\.turnover)
+        self.baseCloses = series.closes
+        self.baseHighs = series.highs
+        self.baseLows = series.lows
+        self.baseOpens = series.opens
+        self.baseVolumes = series.volumes
+        self.baseTurnovers = series.turnovers
         // 首帧就用配置的 K 线数量初始化，避免 @State 默认 100 根在 onAppear 前闪一帧
         // （钻取单图切换/邻卡预览曾出现「先 100 根再变 40 根」）
         let initialVisible = initialVisibleCount.map { min(max($0, 20), CGFloat(all.count)) }
         self._visibleCount = State(initialValue: initialVisible ?? Self.defaultVisibleCount)
-        // 指标/预计算状态域：缺口一次性计算 + (标的, 周期) 缓存恢复在 store init 内完成
+        // 指标/预计算状态域：缺口一次性计算 + (标的, 周期) 缓存恢复在 store init 内完成。
+        // 训练态不使用全局全量缓存（进入训练时一次性算全历史并常驻本视图状态），避免训练中穿插读写全局缓存
         self._computation = StateObject(wrappedValue: IndicatorComputationStore(
-            all: all, metaId: metaId, period: period))
+            all: all, metaId: metaId, period: period, restoreCache: !isTrainingMode))
         // 副图复用共享仓库中的同一实例，保证切换周期/重新进入后指标不重置；
         // 双联动（isolatedSubs）时改用独立实例，复制共享配置，曲线各自按本视图数据计算，互不覆盖
         let store = ChartConfigStore.shared
@@ -353,15 +354,16 @@ struct KlineChartView: View {
             // 避免双联动视图被反复 init 时 @ObservedObject 采纳新建空模型导致副图曲线清空。
             // 缓存预填放在 wrappedValue 的惰性表达式里：只在首次安装 StateObject 时读一次缓存，
             // 不在 KlineChartView 被 SwiftUI 反复 init 时重复查缓存/读盘。
+            let useCache = !isTrainingMode
             self._subTop = StateObject(wrappedValue: Self.makeIsolatedSubModel(
                 selection: sels[0], slot: 0, metaId: cachedMetaId,
-                period: cachedPeriod, all: all))
+                period: cachedPeriod, all: all, loadCache: useCache))
             self._subBottom = StateObject(wrappedValue: Self.makeIsolatedSubModel(
                 selection: sels[1], slot: 1, metaId: cachedMetaId,
-                period: cachedPeriod, all: all))
+                period: cachedPeriod, all: all, loadCache: useCache))
             self._subThird = StateObject(wrappedValue: Self.makeIsolatedSubModel(
                 selection: sels[2], slot: 2, metaId: cachedMetaId,
-                period: cachedPeriod, all: all))
+                period: cachedPeriod, all: all, loadCache: useCache))
         } else {
             // 非隔离：应用该周期记忆到共享模型并持有同一实例（保持跨页面/切周期指标不重置）
             store.applySubKinds(for: period)
@@ -386,9 +388,10 @@ struct KlineChartView: View {
                                              slot: Int,
                                              metaId: Int?,
                                              period: KlinePeriod,
-                                             all: [KlineItem]) -> SubChartModel {
+                                             all: [KlineItem],
+                                             loadCache: Bool = true) -> SubChartModel {
         let m = subModel(from: selection)
-        guard let metaId, !all.isEmpty else { return m }
+        guard loadCache, let metaId, !all.isEmpty else { return m }
         let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
         let fp = currentConfigFingerprint(period: period)
         guard entry.configFingerprint == fp, entry.bgCoverageEnd >= all.count - 1,
@@ -1095,9 +1098,14 @@ struct KlineChartView: View {
         }
     }
 
-    /// 屏幕上是否有任意光标（固定光标或可交互光标），通知详情页用于控制 📌 按钮
+    /// 屏幕上是否有任意光标（固定光标或可交互光标），通知详情页用于控制 📌 按钮。
+    /// 只在状态真正翻转时回调：光标在窗口内逐根移动时 has 恒为 true，若不判重会每帧触发
+    /// 父层（KlineDetailView）状态写入与整页 body 重算，拖动/转圈光标明显掉帧
     func notifyHasCursor() {
-        onHasCursorChange?(renderCursorIndex != nil || pinnedIndex != nil)
+        let has = renderCursorIndex != nil || pinnedIndex != nil
+        guard drag.lastNotifiedHasCursor != has else { return }
+        drag.lastNotifiedHasCursor = has
+        onHasCursorChange?(has)
     }
 
     /// 消费悬浮按钮（新按钮）转圈命令（仅主格生效，其余格与无命令时零写入）。
@@ -1387,7 +1395,7 @@ struct KlineChartView: View {
     /// 再同步副图选择并强制刷新，避免草稿期间 bgCoverageEnd 归零导致旧缓存无法恢复。
     func reloadCurvesFromCacheOnConfigRestore() {
         computation.prefetchToken = nil
-        if let metaId {
+        if !isTrainingMode, let metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let fp = KlineChartView.currentConfigFingerprint(period: period)
             if entry.configFingerprint == fp,

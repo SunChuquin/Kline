@@ -2432,9 +2432,14 @@ struct KlineDetailView: View {
                         showSystemEditor: $showSystemEditor,
                         editorOwnerIndex: $editorOwnerIndex,
                         onCursorChange: { has in
-                            // 联动多图：按视图下标聚合「是否有光标」，供工具条决定显示📌 还是「边」
-                            if has { linkedCursorTiles.insert(v.index) } else { linkedCursorTiles.remove(v.index) }
-                            chartHasCursor = has
+                            // 联动多图：按视图下标聚合「是否有光标」，供工具条决定显示📌 还是「边」。
+                            // 仅在真正变化时写 @State，避免抬手/拖动中重复触发详情页整页重绘
+                            if has {
+                                if !linkedCursorTiles.contains(v.index) { linkedCursorTiles.insert(v.index) }
+                            } else if linkedCursorTiles.contains(v.index) {
+                                linkedCursorTiles.remove(v.index)
+                            }
+                            if chartHasCursor != has { chartHasCursor = has }
                         },
                         // 图钉开关交给各 tile：联动多图里由工具条的📌 按钮驱动（固定各视图现有光标）
                         pinEnabled: $pinEnabled)
@@ -2758,7 +2763,7 @@ struct KlineDetailView: View {
                        },
                        pinEnabled: $pinEnabled,
                        onHasCursorChange: { has in
-                           chartHasCursor = has
+                           if chartHasCursor != has { chartHasCursor = has }
                        },
                        suppressCrosshair: suppressCrosshair,
                        // 单图：副图二指标栏右侧也显示 🔍（与联动多图一致），点击打开覆盖式搜索栏切换标的；

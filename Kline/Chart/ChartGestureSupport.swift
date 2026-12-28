@@ -60,6 +60,9 @@ final class DragState {
     var beginLogged = false
     /// 本次单指手势起点是否落在副图区域（副图区域由两侧轻点手势处理，主图手势状态机全程忽略）
     var startedInSubchart = false
+    /// 上次向父层上报的「是否有光标」值（nil = 尚未上报）：值未变化时不重复回调，
+    /// 避免光标在可见窗口内逐根推进时每帧都触发父层整页重绘
+    var lastNotifiedHasCursor: Bool? = nil
 
     // MARK: 惯性判定参数（四个条件同时满足才惯性）
 

@@ -71,13 +71,14 @@ final class IndicatorComputationStore: ObservableObject {
     ///   - all: 全量K线（升序）
     ///   - metaId: 标的 id；nil 时跳过缓存恢复（无标的预览等场景）
     ///   - period: 当前周期（缺口计算无关周期；缓存按 (标的, 周期) 维度恢复）
-    init(all: [KlineItem], metaId: Int?, period: KlinePeriod) {
+    ///   - restoreCache: 是否从全局指标缓存恢复；训练态传 false（训练态独立内存全量计算，不读写全局缓存）
+    init(all: [KlineItem], metaId: Int?, period: KlinePeriod, restoreCache: Bool = true) {
         // 全数据集预计算跳空缺口（一次计算，绘制时只按可见区间过滤）
         self.gaps = Self.computeGaps(all)
         // 同一标的内切换周期：从 (标的, 周期) 缓存恢复上次的计算结果与覆盖状态，
-        // 保证切回该周期时已算过的部分不重算、不丢失（LRU 保留最近 3 个标的的所有周期）。
+        // 保证切回该周期已算过的部分不重算、不丢失（LRU 保留最近 3 个标的的所有周期）。
         // 仅当缓存所用指标配置指纹与当前一致时才恢复，否则视为无效、按新配置重新计算
-        if let metaId {
+        if restoreCache, let metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let fingerprint = KlineChartView.currentConfigFingerprint(period: period)
             // 恢复条件：配置一致 + 主图曲线非空且不超出当前数据长度（空数组 allSatisfy 恒真，必须显式排除）。
@@ -758,7 +759,7 @@ extension KlineChartView {
         // 后台正确计算已覆盖整个可见窗口且指标配置未变（如退出放大恢复显示）：
         // 直接从缓存恢复完整曲线，避免在主线程全量重算所有主图指标造成明显卡顿。
         // 配置真正变化时指纹不一致，不会命中恢复，照常走下方 force 重算
-        if computation.bgCoverageEnd >= endIndex - 1, let metaId = metaId {
+        if !isTrainingMode, computation.bgCoverageEnd >= endIndex - 1, let metaId = metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let aligned = entry.mainCurves.allSatisfy { $0.values.count == sortedData.count }
             // 前缀可用（缓存短于当前数据，如主库追加新 K 线）：允许差 1 根，init 已补齐到当前长度
@@ -774,8 +775,11 @@ extension KlineChartView {
             }
         }
         // 后台正确计算已覆盖整个可见窗口（从数据开头起算，数值最正确）：
-        // 未强制重算时直接复用后台结果；指标配置变化（force）时用正确覆盖区间重算，避免退化为近似
-        let bgCovered = computation.bgCoverageEnd >= endIndex
+        // 未强制重算时直接复用后台结果；指标配置变化（force）时用正确覆盖区间重算，避免退化为近似。
+        // 训练态按「是否已算完整历史」判定覆盖：初始 bgCoverageEnd 默认 0 不能当作已覆盖（首根训练日 endIndex=0 的边界）
+        let bgCovered = isTrainingMode
+            ? (computation.bgCoverageEnd >= sortedData.count - 1)
+            : (computation.bgCoverageEnd >= endIndex)
         // 数据追加后旧曲线长度会短于数据：此时即使"已覆盖"也不能复用，否则可见窗口右移即整行消失
         let aligned = computation.mainCurves.allSatisfy { $0.values.count == sortedData.count }
         // 滑动复核审计：每次重算入口记录一次决策依据（滑动期间应命中下面的复用分支，不触发 chan 计算）
@@ -800,6 +804,14 @@ extension KlineChartView {
                 calcStart = 0
                 // 钳制到当前数据长度：防止覆盖末端越界使 calcData 返回空、主图指标整片消失
                 calcEnd = min(computation.bgCoverageEnd, sortedData.count - 1)
+            } else if isTrainingMode {
+                // 训练态：进入训练时一次性算完整历史（本视图独立内存，不读/写全局全量缓存），
+                // 之后推进训练日 / 移动光标都直接复用本次结果，不再重复求值
+                let fullEnd = max(0, sortedData.count - 1)
+                calcStart = 0
+                calcEnd = fullEnd
+                computation.indicatorCoverageStart = 0
+                computation.indicatorCoverageEnd = fullEnd
             } else if !DebugPerfSwitches.chartWarmupEnabled {
                 let fullEnd = max(0, sortedData.count - 1)
                 calcStart = 0
@@ -856,26 +868,29 @@ extension KlineChartView {
         } else {
             // 裸K：不显示指标，清空自定义缓存（其余指标缓存保留，切回裸K时复用）
             computation.mainCache.units[MainIndicatorCache.customKey] = nil
-            if !DebugPerfSwitches.chartWarmupEnabled {
+            if isTrainingMode || !DebugPerfSwitches.chartWarmupEnabled {
                 let fullEnd = max(0, sortedData.count - 1)
                 computation.indicatorCoverageStart = 0
-                computation.indicatorCoverageEnd = trainingMaxDate == nil ? fullEnd : max(0, min(indicatorCalcEnd, fullEnd))
+                computation.indicatorCoverageEnd = isTrainingMode
+                    ? fullEnd
+                    : (trainingMaxDate == nil ? fullEnd : max(0, min(indicatorCalcEnd, fullEnd)))
             }
         }
         commitMainCurves(curves)
-        // 关闭预热且没有异步主图波次（裸K/无公式）：直接标记覆盖完成，后续滑动复用全量结果
-        if !DebugPerfSwitches.chartWarmupEnabled, !didScheduleAsyncMainWave {
+        // 关闭预热/训练态且没有异步主图波次（裸K/无公式）：直接标记覆盖完成，后续滑动复用全量结果
+        if (isTrainingMode || !DebugPerfSwitches.chartWarmupEnabled), !didScheduleAsyncMainWave {
             markDirectFullCoverageIfNeeded()
         }
     }
 
-    /// 关闭图表指标预热时：前台一次性全历史计算完成后，标记覆盖完成，
-    /// 让后续拖动/缩放直接复用本次结果，不再启动后台全量预取。
+    /// 关闭图表指标预热 / 训练态：前台一次性全历史计算完成后，标记覆盖完成，
+    /// 让后续拖动/缩放/训练日推进直接复用本次结果，不再启动后台全量预取。
     private func markDirectFullCoverageIfNeeded() {
-        guard !DebugPerfSwitches.chartWarmupEnabled, !sortedData.isEmpty else { return }
+        guard isTrainingMode || !DebugPerfSwitches.chartWarmupEnabled, !sortedData.isEmpty else { return }
         let covered = max(0, min(computation.indicatorCoverageEnd, sortedData.count - 1))
         computation.bgCoverageEnd = max(computation.bgCoverageEnd, covered)
-        if let metaId {
+        // 训练态只更新本视图内存状态，不写全局全量缓存
+        if !isTrainingMode, let metaId {
             let e = ChartCacheStore.shared.entry(for: metaId, period: period)
             // 旧缓存来自其它长度的数据：先重置其覆盖末端与完成标记，避免越界/误判
             let sameDataLength = e.mainCurves.allSatisfy { $0.values.count == sortedData.count }
@@ -902,8 +917,9 @@ extension KlineChartView {
         computation.mainCurves = curves
         // 缠论结构 dump（无通道曲线时内部直接返回；结构未变不重复写盘）
         writeChanDumpIfNeeded(curves)
-        // 写回 (标的, 周期) 缓存：切走再回来时恢复主图曲线与覆盖状态，不重复计算
-        if let metaId = metaId {
+        // 写回 (标的, 周期) 缓存：切走再回来时恢复主图曲线与覆盖状态，不重复计算。
+        // 训练态只保存在本视图内存状态，不写全局全量缓存
+        if !isTrainingMode, let metaId = metaId {
             let store = ChartCacheStore.shared
             let fp = Self.currentConfigFingerprint(period: self.period)
             // 配置已变：先失效旧缓存（清完成标记/覆盖/曲线），避免旧配置的“已完成”被误用
@@ -1107,6 +1123,11 @@ extension KlineChartView {
             self.assembleMainCurvesFromCache(into: &curves, entries: entries)
             DebugLogger.shared.log("[PyTDXBridge] 诊断 主图commit 组装=\(curves.count)行")
             self.commitMainCurves(curves)
+            if self.isTrainingMode {
+                // 训练态：本次波次已是完整历史，标记覆盖完成；不启动全局全量预取
+                self.markDirectFullCoverageIfNeeded()
+                return
+            }
             if !DebugPerfSwitches.chartWarmupEnabled {
                 // 关闭预热：本次前台波次已是完整历史，标记完成，不再启动后台预取
                 self.markDirectFullCoverageIfNeeded()
@@ -1176,7 +1197,7 @@ extension KlineChartView {
         // 后台正确计算已覆盖整个可见窗口且指标配置未变（如退出放大恢复显示）：
         // 直接从缓存恢复该槽位完整曲线，避免在主线程全量重算副图指标造成明显卡顿。
         // 配置真正变化时指纹不一致，不会命中恢复，照常走下方 force 重算
-        if computation.bgCoverageEnd >= endIndex - 1, let metaId = metaId {
+        if !isTrainingMode, computation.bgCoverageEnd >= endIndex - 1, let metaId = metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let slot = m === subTop ? 0 : (m === subBottom ? 1 : 2)
             if entry.configFingerprint == Self.currentConfigFingerprint(period: self.period),
@@ -1198,8 +1219,11 @@ extension KlineChartView {
         // 后台正确计算已覆盖整个可见窗口：未强制重算时直接复用；指标变化（force）时用正确覆盖区间重算。
         // 注意：m.curves 是跨周期共享的副图模型曲线，切换周期/配置/标的后可能残留其它数据的旧曲线
         // （长度可能与当前一致，但数据身份不同）。此时绝不能因 bgCovered 提前返回，必须按当前数据重算，
-        // 否则副图显示的是上一个标的/周期的曲线（指标错乱、不完整）
-        let bgCovered = computation.bgCoverageEnd >= endIndex
+        // 否则副图显示的是上一个标的/周期的曲线（指标错乱、不完整）。
+        // 训练态与主图同口径：覆盖判定以「完整历史是否已算完」为准
+        let bgCovered = isTrainingMode
+            ? (computation.bgCoverageEnd >= sortedData.count - 1)
+            : (computation.bgCoverageEnd >= endIndex)
         let curvesMatchCurrentData = m.curves.allSatisfy { $0.values.count == sortedData.count }
         let curvesOwnedByCurrent = m.curvesOwner == dataOwnerKey
         if bgCovered, !force, !m.curves.isEmpty, curvesMatchCurrentData, curvesOwnedByCurrent {
@@ -1224,6 +1248,13 @@ extension KlineChartView {
             calcStart = 0
             // 钳制到当前数据长度：防止覆盖末端越界使 calcData 返回空、副图指标整片消失
             calcEnd = min(computation.bgCoverageEnd, sortedData.count - 1)
+        } else if isTrainingMode {
+            // 训练态：与主图一致，进入训练时一次性算完整历史并常驻本视图内存
+            let fullEnd = max(0, sortedData.count - 1)
+            calcStart = 0
+            calcEnd = fullEnd
+            computation.indicatorCoverageStart = 0
+            computation.indicatorCoverageEnd = max(computation.indicatorCoverageEnd, fullEnd)
         } else if !DebugPerfSwitches.chartWarmupEnabled {
             let fullEnd = max(0, sortedData.count - 1)
             calcStart = 0
@@ -1311,8 +1342,9 @@ extension KlineChartView {
         } else {
             klineDebug("[KlineDebug] 防空:计算空保留旧 \(m.kind) 旧=\(m.curves.count)")
         }
-        // 写回 (标的, 周期) 缓存：副图曲线按槽位存储，切回该周期时直接恢复
-        if let metaId = metaId {
+        // 写回 (标的, 周期) 缓存：副图曲线按槽位存储，切回该周期时直接恢复。
+        // 训练态只保存在本视图内存状态，不写全局全量缓存
+        if !isTrainingMode, let metaId = metaId {
             let store = ChartCacheStore.shared
             let fp = Self.currentConfigFingerprint(period: self.period)
             // 配置已变：失效旧缓存并同步本地覆盖状态，取消旧后台任务后用新配置重启，
@@ -1328,8 +1360,10 @@ extension KlineChartView {
             e.subCurves[slot] = m.curves
             e.configFingerprint = fp
         }
-        // 关闭预热时：副图前台波次同样按完整历史求值，提交后直接标记覆盖完成
-        if !DebugPerfSwitches.chartWarmupEnabled {
+        // 关闭预热时：副图前台波次同样按完整历史求值，提交后直接标记覆盖完成。
+        // 训练态不在此提前标记覆盖：由主图提交（scheduleMainCommit / recomputeMainCurves）
+        // 统一标记，避免副图先返回时 bgCoverageEnd 提前置满导致主图被误判已覆盖
+        if !isTrainingMode, !DebugPerfSwitches.chartWarmupEnabled {
             markDirectFullCoverageIfNeeded()
         }
     }
@@ -1402,6 +1436,8 @@ extension KlineChartView {
     /// 用户交互（拖动/缩放）或切换周期/标的/指标时 token 失效，任务自动停止。
     /// 增量状态机与 Swift 分块降级已删除（2026-10-15 用户决策）：图表指标计算唯一路径 = Python 引擎
     func startPrefetch() {
+        // 训练态：进入训练时已一次性算完全历史并常驻内存，不做全局全量预取/缓存写回
+        guard !isTrainingMode else { return }
         // 图表指标预热关闭：不做两段式（前台预热+后台全量预取），打开图表直接一次算完整历史
         guard DebugPerfSwitches.chartWarmupEnabled else { return }
         guard !sortedData.isEmpty, !mainFullscreen, computation.prefetchToken == nil else { return }

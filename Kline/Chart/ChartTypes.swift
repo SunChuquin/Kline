@@ -120,9 +120,19 @@ func subModel(from s: SubChartSelection) -> SubChartModel {
 /// 仅缓存排序后的 K 线数据；指标一律用静态方法按需(可见配置)计算，不再整表预计算未用指标。
 struct ChartSeries {
     let sorted: [KlineItem]
+    /// OHLCV 列投影：建一次随序列共享（KlineChartView 会因父视图重算被反复 init，
+    /// 每次重新 map 全量数组在训练日推进/整页重绘时是明显的白耗）
+    let closes, highs, lows, opens, volumes, turnovers: [Double]
 
     init(data: [KlineItem]) {
-        self.sorted = Array(data.reversed())
+        let s = Array(data.reversed())
+        self.sorted = s
+        self.closes = s.map(\.close)
+        self.highs = s.map(\.high)
+        self.lows = s.map(\.low)
+        self.opens = s.map(\.open)
+        self.volumes = s.map(\.volume)
+        self.turnovers = s.map(\.turnover)
     }
 
     /// 滑动均值：跳过 NaN/无效点，只有窗口内全部为有效值时输出，避免首个 NaN 永久污染滚动和。
