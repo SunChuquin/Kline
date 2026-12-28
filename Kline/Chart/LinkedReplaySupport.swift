@@ -614,11 +614,12 @@ extension KlineChartView {
     }
 
     /// 联动来源为「更大周期」时，本视图（更小周期）要框出来的日期范围对应的两个 K 线下标。
-    /// 仅当开启光标联动、非本地拖动、来源日期存在、来源周期严格大于本视图周期时才生效。
+    /// 仅当开启光标联动、非本地拖动、来源日期存在、来源周期严格大于本视图周期时才生效
+    /// （简单模式与回溯历史数据模式均生效：小周期始终用范围框表达来源 K 线覆盖区间）。
     /// 生效时本视图不显示十字光标，而由 linkRangeAxisOverlay 画两根无标签竖轴框住该范围。
     /// 本视图 K 线日期为周期末（通达信口径），按「所属周期起始日」落在来源区间内来选取。
     var linkRangeIndices: (left: Int, right: Int)? {
-        guard cursorLinkEnabled, linkReplayEnabled, !drag.cursorDragging, !linkUserDragging,
+        guard cursorLinkEnabled, !drag.cursorDragging, !linkUserDragging,
               linkSync.cursorDate != nil,
               let rng = linkSync.sourceRange,
               self.period.granularityRank < linkSync.sourcePeriod.granularityRank else { return nil }
