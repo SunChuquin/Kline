@@ -2,9 +2,9 @@ NAME=KDJ
 SCOPE=sub
 GROUP=超买超卖
 FORMULA:
-N:=9;
-M1:=3;
-M2:=3;
+N:=PERIOD(9, 9, 9, 9);
+M1:=PERIOD(3, 3, 3, 3);
+M2:=PERIOD(3, 3, 3, 3);
 RSV:=(CLOSE-LLV(LOW,N))/(HHV(HIGH,N)-LLV(LOW,N))*100;
 K:SMA(RSV,M1,1);
 D:SMA(K,M2,1);

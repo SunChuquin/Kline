@@ -2,7 +2,7 @@ NAME=BIAS-QL
 SCOPE=sub
 GROUP=超买超卖
 FORMULA:
-N:=6;
-M:=6;
+N:=PERIOD(6, 6, 6, 6);
+M:=PERIOD(6, 6, 6, 6);
 S:(CLOSE-MA(CLOSE,N))/MA(CLOSE,N)*100;
 MS:MA(S,M);
