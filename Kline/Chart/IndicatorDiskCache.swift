@@ -648,30 +648,46 @@ final class IndicatorDiskCache {
     @discardableResult
     func ensurePrepared() -> Bool {
         if prepared { return cacheValid }
+        let t0 = CFAbsoluteTimeGetCurrent()
         prepared = true
         cacheValid = false
-        guard !rewriting else { return false }
+        guard !rewriting else {
+            switchProbe("cache.ensurePrepared rewriting=true → false \(probeMs(t0))ms \(probeThread())")
+            return false
+        }
         excludeDirFromBackupIfNeeded()
         ensureDir()
 
-        guard fm.fileExists(atPath: manifestURL.path) else { return false }
+        guard fm.fileExists(atPath: manifestURL.path) else {
+            switchProbe("cache.ensurePrepared noManifest \(probeMs(t0))ms \(probeThread())")
+            return false
+        }
         do {
             let data = try Data(contentsOf: manifestURL)
             let m = try Self.manifestDecoder.decode(Manifest.self, from: data)
             if m.schemaVersion == 2 {
                 // 旧版单 pack（schema 2）→ 迁移为 v3 四周期分片文件（不重算指标）
-                guard migrateLegacy(manifest: m) else { return false }
+                guard migrateLegacy(manifest: m) else {
+                    switchProbe("cache.ensurePrepared migrateFail \(probeMs(t0))ms \(probeThread())")
+                    return false
+                }
                 let migratedData = try Data(contentsOf: manifestURL)
                 let newM = try Self.manifestDecoder.decode(Manifest.self, from: migratedData)
-                return prepareManifest(newM, manifestBytes: migratedData.count)
+                let ok = prepareManifest(newM, manifestBytes: migratedData.count)
+                switchProbe("cache.ensurePrepared migrated ok=\(ok) entries=\(index.count) manifestMB=\(String(format: "%.2f", Double(migratedData.count) / 1048576)) ms=\(probeMs(t0))ms \(probeThread())")
+                return ok
             }
             guard m.schemaVersion == Self.schemaVersion else {
                 invalidate(reason: "schemaVersion \(m.schemaVersion) != \(Self.schemaVersion)")
+                switchProbe("cache.ensurePrepared schemaMismatch \(probeMs(t0))ms \(probeThread())")
                 return false
             }
-            return prepareManifest(m, manifestBytes: data.count)
+            let ok = prepareManifest(m, manifestBytes: data.count)
+            switchProbe("cache.ensurePrepared ok=\(ok) entries=\(index.count) manifestMB=\(String(format: "%.2f", Double(data.count) / 1048576)) ms=\(probeMs(t0))ms \(probeThread())")
+            return ok
         } catch {
             invalidate(reason: "manifest 解析失败：\(error.localizedDescription)")
+            switchProbe("cache.ensurePrepared parseError=\(error.localizedDescription.prefix(80)) \(probeMs(t0))ms \(probeThread())")
             return false
         }
     }
@@ -902,22 +918,50 @@ final class IndicatorDiskCache {
 
     /// 按需读取单条缓存并发码（同步、切片读；仅 main 线程调用）
     func loadEntry(metaId: Int, period: KlinePeriod, currentFingerprint: String) -> ChartCacheStore.Entry? {
-        guard ensurePrepared(), cacheValid, packValidPeriods.contains(period) else { return nil }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let preparedOK = ensurePrepared()
+        let valid = cacheValid
+        let periodValid = packValidPeriods.contains(period)
+        guard preparedOK, valid, periodValid else {
+            switchProbe("cache.loadEntry miss meta=\(metaId) p=\(period.rawValue) reason=notReady prepared=\(preparedOK) valid=\(valid) periodValid=\(periodValid) \(probeMs(t0))ms \(probeThread())")
+            return nil
+        }
         let key = ChartCacheStore.CacheKey(metaId: metaId, period: period)
-        guard let meta = index[key], meta.configFingerprint == currentFingerprint else { return nil }
-        return decodeEntry(meta: meta, period: period)
+        guard let meta = index[key] else {
+            switchProbe("cache.loadEntry miss meta=\(metaId) p=\(period.rawValue) reason=noIndex \(probeMs(t0))ms \(probeThread())")
+            return nil
+        }
+        guard meta.configFingerprint == currentFingerprint else {
+            switchProbe("cache.loadEntry miss meta=\(metaId) p=\(period.rawValue) reason=fpMismatch entryFp=\(meta.configFingerprint.prefix(16)) curFp=\(currentFingerprint.prefix(16)) \(probeMs(t0))ms \(probeThread())")
+            return nil
+        }
+        let tDecode = CFAbsoluteTimeGetCurrent()
+        let entry = decodeEntry(meta: meta, period: period)
+        switchProbe("cache.loadEntry \(entry == nil ? "decodeFail" : "hit") meta=\(metaId) p=\(period.rawValue) bytes=\(meta.length) main=\(entry?.mainCurves.count ?? -1) subLines=\(entry?.subCurves.values.reduce(0) { $0 + $1.count } ?? -1) bgEnd=\(entry?.bgCoverageEnd ?? -1) decode=\(probeMs(tDecode))ms total=\(probeMs(t0))ms \(probeThread())")
+        return entry
     }
 
     private func decodeEntry(meta: EntryMeta, period: KlinePeriod) -> ChartCacheStore.Entry? {
-        guard let fileName = manifest?.packFiles?[period.rawValue],
-              let slice = readSlice(fileName: fileName, offset: meta.offset, length: meta.length),
-              let entry = EntryDiskCodec.decode(slice) else { return nil }
+        guard let fileName = manifest?.packFiles?[period.rawValue] else { return nil }
+        let tRead = CFAbsoluteTimeGetCurrent()
+        guard let slice = readSlice(fileName: fileName, offset: meta.offset, length: meta.length) else {
+            switchProbe("cache.decode readFail meta=\(meta.metaId) p=\(period.rawValue) offset=\(meta.offset) len=\(meta.length) read=\(probeMs(tRead))ms \(probeThread())")
+            return nil
+        }
+        let readMs = probeMs(tRead)
+        let tDec = CFAbsoluteTimeGetCurrent()
+        guard let entry = EntryDiskCodec.decode(slice) else {
+            switchProbe("cache.decode decodeFail meta=\(meta.metaId) p=\(period.rawValue) bytes=\(slice.count) read=\(readMs)ms decode=\(probeMs(tDec))ms \(probeThread())")
+            return nil
+        }
+        let decodeMs = probeMs(tDec)
         entry.coverageStart = meta.coverageStart
         entry.coverageEnd = meta.coverageEnd
         entry.bgCoverageEnd = meta.bgCoverageEnd
         entry.prefetchDone = meta.prefetchDone
         entry.configFingerprint = meta.configFingerprint
         entry.isPrefetching = false
+        switchProbe("cache.decode ok meta=\(meta.metaId) p=\(period.rawValue) bytes=\(slice.count) read=\(readMs)ms decode=\(decodeMs)ms main=\(entry.mainCurves.count) subLines=\(entry.subCurves.values.reduce(0) { $0 + $1.count }) bgEnd=\(entry.bgCoverageEnd) \(probeThread())")
         return entry
     }
 

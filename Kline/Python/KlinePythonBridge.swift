@@ -290,18 +290,23 @@ final class KlinePythonBridge {
                 try? self.fm.removeItem(atPath: outPath)
                 try? self.fm.removeItem(atPath: outPath + ".bin")
                 DebugLogger.shared.log("[PyBridge] \(script).py PyRun 失败：\(msg)")
+                switchProbe("py.bridge \(script) 失败 elapsed=\(probeMs(tEntry))ms err=\(msg.prefix(80)) engine=\(PythonEngineHost.sourceLabelCached())")
                 result = .failure(.scriptError(msg))
-            case .success:
+            case .success(let runMs):
                 result = read(script, outPath, inPath)
                 var verdict = "失败"
                 if case .success = result { verdict = "完成" }
-                // 传输分解（§11.36）：前置=守卫+入参落盘+包装组装 · 引擎=PyRun+主线程跳转 · 读回=出参读回+解析
+                // 传输分解（§11.36）：前置=守卫+入参落盘+包装组装 · 引擎=排队+PyRun+主线程跳转 · 读回=出参读回+解析
                 let tEnd = CFAbsoluteTimeGetCurrent()
+                let totalMs = (tEnd - tEntry) * 1000
+                let preMs = (tBeforeRun - tEntry) * 1000
+                let engineSpanMs = (tAfterRun - tBeforeRun) * 1000
+                let queueMs = max(0, engineSpanMs - runMs)
                 DebugLogger.shared.log(String(format:
-                    "[PyBridge] %@ %@（总 %.2fms = 前置 %.2f + 引擎 %.2f + 读回 %.2f）",
-                    script + ".py", verdict, (tEnd - tEntry) * 1000,
-                    (tBeforeRun - tEntry) * 1000, (tAfterRun - tBeforeRun) * 1000,
+                    "[PyBridge] %@ %@（总 %.2fms = 前置 %.2f + 引擎 %.2f[排队 %.2f + PyRun %.2f] + 读回 %.2f）",
+                    script + ".py", verdict, totalMs, preMs, engineSpanMs, queueMs, runMs,
                     (tEnd - tAfterRun) * 1000))
+                switchProbe("py.bridge \(script) \(verdict) total=\(String(format: "%.1f", totalMs))ms pre=\(String(format: "%.1f", preMs))ms queue=\(String(format: "%.1f", queueMs))ms pyRun=\(String(format: "%.1f", runMs))ms read=\(String(format: "%.1f", (tEnd - tAfterRun) * 1000))ms engine=\(PythonEngineHost.sourceLabelCached())")
             }
             deliver(result)
         }

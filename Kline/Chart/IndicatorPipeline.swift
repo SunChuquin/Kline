@@ -72,21 +72,27 @@ final class IndicatorComputationStore: ObservableObject {
     ///   - metaId: 标的 id；nil 时跳过缓存恢复（无标的预览等场景）
     ///   - period: 当前周期（缺口计算无关周期；缓存按 (标的, 周期) 维度恢复）
     init(all: [KlineItem], metaId: Int?, period: KlinePeriod) {
+        let tInit = CFAbsoluteTimeGetCurrent()
         // 全数据集预计算跳空缺口（一次计算，绘制时只按可见区间过滤）
+        let tGap = CFAbsoluteTimeGetCurrent()
         self.gaps = Self.computeGaps(all)
+        let gapMs = probeMs(tGap)
         // 同一标的内切换周期：从 (标的, 周期) 缓存恢复上次的计算结果与覆盖状态，
         // 保证切回该周期时已算过的部分不重算、不丢失（LRU 保留最近 3 个标的的所有周期）。
         // 仅当缓存所用指标配置指纹与当前一致时才恢复，否则视为无效、按新配置重新计算
         if let metaId {
+            let tEntry = CFAbsoluteTimeGetCurrent()
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
+            let entryMs = probeMs(tEntry)
             let fingerprint = KlineChartView.currentConfigFingerprint(period: period)
+            let fpMatch = entry.configFingerprint == fingerprint
+            let nonEmpty = !entry.mainCurves.isEmpty
+            let lenOK = entry.mainCurves.allSatisfy({ $0.values.count <= all.count })
             // 恢复条件：配置一致 + 主图曲线非空且不超出当前数据长度（空数组 allSatisfy 恒真，必须显式排除）。
             // 主库追加新 K 线后缓存曲线会短于当前数据（如周线/季线新一周/新一季）：前缀仍对应当前数据
             // （追加型更新）→ 复用并尾部补 NaN，切卡后立即显示已算历史（避免该周期几秒内只有 K 线），
             // 后台全量预取随后精确刷新；缓存长于当前数据（主库删减）不复用。
-            if entry.configFingerprint == fingerprint,
-               !entry.mainCurves.isEmpty,
-               entry.mainCurves.allSatisfy({ $0.values.count <= all.count }) {
+            if fpMatch, nonEmpty, lenOK {
                 let aligned = entry.mainCurves.allSatisfy({ $0.values.count == all.count })
                 if aligned {
                     mainCurves = entry.mainCurves
@@ -100,7 +106,12 @@ final class IndicatorComputationStore: ObservableObject {
                 // 不能恢复越界值，否则 calcEnd 越界使 calcData 为空、指标不显示
                 indicatorCoverageEnd = min(entry.coverageEnd, all.count - 1)
                 bgCoverageEnd = min(entry.bgCoverageEnd, all.count - 1)
+                switchProbe("store.init meta=\(metaId) period=\(period.rawValue) rows=\(all.count) restore=true aligned=\(aligned) main=\(mainCurves.count) bgEnd=\(bgCoverageEnd) cov=\(indicatorCoverageStart)..\(indicatorCoverageEnd) entry=\(entryMs)ms gap=\(gapMs)ms init=\(probeMs(tInit))ms \(probeThread())")
+            } else {
+                switchProbe("store.init meta=\(metaId) period=\(period.rawValue) rows=\(all.count) restore=false fpMatch=\(fpMatch) nonEmpty=\(nonEmpty) lenOK=\(lenOK) main=\(entry.mainCurves.count) entryBg=\(entry.bgCoverageEnd) fp=\(entry.configFingerprint.prefix(16)) cur=\(fingerprint.prefix(16)) entry=\(entryMs)ms gap=\(gapMs)ms init=\(probeMs(tInit))ms \(probeThread())")
             }
+        } else {
+            switchProbe("store.init meta=nil period=\(period.rawValue) rows=\(all.count) restore=skip gap=\(gapMs)ms init=\(probeMs(tInit))ms \(probeThread())")
         }
     }
 
@@ -746,11 +757,19 @@ extension KlineChartView {
     }
 
     func recomputeMainCurves(force: Bool = false) {
+        let tMain = CFAbsoluteTimeGetCurrent()
+        let metaTag = metaId.map(String.init) ?? "-"
         // 指标/设置面板打开期间不计算（全量计算开销大），只标记主图待重算，关闭返回后再算
-        if menuIsOpen { editorUI.pendingMainRefresh = true; return }
+        if menuIsOpen {
+            switchProbe("main.skip menuOpen meta=\(metaTag) p=\(period.rawValue) force=\(force)")
+            editorUI.pendingMainRefresh = true; return
+        }
         // 拖拽期间禁止任何指标重算（重算随总 K 数线性增长，是拖拽卡顿根源）；
         // force=true 用于用户显式切换/修改指标，确保立即生效
-        if !force, drag.isDragging { drag.needsRefreshAfterDrag = true; return }
+        if !force, drag.isDragging {
+            switchProbe("main.skip dragging meta=\(metaTag) p=\(period.rawValue)")
+            drag.needsRefreshAfterDrag = true; return
+        }
         // 主图放大（全屏裸K）：不计算任何主图指标
         if mainFullscreen { computation.mainCurves = []; return }
         // 后台正确计算已覆盖整个可见窗口且指标配置未变（如退出放大恢复显示）：
@@ -762,14 +781,17 @@ extension KlineChartView {
             // 前缀可用（缓存短于当前数据，如主库追加新 K 线）：允许差 1 根，init 已补齐到当前长度
             let prefix = !entry.mainCurves.isEmpty
                 && entry.mainCurves.allSatisfy { $0.values.count <= sortedData.count }
-            if entry.configFingerprint == Self.currentConfigFingerprint(period: self.period),
-               entry.bgCoverageEnd >= endIndex - 1, !entry.mainCurves.isEmpty, aligned || prefix {
+            let fpMatch = entry.configFingerprint == Self.currentConfigFingerprint(period: self.period)
+            let entryBgOK = entry.bgCoverageEnd >= endIndex - 1
+            if fpMatch, entryBgOK, !entry.mainCurves.isEmpty, aligned || prefix {
                 if aligned {
                     computation.mainCurves = entry.mainCurves
                     computation.mainCache = entry.mainCache
                 }
+                switchProbe("main.cacheRestore hit meta=\(metaId) p=\(period.rawValue) force=\(force) aligned=\(aligned) prefix=\(prefix) lines=\(entry.mainCurves.count) bgEnd=\(entry.bgCoverageEnd) elapsed=\(probeMs(tMain))ms")
                 return
             }
+            switchProbe("main.cacheRestore miss meta=\(metaId) p=\(period.rawValue) force=\(force) fpMatch=\(fpMatch) entryBgOK=\(entryBgOK) nonEmpty=\(!entry.mainCurves.isEmpty) aligned=\(aligned) prefix=\(prefix) lines=\(entry.mainCurves.count) entryBg=\(entry.bgCoverageEnd) endIdx=\(endIndex)")
         }
         // 后台正确计算已覆盖整个可见窗口（从数据开头起算，数值最正确）：
         // 未强制重算时直接复用后台结果；指标配置变化（force）时用正确覆盖区间重算，避免退化为近似
@@ -778,11 +800,17 @@ extension KlineChartView {
         let aligned = computation.mainCurves.allSatisfy { $0.values.count == sortedData.count }
         // 滑动复核审计：每次重算入口记录一次决策依据（滑动期间应命中下面的复用分支，不触发 chan 计算）
         DebugLogger.shared.log("[ChanCalc] 求值复核 si=\(startIndex) ei=\(endIndex) bgEnd=\(computation.bgCoverageEnd) force=\(force) curves=\(computation.mainCurves.count) aligned=\(aligned) covered=\(bgCovered)")
-        if bgCovered, !force, !computation.mainCurves.isEmpty, aligned { return }
+        if bgCovered, !force, !computation.mainCurves.isEmpty, aligned {
+            switchProbe("main.reuse covered meta=\(metaTag) p=\(period.rawValue) lines=\(computation.mainCurves.count) elapsed=\(probeMs(tMain))ms")
+            return
+        }
         // 后台尚未覆盖可见窗口（如缩放到全部 / 滑到未算区域）：不在此同步计算近似指标，
         // 同步计算量随可见 K 数线性增长，显示全部时会阻塞主线程卡顿；保持当前已覆盖曲线，
         // 未覆盖部分渲染时因 NaN 自然显示裸K，由后台 prefetch 继续推进覆盖后替换
-        if !force, !bgCovered, !computation.mainCurves.isEmpty, aligned { return }
+        if !force, !bgCovered, !computation.mainCurves.isEmpty, aligned {
+            switchProbe("main.reuse notCovered meta=\(metaTag) p=\(period.rawValue) lines=\(computation.mainCurves.count) elapsed=\(probeMs(tMain))ms")
+            return
+        }
         var curves: [IndicatorLine] = []
         var didScheduleAsyncMainWave = false
         if !config.showBareK {
@@ -837,6 +865,7 @@ extension KlineChartView {
             //       两条路同帧合并为一次 Python call，完成后回填单元缓存并提交 =====
             let (pending, formulaLevel) = collectMainPendingUnits(entries: entries, calcStart: calcStart, calcEnd: calcEnd)
             assembleMainCurvesFromCache(into: &curves, entries: entries)
+            switchProbe("main.compute meta=\(metaTag) p=\(period.rawValue) force=\(force) bgCovered=\(bgCovered) calc=\(calcStart)..\(calcEnd) entries=\(entries.count) cachedLines=\(curves.count) pendingUnits=\(pending.count) formulaLevel=\(formulaLevel.count) elapsed=\(probeMs(tMain))ms \(probeThread())")
             if !formulaLevel.isEmpty {
                 didScheduleAsyncMainWave = true
                 evaluateMainFormulasViaEngine(formulaLevel, entries: entries, customColor: customColor,
@@ -861,6 +890,7 @@ extension KlineChartView {
             }
         }
         commitMainCurves(curves)
+        switchProbe("main.commit meta=\(metaTag) p=\(period.rawValue) force=\(force) lines=\(curves.count) asyncWave=\(didScheduleAsyncMainWave) elapsed=\(probeMs(tMain))ms \(probeThread())")
         // 关闭预热且没有异步主图波次（裸K/无公式）：直接标记覆盖完成，后续滑动复用全量结果
         if !DebugPerfSwitches.chartWarmupEnabled, !didScheduleAsyncMainWave {
             markDirectFullCoverageIfNeeded()
@@ -985,6 +1015,8 @@ extension KlineChartView {
         computation.engineMainGen += 1
         let gen = computation.engineMainGen
         let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
+        let tSubmit = CFAbsoluteTimeGetCurrent()
+        switchProbe("main.engine submitFormulas meta=\(metaId.map(String.init) ?? "-") p=\(period.rawValue) gen=\(gen) calc=\(calcStart)..\(calcEnd) bars=\(calcData.count) count=\(formulas.count)")
         for f in formulas {
             PyTDXWave.shared.submitFormula(barsKey: barsKey, data: calcData, formulaText: f.entry.formula) { units in
                 // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
@@ -1007,6 +1039,7 @@ extension KlineChartView {
                     return row
                 }
                 self.computation.mainCache.units[entry.id] = cache
+                switchProbe("main.engine formulaCallback meta=\(self.metaId.map(String.init) ?? "-") p=\(self.period.rawValue) entry=\(entry.id) gen=\(gen) units=\(units.count) elapsed=\(probeMs(tSubmit))ms")
                 self.scheduleMainCommit(entries: entries)
             }
         }
@@ -1039,6 +1072,8 @@ extension KlineChartView {
         // 与前台同构的一次求值波次：主图全部过期单元 + 同帧副图请求由 PyTDXWave
         // 合并为**一次** Python call（bars 只零拷贝一份），结果按下标发回各请求方
         let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
+        let tSubmit = CFAbsoluteTimeGetCurrent()
+        switchProbe("main.engine submitUnits meta=\(metaId.map(String.init) ?? "-") p=\(period.rawValue) gen=\(gen) calc=\(calcStart)..\(calcEnd) bars=\(calcData.count) count=\(pending.count)")
         for p in pending {
             PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: p.text) { r in
                 // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
@@ -1075,6 +1110,7 @@ extension KlineChartView {
                     cache.rows[p.unitIndex].line = nil
                 }
                 self.computation.mainCache.units[entry.id] = cache
+                switchProbe("main.engine unitCallback meta=\(self.metaId.map(String.init) ?? "-") p=\(self.period.rawValue) entry=\(entry.id) unit=\(p.unitIndex) gen=\(gen) elapsed=\(probeMs(tSubmit))ms")
                 self.scheduleMainCommit(entries: entries)
             }
         }
@@ -1085,7 +1121,9 @@ extension KlineChartView {
     private func scheduleMainCommit(entries: [MainIndicatorEntry]) {
         guard !computation.mainCommitScheduled else { return }
         computation.mainCommitScheduled = true
+        let tSched = CFAbsoluteTimeGetCurrent()
         DispatchQueue.main.async {
+            let drift = probeMs(tSched)
             self.computation.mainCommitScheduled = false
             guard !self.drag.isDragging else {
                 DebugLogger.shared.log("[PyTDXBridge] 诊断 主图commit跳过(拖拽中)")
@@ -1100,9 +1138,11 @@ extension KlineChartView {
                 return
             }
             var curves: [IndicatorLine] = []
+            let tCommit = CFAbsoluteTimeGetCurrent()
             self.assembleMainCurvesFromCache(into: &curves, entries: entries)
             DebugLogger.shared.log("[PyTDXBridge] 诊断 主图commit 组装=\(curves.count)行")
             self.commitMainCurves(curves)
+            switchProbe("main.engine commit meta=\(self.metaId.map(String.init) ?? "-") p=\(self.period.rawValue) lines=\(curves.count) schedDelay=\(drift)ms commit=\(probeMs(tCommit))ms")
             if !DebugPerfSwitches.chartWarmupEnabled {
                 // 关闭预热：本次前台波次已是完整历史，标记完成，不再启动后台预取
                 self.markDirectFullCoverageIfNeeded()
@@ -1150,16 +1190,23 @@ extension KlineChartView {
     }
 
     func recomputeSub(_ m: SubChartModel, force: Bool = false) {
+        let tSub = CFAbsoluteTimeGetCurrent()
+        let slotIdx = m === subTop ? 0 : (m === subBottom ? 1 : 2)
+        let metaTag = metaId.map(String.init) ?? "-"
         // 诊断：每次调用都打印（含调用来源栈），定位曲线被清空的具体路径
         klineDebug("[KlineDebug] recomputeSub调用 \(m.kind) 现curves=\(m.curves.count) force=\(force) bgEnd=\(computation.bgCoverageEnd) endIdx=\(endIndex) mainFS=\(mainFullscreen) 栈:\(Thread.callStackSymbols.prefix(3).joined(separator:" < "))")
         // 指标/设置面板打开期间不计算（全量计算开销大），只标记该副图待重算，关闭返回后再算
         if menuIsOpen {
+            switchProbe("sub.skip menuOpen kind=\(m.kind) slot=\(slotIdx) meta=\(metaTag) p=\(period.rawValue) force=\(force)")
             if !editorUI.pendingSubCharts.contains(where: { $0 === m }) { editorUI.pendingSubCharts.append(m) }
             return
         }
         // 拖拽期间禁止任何指标重算（重算随总 K 数线性增长，是拖拽卡顿根源）；
         // force=true 用于用户显式切换/修改指标，确保立即生效
-        if !force, drag.isDragging { drag.needsRefreshAfterDrag = true; return }
+        if !force, drag.isDragging {
+            switchProbe("sub.skip dragging kind=\(m.kind) slot=\(slotIdx) meta=\(metaTag) p=\(period.rawValue)")
+            drag.needsRefreshAfterDrag = true; return
+        }
         // 主图放大模式：副图不显示也不计算指标值（退出放大时重新计算）
         if mainFullscreen {
             if !m.curves.isEmpty { klineDebug("[KlineDebug] 清空(mainFullscreen): \(m.kind)") }
@@ -1175,10 +1222,12 @@ extension KlineChartView {
         if computation.bgCoverageEnd >= endIndex - 1, let metaId = metaId {
             let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
             let slot = m === subTop ? 0 : (m === subBottom ? 1 : 2)
-            if entry.configFingerprint == Self.currentConfigFingerprint(period: self.period),
-               entry.bgCoverageEnd >= endIndex - 1,
-               let curves = entry.subCurves[slot], !curves.isEmpty,
-               curves.allSatisfy({ $0.values.count <= sortedData.count }) {
+            let fpMatch = entry.configFingerprint == Self.currentConfigFingerprint(period: self.period)
+            let entryBgOK = entry.bgCoverageEnd >= endIndex - 1
+            let rawCurves = entry.subCurves[slot]
+            let nonEmpty = !(rawCurves?.isEmpty ?? true)
+            let lenOK = rawCurves?.allSatisfy({ $0.values.count <= sortedData.count }) ?? false
+            if fpMatch, entryBgOK, nonEmpty, lenOK, let curves = rawCurves {
                 // 缓存曲线短于当前数据（主库追加新 K 线）：尾部补 NaN 复用前缀，先完整显示已算历史
                 let padded = curves.allSatisfy({ $0.values.count == sortedData.count })
                     ? curves : curves.map { IndicatorComputationStore.padLine($0, to: sortedData.count) }
@@ -1188,8 +1237,10 @@ extension KlineChartView {
                 let customInd = customStore.indicators.first { $0.id == m.activeCustomID }
                 m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
                 m.color = customInd?.color ?? Color(hex: "0050FF")!
+                switchProbe("sub.cacheRestore hit kind=\(m.kind) slot=\(slot) meta=\(metaId) p=\(period.rawValue) force=\(force) curves=\(padded.count) entryBg=\(entry.bgCoverageEnd) elapsed=\(probeMs(tSub))ms")
                 return
             }
+            switchProbe("sub.cacheRestore miss kind=\(m.kind) slot=\(slot) meta=\(metaId) p=\(period.rawValue) force=\(force) fpMatch=\(fpMatch) entryBgOK=\(entryBgOK) curves=\(rawCurves?.count ?? -1) lenOK=\(lenOK) entryBg=\(entry.bgCoverageEnd) bgEnd=\(computation.bgCoverageEnd) endIdx=\(endIndex)")
         }
         // 后台正确计算已覆盖整个可见窗口：未强制重算时直接复用；指标变化（force）时用正确覆盖区间重算。
         // 注意：m.curves 是跨周期共享的副图模型曲线，切换周期/配置/标的后可能残留其它数据的旧曲线
@@ -1200,12 +1251,14 @@ extension KlineChartView {
         let curvesOwnedByCurrent = m.curvesOwner == dataOwnerKey
         if bgCovered, !force, !m.curves.isEmpty, curvesMatchCurrentData, curvesOwnedByCurrent {
             klineDebug("[KlineDebug] return(bgCovered) \(m.kind) curves=\(m.curves.count)")
+            switchProbe("sub.reuse covered kind=\(m.kind) slot=\(slotIdx) meta=\(metaTag) p=\(period.rawValue) curves=\(m.curves.count) elapsed=\(probeMs(tSub))ms")
             return
         }
         // 后台尚未覆盖可见窗口：不在此同步计算近似指标（显示全部时会卡顿），
         // 保持当前已覆盖曲线，未覆盖部分渲染时因 NaN 自然显示为空，由后台 prefetch 补齐
         if !force, !bgCovered, !m.curves.isEmpty, curvesMatchCurrentData, curvesOwnedByCurrent {
             klineDebug("[KlineDebug] return(未覆盖) \(m.kind) curves=\(m.curves.count)")
+            switchProbe("sub.reuse notCovered kind=\(m.kind) slot=\(slotIdx) meta=\(metaTag) p=\(period.rawValue) curves=\(m.curves.count) elapsed=\(probeMs(tSub))ms")
             return
         }
         klineDebug("[KlineDebug] 进入计算 \(m.kind) 旧curves=\(m.curves.count) bgCovered=\(bgCovered) 匹配=\(curvesMatchCurrentData) force=\(force)")
@@ -1230,6 +1283,7 @@ extension KlineChartView {
             (calcStart, calcEnd) = mergedCalcRange(needStart: indicatorCalcStart, needEnd: indicatorCalcEnd)
         }
         let calcData = calcData(from: calcStart, to: calcEnd)
+        switchProbe("sub.compute kind=\(m.kind) slot=\(slotIdx) meta=\(metaTag) p=\(period.rawValue) force=\(force) bgCovered=\(bgCovered) calc=\(calcStart)..\(calcEnd) bars=\(calcData.count) oldCurves=\(m.curves.count) elapsed=\(probeMs(tSub))ms \(probeThread())")
         var curves: [IndicatorLine] = []
         if m.activeCustomID != nil, let custom {
             // ===== 【首帧引擎实验】原 Swift 前台求值（2026-10-12 临时注释禁用，真机体验反馈后决定去留）=====
@@ -1282,7 +1336,9 @@ extension KlineChartView {
                 }
         }
         // VOL/AMO 与无公式路径：保持同步提交；引擎路径在完成回调经 commitSubCurves 提交
+        let tSyncCommit = CFAbsoluteTimeGetCurrent()
         commitSubCurves(m, curves: curves, custom: custom)
+        switchProbe("sub.syncCommit kind=\(m.kind) slot=\(slotIdx) meta=\(metaTag) p=\(period.rawValue) curves=\(curves.count) commit=\(probeMs(tSyncCommit))ms total=\(probeMs(tSub))ms")
     }
 
     /// 副图提交：防空保护 + (标的, 周期) 缓存写回。
@@ -1339,6 +1395,7 @@ extension KlineChartView {
             return
         }
         guard KlinePythonBridge.shared.isReady else {
+            switchProbe("sub.engine notReady kind=\(m.kind) meta=\(metaId.map(String.init) ?? "-") p=\(period.rawValue) → retry")
             engineReadyRetry { self.recomputeSub(m) }
             return
         }
@@ -1347,18 +1404,24 @@ extension KlineChartView {
         let gen = computation.engineSubGens[key] ?? 0
         // 波次提交：与同帧主图请求合并为一次 Python call（bars 共享一份）
         let barsKey = waveBarsKey(calcStart: calcStart, calcEnd: calcEnd)
+        let tSubmit = CFAbsoluteTimeGetCurrent()
+        switchProbe("sub.engine submit kind=\(m.kind) custom=\(custom != nil) meta=\(metaId.map(String.init) ?? "-") p=\(period.rawValue) gen=\(gen) calc=\(calcStart)..\(calcEnd) bars=\(calcData.count) formulaLen=\(formula.count)")
         PyTDXWave.shared.submit(barsKey: barsKey, data: calcData, unitText: formula) { r in
+            let cbElapsed = probeMs(tSubmit)
             // 代数不一致 = 求值期间配置/区间已变化再触发，丢弃本批结果
             guard self.computation.engineSubGens[key] == gen else {
                 DebugLogger.shared.log("[PyTDXBridge] 诊断 副图completion丢弃 kind=\(m.kind) gen=\(gen) cur=\(self.computation.engineSubGens[key] ?? -1)")
+                switchProbe("sub.engine drop kind=\(m.kind) gen=\(gen) cur=\(self.computation.engineSubGens[key] ?? -1) elapsed=\(cbElapsed)ms")
                 return
             }
             guard case .success(let outs) = r else {
                 if case .failure(let msg) = r {
                     DebugLogger.shared.log("[PyTDXBridge] 副图 \(m.kind) 引擎求值失败：\(msg)")
+                    switchProbe("sub.engine fail kind=\(m.kind) elapsed=\(cbElapsed)ms err=\(msg.prefix(80))")
                 }
                 return
             }
+            let tAssemble = CFAbsoluteTimeGetCurrent()
             var curves: [IndicatorLine] = []
             if custom != nil {
                 // 自定义指标组装（与原 custom 分支逐行一致）
@@ -1387,7 +1450,10 @@ extension KlineChartView {
                 return
             }
             DebugLogger.shared.log("[PyTDXBridge] 诊断 副图commit kind=\(m.kind) 组装=\(curves.count)行")
+            let assembleMs = probeMs(tAssemble)
+            let tCommit = CFAbsoluteTimeGetCurrent()
             self.commitSubCurves(m, curves: curves, custom: custom)
+            switchProbe("sub.engine callback kind=\(m.kind) gen=\(gen) elapsed=\(cbElapsed)ms assemble=\(assembleMs)ms commit=\(probeMs(tCommit))ms curves=\(curves.count)")
         }
     }
 
@@ -1397,9 +1463,16 @@ extension KlineChartView {
     /// 用户交互（拖动/缩放）或切换周期/标的/指标时 token 失效，任务自动停止。
     /// 增量状态机与 Swift 分块降级已删除（2026-10-15 用户决策）：图表指标计算唯一路径 = Python 引擎
     func startPrefetch() {
+        let tStart = CFAbsoluteTimeGetCurrent()
+        let metaTag = metaId.map(String.init) ?? "-"
         // 图表指标预热关闭：不做两段式（前台预热+后台全量预取），打开图表直接一次算完整历史
         guard DebugPerfSwitches.chartWarmupEnabled else { return }
-        guard !sortedData.isEmpty, !mainFullscreen, computation.prefetchToken == nil else { return }
+        guard !sortedData.isEmpty, !mainFullscreen, computation.prefetchToken == nil else {
+            if computation.prefetchToken != nil {
+                switchProbe("prefetch skip busy meta=\(metaTag) p=\(period.rawValue)")
+            }
+            return
+        }
         // 本实例（= 一个 (标的,周期)）已按**当前配置**跑完一次全量 → 直接复用：
         // 联动态（metaId=nil）没有 ChartCacheStore 短路，靠这条内存指纹保证「同一配置只跑一次全量」；
         // 配置变化后指纹不一致 → 放行重跑一次。单图模式下与下面缓存短路互为双保险。
@@ -1408,7 +1481,10 @@ extension KlineChartView {
         // bgCoverageEnd 仍是旧末根，若不重算，mainCurves 会停留在旧长度的数组上，
         // 可见窗口一旦越过旧末根，所有通道都会被切片失败整行丢弃（"整个缠论指标都不显示"）。
         if computation.prefetchDoneFingerprint == fingerprint,
-           computation.bgCoverageEnd >= sortedData.count - 1 { return }
+           computation.bgCoverageEnd >= sortedData.count - 1 {
+            switchProbe("prefetch skip doneFP meta=\(metaTag) p=\(period.rawValue) rows=\(sortedData.count)")
+            return
+        }
         // 该周期已完成全量正确预计算（可能由上次会话/后台链式预计算完成）：无需再算。
         // 仅当缓存曲线确实与当前数据对齐（长度一致、覆盖末端不越界）、且所用指标配置与当前一致才跳过，
         // 防止「完成标记」与「实际曲线/数据长度」不一致（主库变化/历史日期截断）时误判已全量、
@@ -1420,6 +1496,7 @@ extension KlineChartView {
                 && entry.bgCoverageEnd <= sortedData.count - 1
             if entry.prefetchDone, entry.bgCoverageEnd >= sortedData.count - 1, entryAligned,
                entry.configFingerprint == Self.currentConfigFingerprint(period: self.period) {
+                switchProbe("prefetch skip entryDone meta=\(metaTag) p=\(period.rawValue) rows=\(sortedData.count) entryBg=\(entry.bgCoverageEnd)")
                 return
             }
         }
@@ -1436,17 +1513,24 @@ extension KlineChartView {
             if let metaId = metaId {
                 ChartCacheStore.shared.entry(for: metaId, period: period).isPrefetching = false
             }
+            switchProbe("prefetch skip reqNil meta=\(metaTag) p=\(period.rawValue) rows=\(dataFull.count)")
             return
         }
+        switchProbe("prefetch start meta=\(metaTag) p=\(period.rawValue) rows=\(dataFull.count) mainFormulas=\(req.mainFormulas.count) subs=\(req.subs.count)")
         Task { @MainActor in
             // 让同帧提交的前台预热波次（PyTDXWave 下一 tick 冲刷）先进入引擎队列：
             // 否则全量预取会抢占引擎队列，预热曲线迟迟不返回，切卡后几秒内只有 K 线、指标不显示
             try? await Task.sleep(nanoseconds: 80_000_000)
             guard self.computation.prefetchToken == token else { return }
+            let tEval = CFAbsoluteTimeGetCurrent()
             let r = await Task.detached(priority: .utility) {
                 Self.evaluatePrefetchViaPython(req)
             }.value
-            guard self.computation.prefetchToken == token else { return }
+            let evalElapsed = probeMs(tEval)
+            guard self.computation.prefetchToken == token else {
+                switchProbe("prefetch drop(token过期) meta=\(metaTag) p=\(period.rawValue) rows=\(dataFull.count) eval=\(evalElapsed)ms ok=\(r != nil)")
+                return
+            }
             // 无论成败先复位任务标记（成功走 finishPrefetch 再标 done；失败仅记录，指标保持前台近似）
             defer {
                 if self.computation.prefetchToken == token {
@@ -1458,11 +1542,17 @@ extension KlineChartView {
             }
             guard let r else {
                 DebugLogger.shared.log("[Prefetch] Python 全量求值失败（引擎未就绪/超时/脚本报错），本周期保持前台近似曲线")
+                switchProbe("prefetch fail meta=\(metaTag) p=\(period.rawValue) rows=\(dataFull.count) eval=\(evalElapsed)ms")
                 return
             }
             // 指标配置在计算期间变化：丢弃旧配置结果（新配置会重新触发预取）
-            guard Self.currentConfigFingerprint(period: self.period) == fingerprint else { return }
+            guard Self.currentConfigFingerprint(period: self.period) == fingerprint else {
+                switchProbe("prefetch drop(配置变化) meta=\(metaTag) p=\(period.rawValue) rows=\(dataFull.count) eval=\(evalElapsed)ms")
+                return
+            }
+            let tCommit = CFAbsoluteTimeGetCurrent()
             self.commitPrefetch(req, r, updateCurves: true)
+            let commitMs = probeMs(tCommit)
             self.computation.bgCoverageEnd = dataFull.count - 1
             self.computation.prefetchDoneFingerprint = fingerprint
             if let metaId = self.metaId {
@@ -1470,6 +1560,7 @@ extension KlineChartView {
                 entry.bgCoverageEnd = max(entry.bgCoverageEnd, dataFull.count - 1)
             }
             self.finishPrefetch()
+            switchProbe("prefetch done meta=\(metaTag) p=\(period.rawValue) rows=\(dataFull.count) eval=\(evalElapsed)ms commit=\(commitMs)ms total=\(probeMs(tStart))ms")
         }
     }
 
@@ -1497,6 +1588,7 @@ extension KlineChartView {
     /// 整段 [0..calcEnd] 无状态求值，总计算量 = 1N。
     /// 失败（引擎未就绪/超时/脚本报错）→ nil。
     private nonisolated static func evaluatePrefetchViaPython(_ req: PrefetchCalcRequest) -> PrefetchCalcResult? {
+        let t0 = CFAbsoluteTimeGetCurrent()
         var texts: [String] = []
         var mainSlots: [Int] = []   // texts 下标 → mainFormulas 下标
         var subSlots: [Int] = []    // texts 下标（偏移 mainSlots.count 后）→ subs 下标
@@ -1517,11 +1609,18 @@ extension KlineChartView {
         // 超时随根数放宽（整段重算成本随历史线性增长；周线上限约千根级）
         let timeout: TimeInterval = max(20.0, Double(req.data.count) / 1000.0 * 2.0 + 10.0)
         let rs = PyTDXFormulaBridge.evaluateText(formulas: texts, data: req.data, timeout: timeout)
-        guard rs.count == texts.count else { return nil }
+        let elapsed = probeMs(t0)
+        guard rs.count == texts.count else {
+            switchProbe("prefetch.py fail bars=\(req.data.count) texts=\(texts.count) elapsed=\(elapsed)ms \(probeThread())")
+            return nil
+        }
         var main = Array(repeating: [] as [TDXOutputLine], count: req.mainFormulas.count)
         var subs = Array(repeating: [] as [TDXOutputLine], count: req.subs.count)
         for (k, r) in rs.enumerated() {
-            guard case .success(let lines) = r else { return nil }   // 任一公式失败 → 整批降级
+            guard case .success(let lines) = r else {
+                switchProbe("prefetch.py formulaFail idx=\(k) bars=\(req.data.count) texts=\(texts.count) elapsed=\(elapsed)ms \(probeThread())")
+                return nil   // 任一公式失败 → 整批降级
+            }
             if k < mainSlots.count {
                 main[mainSlots[k]] = lines
             } else {
@@ -1530,6 +1629,7 @@ extension KlineChartView {
             }
         }
         // 无状态求值：不产出增量状态；VOL/AMO 副图保持空行，主线程用成交量/成交额组装
+        switchProbe("prefetch.py done bars=\(req.data.count) texts=\(texts.count) timeout=\(String(format: "%.0f", timeout))s elapsed=\(elapsed)ms \(probeThread())")
         return PrefetchCalcResult(main: main, subs: subs)
     }
 
@@ -1538,6 +1638,7 @@ extension KlineChartView {
     /// 直到正确覆盖推进到可见窗口末端才替换为正确结果
     func commitPrefetch(_ req: PrefetchCalcRequest, _ result: PrefetchCalcResult, updateCurves: Bool) {
         guard updateCurves else { return }
+        let tCommit = CFAbsoluteTimeGetCurrent()
         // ===== 进入commit时的副图快照（任何修改前，诊断用）=====
         klineDebug("[KlineDebug] commit进入快照 | [\(subTop.kind):\(subTop.curves.count), \(subBottom.kind):\(subBottom.curves.count), \(subThird.kind):\(subThird.curves.count)] cursor=\(selectedIndex == nil ? "无" : "有") bgEnd=\(computation.bgCoverageEnd)")
         let cs = req.calcStart, ce = req.calcEnd
@@ -1639,6 +1740,7 @@ extension KlineChartView {
                 e.subCurves[i] = m.curves
             }
         }
+        switchProbe("prefetch.commit meta=\(metaId.map(String.init) ?? "-") p=\(period.rawValue) main=\(computation.mainCurves.count) subs=[\(subTop.curves.count),\(subBottom.curves.count),\(subThird.curves.count)] elapsed=\(probeMs(tCommit))ms")
     }
 
     // MARK: - 后台预计算其它周期（写入全局缓存，不触碰可见视图）
@@ -1688,25 +1790,37 @@ extension KlineChartView {
         cache.invalidateIfConfigChanged(metaId: metaId, period: period, currentFingerprint: currentFP)
         let entry = cache.entry(for: metaId, period: period)
         // 已按当前配置完成全量预计算 → 无需再算
-        if entry.prefetchDone, entry.bgCoverageEnd >= data.count - 1 { return }
-        guard !entry.isPrefetching else { return }
+        if entry.prefetchDone, entry.bgCoverageEnd >= data.count - 1 {
+            switchProbe("prefetch.other skip done meta=\(metaId) p=\(period.rawValue) rows=\(data.count)")
+            return
+        }
+        guard !entry.isPrefetching else {
+            switchProbe("prefetch.other skip busy meta=\(metaId) p=\(period.rawValue) rows=\(data.count)")
+            return
+        }
         entry.isPrefetching = true
         // 记录本次计算所用的配置指纹，供恢复时校验是否已过期
         let fingerprint = currentFP
         guard let req = makeFullRequest(data: data, period: period) else { entry.isPrefetching = false; return }
+        let tStart = CFAbsoluteTimeGetCurrent()
+        switchProbe("prefetch.other start meta=\(metaId) p=\(period.rawValue) rows=\(data.count)")
         let result = Task.detached(priority: .utility) {
             Self.evaluatePrefetch(req)
         }
         Task { @MainActor in
             let r = await result.value
+            let elapsed = probeMs(tStart)
             // 计算期间指标配置可能已变化：与本次快照不一致时丢弃旧配置结果，避免污染缓存
             guard currentConfigFingerprint(period: period) == fingerprint else {
                 entry.isPrefetching = false
+                switchProbe("prefetch.other drop(配置变化) meta=\(metaId) p=\(period.rawValue) rows=\(data.count) elapsed=\(elapsed)ms")
                 return
             }
+            let tCommit = CFAbsoluteTimeGetCurrent()
             Self.commitToCache(req, r, entry: entry, data: data, fingerprint: fingerprint, period: period)
             entry.isPrefetching = false
             entry.prefetchDone = true
+            switchProbe("prefetch.other done meta=\(metaId) p=\(period.rawValue) rows=\(data.count) eval=\(elapsed)ms commit=\(probeMs(tCommit))ms")
         }
     }
 

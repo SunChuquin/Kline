@@ -120,6 +120,114 @@ nonisolated final class DebugLogger: @unchecked Sendable {
     }
 }
 
+// MARK: - 副图轻点切标诊断探针（异步落盘，不阻塞主线程）
+
+/// 副图轻点切标链路探针：把时间线/耗时写入 `Documents/switch_probe.log`（独立于 debug_log.txt，
+/// 避免同步写盘拖慢主线程、污染耗时测量）。诊断期间始终记录（不依赖「写入调试日志」开关）；
+/// 内存缓冲后由后台串行队列异步落盘（约 150ms 一批），拉取端经 KlineHTTP
+/// `GET /sandbox/switch_probe.log` 读取。
+nonisolated final class SwitchProbe: @unchecked Sendable {
+    static let shared = SwitchProbe()
+    static let fileName = "switch_probe.log"
+
+    private let queue = DispatchQueue(label: "com.sunck.Kline.switchprobe", qos: .utility)
+    private let lock = NSLock()
+    private var pending: [String] = []
+    private var flushScheduled = false
+    private let maxBytes = 2 << 20 // 2 MB，超限截断重写
+    private let url: URL
+
+    private init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        url = docs.appendingPathComponent(Self.fileName)
+    }
+
+    /// 启动滚动：上次探针日志归档为 switch_probe.prev.log，本次清空重新记录
+    func rollOnLaunch() {
+        queue.sync { [self] in
+            lock.lock()
+            pending.removeAll()
+            flushScheduled = false
+            lock.unlock()
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: url.path) else { return }
+            let prev = url.deletingLastPathComponent().appendingPathComponent("switch_probe.prev.log")
+            if fm.fileExists(atPath: prev.path) { try? fm.removeItem(atPath: prev) }
+            try? fm.moveItem(at: url, to: prev)
+        }
+    }
+
+    func log(_ message: String) {
+        let line = Self.timestamp() + " " + message + "\n"
+        lock.lock()
+        pending.append(line)
+        let needFlush = !flushScheduled
+        if needFlush { flushScheduled = true }
+        lock.unlock()
+        guard needFlush else { return }
+        queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.flush()
+        }
+    }
+
+    private func flush() {
+        lock.lock()
+        let lines = pending
+        pending.removeAll(keepingCapacity: true)
+        flushScheduled = false
+        lock.unlock()
+        guard !lines.isEmpty else { return }
+        let data = Data(lines.joined().utf8)
+        let fm = FileManager.default
+        do {
+            if fm.fileExists(atPath: url.path) {
+                let handle = try FileHandle(forWritingTo: url)
+                defer { try? handle.close() }
+                let size = (try? handle.seekToEnd()) ?? 0
+                if size + UInt64(data.count) > UInt64(maxBytes) {
+                    try Data().write(to: url, options: .atomic)
+                    let h = try FileHandle(forWritingTo: url)
+                    defer { try? h.close() }
+                    h.write(data)
+                } else {
+                    handle.write(data)
+                }
+            } else {
+                try data.write(to: url, options: .atomic)
+            }
+        } catch {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// 仅格式化、不再修改，NSDateFormatter 并发格式化线程安全；避免每条探针都新建 formatter
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return f
+    }()
+
+    private static func timestamp() -> String {
+        formatter.string(from: Date())
+    }
+}
+
+/// 探针入口：@autoclosure 保证日志开关关闭时零字符串拼接开销
+nonisolated func switchProbe(_ message: @autoclosure () -> String) {
+    SwitchProbe.shared.log(message())
+}
+
+/// 耗时毫秒字符串（保留 1 位小数）
+nonisolated func probeMs(_ since: CFAbsoluteTime) -> String {
+    String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - since) * 1000)
+}
+
+/// 当前线程标签（main / bg），供耗时日志判断是否阻塞 UI
+nonisolated func probeThread() -> String {
+    Thread.isMainThread ? "main" : "bg"
+}
+
 // MARK: - 调试日志写入配置（个人中心 → 调试工具）
 
 /// 调试日志写入开关的 UI 配置仓：`@Published` 供 SwiftUI 绑定，写入值经

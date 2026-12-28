@@ -164,8 +164,9 @@ final class KlineCardSwitchController: ObservableObject {
     /// 若邻卡已预渲染：先把邻卡瞬时显示出来（无动画），等一帧后重建可交互当前页，
     /// 重建阻塞期间屏幕保持邻卡画面而不是黑屏；连续点击会排队，等新邻页就绪后依次切换。
     func handleSubAreaTap(atX x: CGFloat, pageWidth: CGFloat) {
-        guard !isLocked, pageWidth > 1 else { return }
         let dir: Int = x < pageWidth / 2 ? -1 : 1
+        switchProbe("controller.tap x=\(String(format: "%.0f", x)) pageW=\(String(format: "%.0f", pageWidth)) dir=\(dir) locked=\(isLocked) canMove=\(canMove?(dir) ?? false) processing=\(isProcessing) pending=\(pendingDirections.count)")
+        guard !isLocked, pageWidth > 1 else { return }
         guard canMove?(dir) ?? false else { return }
         pendingDirections.append(dir)
         if !isProcessing { processNext(pageWidth: pageWidth) }
@@ -175,6 +176,7 @@ final class KlineCardSwitchController: ObservableObject {
         guard !isLocked, !isProcessing, !pendingDirections.isEmpty else { return }
         let dir = pendingDirections.removeFirst()
         guard canMove?(dir) ?? false else {
+            switchProbe("controller.next skip dir=\(dir) canMove=false pending=\(pendingDirections.count)")
             if !pendingDirections.isEmpty {
                 DispatchQueue.main.async { [weak self] in self?.processNext(pageWidth: pageWidth) }
             }
@@ -182,26 +184,34 @@ final class KlineCardSwitchController: ObservableObject {
         }
         isProcessing = true
         let gen = generation
-        if neighborReady?(dir) ?? false {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let ready = neighborReady?(dir) ?? false
+        switchProbe("controller.next dir=\(dir) gen=\(gen) neighborReady=\(ready) pending=\(pendingDirections.count)")
+        if ready {
             performPreviewSwitch(dir: dir, pageWidth: pageWidth, gen: gen)
         } else {
             waitNeighborReady(dir: dir, deadline: Date().addingTimeInterval(neighborWaitTimeout),
-                              gen: gen, pageWidth: pageWidth)
+                              gen: gen, pageWidth: pageWidth, startedAt: t0)
         }
     }
 
-    private func waitNeighborReady(dir: Int, deadline: Date, gen: Int, pageWidth: CGFloat) {
+    private func waitNeighborReady(dir: Int, deadline: Date, gen: Int, pageWidth: CGFloat,
+                                   startedAt: CFAbsoluteTime, polls: Int = 0) {
         DispatchQueue.main.asyncAfter(deadline: .now() + neighborPollInterval) { [weak self] in
             guard let self, self.generation == gen else { return }
             if self.isLocked {
+                switchProbe("controller.wait dir=\(dir) gen=\(gen) aborted=locked elapsed=\(probeMs(startedAt))ms polls=\(polls)")
                 self.finishStep(pageWidth: pageWidth)
                 return
             }
             if self.neighborReady?(dir) ?? false {
+                switchProbe("controller.wait dir=\(dir) gen=\(gen) ready=true elapsed=\(probeMs(startedAt))ms polls=\(polls + 1)")
                 self.performPreviewSwitch(dir: dir, pageWidth: pageWidth, gen: gen)
             } else if Date() < deadline {
-                self.waitNeighborReady(dir: dir, deadline: deadline, gen: gen, pageWidth: pageWidth)
+                self.waitNeighborReady(dir: dir, deadline: deadline, gen: gen, pageWidth: pageWidth,
+                                       startedAt: startedAt, polls: polls + 1)
             } else {
+                switchProbe("controller.wait dir=\(dir) gen=\(gen) timeout elapsed=\(probeMs(startedAt))ms polls=\(polls + 1) → directSwitch")
                 self.performDirectSwitch(dir: dir, gen: gen)
                 self.finishStep(pageWidth: pageWidth)
             }
@@ -209,6 +219,7 @@ final class KlineCardSwitchController: ObservableObject {
     }
 
     private func performPreviewSwitch(dir: Int, pageWidth: CGFloat, gen: Int) {
+        let tSched = CFAbsoluteTimeGetCurrent()
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) {
@@ -216,8 +227,11 @@ final class KlineCardSwitchController: ObservableObject {
             // 预览帧同时通知外层切换顶部标题，避免当前页重建阻塞期间标题仍停留在旧标的
             onPreviewSwitch?(dir)
         }
+        switchProbe("controller.preview dir=\(dir) gen=\(gen) offset=\(String(format: "%.0f", previewOffset)) wait=\(previewDelay * 1000)ms")
         DispatchQueue.main.asyncAfter(deadline: .now() + previewDelay) { [weak self] in
             guard let self, self.generation == gen else { return }
+            let drift = (CFAbsoluteTimeGetCurrent() - tSched) * 1000 - previewDelay * 1000
+            switchProbe("controller.previewTimerFired dir=\(dir) gen=\(gen) drift=\(String(format: "%.1f", drift))ms（主线程阻塞指示）")
             self.performDirectSwitch(dir: dir, gen: gen)
             self.finishStep(pageWidth: pageWidth)
         }
@@ -225,18 +239,24 @@ final class KlineCardSwitchController: ObservableObject {
 
     private func performDirectSwitch(dir: Int, gen: Int) {
         guard generation == gen else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) {
             onSwitch?(dir)
             previewOffset = 0
         }
+        switchProbe("controller.switch dir=\(dir) gen=\(gen) onSwitch+offset elapsed=\(probeMs(t0))ms")
     }
 
     private func finishStep(pageWidth: CGFloat) {
         isProcessing = false
         guard !pendingDirections.isEmpty, !isLocked else { return }
+        switchProbe("controller.finish pending=\(pendingDirections.count) nextDelay=40ms")
+        let tSched = CFAbsoluteTimeGetCurrent()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            let drift = (CFAbsoluteTimeGetCurrent() - tSched) * 1000 - 40
+            switchProbe("controller.finishTimerFired drift=\(String(format: "%.1f", drift))ms")
             self?.processNext(pageWidth: pageWidth)
         }
     }
@@ -368,6 +388,7 @@ private struct KlineNeighborDataPrewarmer: View {
 
     private func preload() {
         guard db.isLoaded else { return }
+        switchProbe("prewarmer.preload prev=\(desc(prev)) next=\(desc(next))")
         if let prev { preloadPage(prev) }
         if let next { preloadPage(next) }
     }
@@ -389,16 +410,26 @@ private struct KlineNeighborDataPrewarmer: View {
             return
         }
         guard store.tryBeginFlight(ownerMetaID: page.ownerID, tileIndex: view.index,
-                                   metaID: view.metaID, period: view.period) else { return }
+                                   metaID: view.metaID, period: view.period) else {
+            switchProbe("prewarmer.linked skip(inFlight) owner=\(page.ownerID) tile=\(view.index) target=\(view.metaID)/\(view.period.rawValue)")
+            return
+        }
         let owner = page.ownerID
         let idx = view.index
         let metaID = view.metaID
         let period = view.period
+        let tStart = CFAbsoluteTimeGetCurrent()
         DispatchQueue.global(qos: .userInitiated).async {
+            let tDB = CFAbsoluteTimeGetCurrent()
             let rows = DatabaseManager.shared.fetchBars(metaId: metaID, period: period)
+            let dbMs = probeMs(tDB)
             DispatchQueue.main.async {
                 let s = store.slot(ownerMetaID: owner, tileIndex: idx)
-                guard s.inFlightMetaID == metaID, s.inFlightPeriod == period else { return }
+                guard s.inFlightMetaID == metaID, s.inFlightPeriod == period else {
+                    switchProbe("prewarmer.linked drop(过期) owner=\(owner) tile=\(idx) target=\(metaID)/\(period.rawValue) rows=\(rows.count) db=\(dbMs)ms")
+                    return
+                }
+                let tCommit = CFAbsoluteTimeGetCurrent()
                 if rows.isEmpty {
                     store.commitSlot(ownerMetaID: owner, tileIndex: idx,
                                      metaID: metaID, period: period, series: nil, isLoading: false)
@@ -408,7 +439,10 @@ private struct KlineNeighborDataPrewarmer: View {
                                      metaID: metaID, period: period, series: series, isLoading: false)
                     KlineChartView.verifyPeriodSignature(series: series, declared: period, metaId: metaID)
                 }
+                let commitMs = probeMs(tCommit)
+                let tPre = CFAbsoluteTimeGetCurrent()
                 ChartCacheStore.shared.prewarm(metaId: metaID, periods: KlinePeriod.allCases)
+                switchProbe("prewarmer.linked done owner=\(owner) tile=\(idx) meta=\(metaID) period=\(period.rawValue) rows=\(rows.count) db=\(dbMs)ms commit=\(commitMs)ms prewarm=\(probeMs(tPre))ms total=\(probeMs(tStart))ms")
             }
         }
     }
@@ -416,16 +450,26 @@ private struct KlineNeighborDataPrewarmer: View {
     private func preloadSingle(meta: MetaItem, period: KlinePeriod) {
         let metaID = meta.id
         if KlineNeighborSeriesCache.get(metaID: metaID, period: period) != nil {
+            let t0 = CFAbsoluteTimeGetCurrent()
             ChartCacheStore.shared.prewarm(metaId: metaID, periods: KlinePeriod.allCases)
+            switchProbe("prewarmer.single cacheHit meta=\(metaID) period=\(period.rawValue) prewarm=\(probeMs(t0))ms")
             return
         }
+        let tStart = CFAbsoluteTimeGetCurrent()
         DispatchQueue.global(qos: .userInitiated).async {
+            let tDB = CFAbsoluteTimeGetCurrent()
             let rows = DatabaseManager.shared.fetchBars(metaId: metaID, period: period)
-            guard !rows.isEmpty else { return }
+            let dbMs = probeMs(tDB)
+            guard !rows.isEmpty else {
+                switchProbe("prewarmer.single empty meta=\(metaID) period=\(period.rawValue) db=\(dbMs)ms")
+                return
+            }
             let series = ChartSeries(data: rows)
             DispatchQueue.main.async {
                 KlineNeighborSeriesCache.set(metaID: metaID, period: period, series: series)
+                let tPre = CFAbsoluteTimeGetCurrent()
                 ChartCacheStore.shared.prewarm(metaId: metaID, periods: KlinePeriod.allCases)
+                switchProbe("prewarmer.single done meta=\(metaID) period=\(period.rawValue) rows=\(rows.count) db=\(dbMs)ms prewarm=\(probeMs(tPre))ms total=\(probeMs(tStart))ms")
             }
         }
     }
@@ -477,6 +521,8 @@ private struct KlineNeighborCard: View {
         // 避免点击切换预览时看到最右侧视图图例溢出到相邻页/屏幕的内容。
         .clipped()
         .allowsHitTesting(false)
+        .onAppear { switchProbe("neighborCard appear id=\(page.id) linked=\(page.isLinked) views=\(page.views.count)") }
+        .onDisappear { switchProbe("neighborCard disappear id=\(page.id)") }
         // 注意：不要在这里加 .drawingGroup()。
         // 实测 iPad mini 4（A8 / iOS 15）上 Canvas 放进 drawingGroup 后，主图与部分副图
         // 会被替换成黄底红色禁止符号占位（邻卡预览期间整片异常），去掉后恢复正常渲染。
@@ -657,13 +703,17 @@ private struct KlineNeighborSingleChart: View {
         let metaID = meta.id
         let targetPeriod = period
         if let cached = KlineNeighborSeriesCache.get(metaID: metaID, period: targetPeriod) {
+            switchProbe("neighborSingle load cacheHit meta=\(metaID) period=\(targetPeriod.rawValue) rows=\(cached.sorted.count)")
             series = cached
             loading = false
             return
         }
         loading = true
+        let tStart = CFAbsoluteTimeGetCurrent()
         DispatchQueue.global(qos: .userInitiated).async {
+            let tDB = CFAbsoluteTimeGetCurrent()
             let rows = db.fetchBars(metaId: metaID, period: targetPeriod)
+            let dbMs = probeMs(tDB)
             let loaded = rows.isEmpty ? nil : ChartSeries(data: rows)
             DispatchQueue.main.async {
                 guard meta.id == metaID, self.period == targetPeriod else { return }
@@ -672,6 +722,7 @@ private struct KlineNeighborSingleChart: View {
                 if let loaded {
                     KlineNeighborSeriesCache.set(metaID: metaID, period: targetPeriod, series: loaded)
                 }
+                switchProbe("neighborSingle load done meta=\(metaID) period=\(targetPeriod.rawValue) rows=\(rows.count) db=\(dbMs)ms total=\(probeMs(tStart))ms")
             }
         }
     }
@@ -2157,12 +2208,20 @@ struct KlineDetailView: View {
 
     /// 副图整体手势卡片切换：同分组内上一个 / 下一个标的或标的组合
     private func applyPageMove(_ dir: Int) {
-        guard !trainingActive, !draftSession.isActive else { return }
+        let tMove = CFAbsoluteTimeGetCurrent()
+        guard !trainingActive, !draftSession.isActive else {
+            switchProbe("detail.move skip dir=\(dir) training=\(trainingActive) draft=\(draftSession.isActive)")
+            return
+        }
         let wasCombo = detailRouter.activeCombo != nil
         let inDrill = drillIn != nil
         // 光标联动开启且有光标日期时保留播放进度日期（切换标的保持当前日期位置）
         let preserveDate: Int? = (effectiveDual && cursorLinkEnabled) ? linkSync.cursorDate : nil
-        guard let page = detailRouter.movePage(dir) else { return }
+        guard let page = detailRouter.movePage(dir) else {
+            switchProbe("detail.move skip dir=\(dir) movePage=nil")
+            return
+        }
+        switchProbe("detail.move start dir=\(dir) wasCombo=\(wasCombo) inDrill=\(inDrill) dual=\(effectiveDual) isLoading=\(isLoading) drillLoading=\(drillInLoading)")
         clearPageSwitchStates(preserveDate: preserveDate)
         previewHeaderMeta = nil
         previewHeaderCombo = nil
@@ -2210,6 +2269,7 @@ struct KlineDetailView: View {
                 loadData(showLoading: false)
             }
         }
+        switchProbe("detail.move end dir=\(dir) meta=\(item.id) dual=\(effectiveDual) drill=\(drillIn != nil) isLoading=\(isLoading) drillLoading=\(drillInLoading) elapsed=\(probeMs(tMove))ms")
     }
 
     /// 联动模式下切换主标的：清掉旧标的的光标残留 + 切 item（各 tile 按新标的重新建槽加载）；
@@ -2249,16 +2309,26 @@ struct KlineDetailView: View {
     /// 目标邻页是否已完成预渲染数据准备（共享槽有 series 或单图缓存命中）
     private func isNeighborPageReady(_ page: KlineCardPage) -> Bool {
         if page.isLinked {
-            guard !page.views.isEmpty else { return false }
+            guard !page.views.isEmpty else {
+                switchProbe("detail.neighborReady false page=\(page.id) reason=viewsEmpty")
+                return false
+            }
             for v in page.views {
                 let s = linkedStore.slot(ownerMetaID: page.ownerID, tileIndex: v.index)
-                guard s.loadedMetaID == v.metaID, s.loadedPeriod == v.period,
-                      s.series != nil, !s.isLoading else { return false }
+                if !(s.loadedMetaID == v.metaID && s.loadedPeriod == v.period
+                     && s.series != nil && !s.isLoading) {
+                    switchProbe("detail.neighborReady false page=\(page.id) tile=\(v.index) target=\(v.metaID)/\(v.period.rawValue) slot=\(s.loadedMetaID.map(String.init) ?? "-")/\(s.loadedPeriod?.rawValue ?? "-") seriesNil=\(s.series == nil) loading=\(s.isLoading) inFlight=\(s.inFlightMetaID.map(String.init) ?? "-")/\(s.inFlightPeriod?.rawValue ?? "-")")
+                    return false
+                }
             }
             return true
         } else {
             let p = page.drillPeriod ?? page.singlePeriod ?? config.selectedPeriod
-            return KlineNeighborSeriesCache.get(metaID: page.meta.id, period: p) != nil
+            let hit = KlineNeighborSeriesCache.get(metaID: page.meta.id, period: p) != nil
+            if !hit {
+                switchProbe("detail.neighborReady false page=\(page.id) singleCacheMiss meta=\(page.meta.id) period=\(p.rawValue)")
+            }
+            return hit
         }
     }
 
@@ -2796,21 +2866,28 @@ struct KlineDetailView: View {
             // 图表将重建，先清空信息栏按钮标题，避免短暂显示旧周期指标
             mainLegendPortal.title = ""
         }
+        let tLoad = CFAbsoluteTimeGetCurrent()
+        let logMetaID = item.id
+        switchProbe("detail.loadData start meta=\(logMetaID) showLoading=\(showLoading)")
 
         // 后台串行加载并预计算指标（全量历史），避免阻塞主线程。
         // 周/月/季/年线表可能不存在，不存在时对应查询返回空、series 为 nil
         DispatchQueue.global(qos: .userInitiated).async {
+            let tDB = CFAbsoluteTimeGetCurrent()
             let weekly = databaseManager.fetchWeeklyData(metaId: item.id)
             let monthly = databaseManager.fetchMonthlyData(metaId: item.id)
             let quarterly = databaseManager.fetchquarterlyData(metaId: item.id)
             let yearly = databaseManager.fetchYearlyData(metaId: item.id)
+            let dbMs = probeMs(tDB)
 
             DispatchQueue.main.async {
+                let tApply = CFAbsoluteTimeGetCurrent()
                 self.weeklySeries = weekly.isEmpty ? nil : ChartSeries(data: weekly)
                 self.monthlySeries = monthly.isEmpty ? nil : ChartSeries(data: monthly)
                 self.quarterlySeries = quarterly.isEmpty ? nil : ChartSeries(data: quarterly)
                 self.yearlySeries = yearly.isEmpty ? nil : ChartSeries(data: yearly)
                 self.isLoading = false
+                switchProbe("detail.loadData done meta=\(logMetaID) rows=[\(weekly.count),\(monthly.count),\(quarterly.count),\(yearly.count)] db=\(dbMs)ms mainApply=\(probeMs(tApply))ms total=\(probeMs(tLoad))ms")
             }
         }
     }

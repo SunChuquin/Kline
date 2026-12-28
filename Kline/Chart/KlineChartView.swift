@@ -385,15 +385,23 @@ struct KlineChartView: View {
                                              all: [KlineItem]) -> SubChartModel {
         let m = subModel(from: selection)
         guard let metaId, !all.isEmpty else { return m }
+        let t0 = CFAbsoluteTimeGetCurrent()
         let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
         let fp = currentConfigFingerprint(period: period)
-        guard entry.configFingerprint == fp, entry.bgCoverageEnd >= all.count - 1,
-              let curves = entry.subCurves[slot], !curves.isEmpty,
-              curves.allSatisfy({ $0.values.count == all.count }) else { return m }
+        let fpMatch = entry.configFingerprint == fp
+        let bgOK = entry.bgCoverageEnd >= all.count - 1
+        let rawCurves = entry.subCurves[slot]
+        let curvesNonEmpty = !(rawCurves?.isEmpty ?? true)
+        let lenOK = rawCurves?.allSatisfy({ $0.values.count == all.count }) ?? false
+        guard fpMatch, bgOK, curvesNonEmpty, lenOK, let curves = rawCurves else {
+            switchProbe("isolatedSub miss slot=\(slot) kind=\(selection.kind) meta=\(metaId) period=\(period.rawValue) rows=\(all.count) fpMatch=\(fpMatch) bgOK=\(bgOK) curves=\(rawCurves?.count ?? -1) lenOK=\(lenOK) entryBg=\(entry.bgCoverageEnd) entryMs=\(probeMs(t0))")
+            return m
+        }
         m.curves = curves
         let customInd = CustomIndicatorStore.shared.indicators.first { $0.id == m.activeCustomID }
         m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
         m.color = customInd?.color ?? Color(hex: "0050FF")!
+        switchProbe("isolatedSub hit slot=\(slot) kind=\(selection.kind) meta=\(metaId) period=\(period.rawValue) rows=\(all.count) curves=\(curves.count) entryMs=\(probeMs(t0))")
         return m
     }
 
@@ -863,6 +871,8 @@ struct KlineChartView: View {
         }
         .background(AppColors.pageBackground)
         .onAppear {
+            let tAppear = CFAbsoluteTimeGetCurrent()
+            switchProbe("chart.onAppear start meta=\(metaId.map(String.init) ?? "-") period=\(period.rawValue) linkedTile=\(isLinkedTile) isolated=\(isolatedSubs) idx=\(selfIndex) rows=\(sortedData.count)")
             // 应用当前周期的 K 线数量配置（.id 重建后 @State 已回到默认 100，这里写入配置值）
             if let saved = initialVisibleCount {
                 visibleCount = clamp(saved, 20, CGFloat(capVisibleCount))
@@ -913,6 +923,7 @@ struct KlineChartView: View {
             // 多周期联动范围框：模式已开启且本格是最右侧基准视图时补发初始范围
             // （模式开启瞬间由 onChange 触发；本处覆盖「tile 数据晚到、KlineChartView 后创建」的时序）
             publishInitialLinkedRangeIfNeeded()
+            switchProbe("chart.onAppear end meta=\(metaId.map(String.init) ?? "-") period=\(period.rawValue) linkedTile=\(isLinkedTile) idx=\(selfIndex) main=\(computation.mainCurves.count) subs=[\(subTop.curves.count),\(subBottom.curves.count),\(subThird.curves.count)] bgEnd=\(computation.bgCoverageEnd) elapsed=\(probeMs(tAppear))ms")
         }
         .onChange(of: rangeLinkEnabled) { on in
             if on {
@@ -1315,11 +1326,13 @@ struct KlineChartView: View {
     }
 
     func refreshCurves(force: Bool = false) {
+        let t0 = CFAbsoluteTimeGetCurrent()
         klineDebug("[KlineDebug] refreshCurves force=\(force) bgEnd=\(computation.bgCoverageEnd) endIdx=\(endIndex) cursor=\(selectedIndex == nil ? "无" : "有")")
         recomputeMainCurves(force: force)
         recomputeSub(subTop, force: force)
         recomputeSub(subBottom, force: force)
         recomputeSub(subThird, force: force)
+        switchProbe("chart.refresh meta=\(metaId.map(String.init) ?? "-") period=\(period.rawValue) force=\(force) bgEnd=\(computation.bgCoverageEnd) endIdx=\(endIndex) main=\(computation.mainCurves.count) subs=[\(subTop.curves.count),\(subBottom.curves.count),\(subThird.curves.count)] elapsed=\(probeMs(t0))ms")
     }
 
 
