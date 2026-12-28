@@ -388,7 +388,7 @@ private struct KlineNeighborDataPrewarmer: View {
 
     private func preload() {
         guard db.isLoaded else { return }
-        switchProbe("prewarmer.preload prev=\(desc(prev)) next=\(desc(next))")
+        switchProbe("prewarmer.preload prev=\(prev?.id ?? "-") next=\(next?.id ?? "-")")
         if let prev { preloadPage(prev) }
         if let next { preloadPage(next) }
     }
