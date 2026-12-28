@@ -263,6 +263,7 @@ final class KlineCardSwitchController: ObservableObject {
 
     /// 页面关闭/锁定/切换其它入口时复位
     func reset() {
+        switchProbe("controller.reset gen=\(generation) pending=\(pendingDirections.count) processing=\(isProcessing) offset=\(String(format: "%.0f", previewOffset))")
         generation += 1
         isProcessing = false
         pendingDirections.removeAll()
