@@ -396,6 +396,9 @@ extension KlineChartView {
                 let item = sortedData[pinnedIndex]
                 let prev = prevClose(of: pinnedIndex)
                 let changePct = prev > 0 ? (item.close - prev) / prev * 100 : 0
+                // 振幅 = (最高 − 最低) / 昨收 × 100；无昨收（首根）时以开盘价为基数，与行情表口径一致
+                let ampBase = pinnedIndex > 0 && prev > 0 ? prev : item.open
+                let amplitude = ampBase > 0 ? (item.high - item.low) / ampBase * 100 : 0
                 // 时间轴行情覆盖：多图可单指横向拖动查看完整数据；单图保持原始紧凑布局
                 let overlayContent = HStack(spacing: 6) {
                     axisKV("开", String(format: "%.2f", item.open), AppColors.textPrimary)
@@ -403,6 +406,7 @@ extension KlineChartView {
                     axisKV("高", String(format: "%.2f", item.high), upColor)
                     axisKV("低", String(format: "%.2f", item.low), downColor)
                     axisKV("涨", String(format: "%+.2f%%", changePct), changePct >= 0 ? upColor : downColor)
+                    axisKV("振", String(format: "%.2f%%", amplitude), AppColors.textPrimary)
                     if !hideQuoteTurnover {
                         axisKV("额", item.formattedTurnover, AppColors.textPrimary)
                     }
@@ -474,6 +478,10 @@ extension KlineChartView {
                 let item = legendFollowsSecondCursor ? sortedData[quoteIndex] : cursorDisplayItem(at: quoteIndex)
                 let prev = prevClose(of: quoteIndex)
                 let changePct = prev > 0 ? (item.close - prev) / prev * 100 : 0
+                // 振幅 = (最高 − 最低) / 昨收 × 100；无昨收（首根）时以开盘价为基数，与行情表口径一致
+                // （镜像模式分子分母同号，振幅不变）
+                let ampBase = quoteIndex > 0 && prev > 0 ? prev : item.open
+                let amplitude = ampBase > 0 ? (item.high - item.low) / ampBase * 100 : 0
                 // 空头镜像：开/收/高/低取负显示；涨跌幅取负后数值不变（分子分母同号）
                 let o = mir(item.open), c = mir(item.close), h = mir(item.high), l = mir(item.low)
                 let isUpMirror = mainMirrored ? !item.isUp : item.isUp
@@ -484,6 +492,7 @@ extension KlineChartView {
                     axisKV("高", String(format: "%.2f", h), upColor)
                     axisKV("低", String(format: "%.2f", l), downColor)
                     axisKV("涨", String(format: "%+.2f%%", changePct), changePct >= 0 ? upColor : downColor)
+                    axisKV("振", String(format: "%.2f%%", amplitude), AppColors.textPrimary)
                     if !hideQuoteTurnover {
                         axisKV("额", item.formattedTurnover, AppColors.textPrimary)
                     }
