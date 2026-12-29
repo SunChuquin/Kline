@@ -27,7 +27,7 @@ struct CustomIndicator: Identifiable, Codable, Hashable {
     /// 线条颜色（十六进制字符串，如 "1E88E5"）
     var colorHex: String = "1E88E5"
     /// 适用范围：该自定义指标可用的周期。nil = 全周期（所有周期都可用）。
-    /// 选中周期决定该指标会被落地为哪些周期目录里的 USER_<名称>.tdx。
+    /// 单份 USER_<名称>.tdx 落地时写入 PERIODS= 头控制各周期可见性；分周期参数请用 PERIOD() 语法。
     var applicablePeriods: [KlinePeriod]?
 
     var color: Color {
@@ -123,6 +123,7 @@ final class CustomIndicatorStore: ObservableObject {
         indicators.removeAll { $0.id == id }
         guard !IndicatorDraftGate.suppressPersistence else { return }
         save()
+        SystemIndicatorStore.shared.reloadAllPeriods()
     }
 
     // MARK: - 指标试算草稿：回退 / 提交落地
@@ -132,15 +133,13 @@ final class CustomIndicatorStore: ObservableObject {
         indicators = snapshot
     }
 
-    /// 提交草稿：清理旧 USER_*.tdx 后按当前列表重新落地并重载系统指标定义
+    /// 提交草稿：清理旧沙盒 USER_*.tdx 后按当前列表重新落地（单份文件）并重载系统指标定义
     func commitDraftChanges() {
         let fm = FileManager.default
-        for period in KlinePeriod.allCases {
-            let dir = SystemIndicatorStore.writableDir(for: period)
-            if let files = try? fm.contentsOfDirectory(atPath: dir) {
-                for f in files where f.hasPrefix("USER_") && f.hasSuffix(".tdx") {
-                    try? fm.removeItem(atPath: dir + "/" + f)
-                }
+        let dir = SystemIndicatorStore.writableDir
+        if let files = try? fm.contentsOfDirectory(atPath: dir) {
+            for f in files where f.hasPrefix("USER_") && f.hasSuffix(".tdx") {
+                try? fm.removeItem(atPath: dir + "/" + f)
             }
         }
         for ind in indicators { writeMaterializedFile(ind) }
@@ -148,27 +147,38 @@ final class CustomIndicatorStore: ObservableObject {
         SystemIndicatorStore.shared.reloadAllPeriods()
     }
 
-    // MARK: - 沙盒 .tdx 落地（USER_<名称>.tdx）
+    /// 清空全部自定义指标（重置内置指标时调用）：内存 + UserDefaults + 沙盒 USER_*.tdx
+    func clearAll() {
+        let fm = FileManager.default
+        let dir = SystemIndicatorStore.writableDir
+        if let files = try? fm.contentsOfDirectory(atPath: dir) {
+            for f in files where f.hasPrefix("USER_") && f.hasSuffix(".tdx") {
+                try? fm.removeItem(atPath: dir + "/" + f)
+            }
+        }
+        indicators = []
+        UserDefaults.standard.removeObject(forKey: storageKey)
+    }
+
+    // MARK: - 沙盒 .tdx 落地（单份 USER_<名称>.tdx，适用范围写 PERIODS= 头）
 
     /// 某自定义指标适用的周期（nil = 全周期）
     static func applicablePeriods(of ind: CustomIndicator) -> [KlinePeriod] {
         ind.applicablePeriods ?? KlinePeriod.allCases
     }
 
-    /// 该自定义指标可能已经以旧名称落地过：删除旧名称所有周期的文件
+    /// 删除该自定义指标已落地的单份文件
     private func dematerializeTDX(_ ind: CustomIndicator) {
         let fileNameBase = "USER_" + Self.sanitized(ind.name)
         let fm = FileManager.default
-        for period in KlinePeriod.allCases {
-            let path = SystemIndicatorStore.writableDir(for: period) + "/\(fileNameBase).tdx"
-            if fm.fileExists(atPath: path) { try? fm.removeItem(atPath: path) }
-        }
+        let path = SystemIndicatorStore.writableDir + "/\(fileNameBase).tdx"
+        if fm.fileExists(atPath: path) { try? fm.removeItem(atPath: path) }
     }
 
-    /// 按适用范围把该自定义指标写为各周期目录里的 USER_<名称>.tdx；不适用周期则删除旧副本
+    /// 把该自定义指标落地为单份 USER_<名称>.tdx（适用范围写入 PERIODS= 头；分周期参数用 PERIOD() 语法）
     private func materializeTDX(_ ind: CustomIndicator) {
         writeMaterializedFile(ind)
-        // 周期文件变化后，重载所有周期定义，使图表能读到最新的 USER_*.tdx
+        // 文件变化后，重载所有周期定义，使图表能读到最新的 USER_*.tdx
         SystemIndicatorStore.shared.reloadAllPeriods()
     }
 
@@ -177,18 +187,16 @@ final class CustomIndicatorStore: ObservableObject {
         let fileName = Self.tdxFileName(for: ind)
         let fm = FileManager.default
         let scopeStr = ind.scope == .main ? "main" : "sub"
-        // 首行写 KIND=TECH：自定义指标属技术指标公式，确保装载器只认技术指标
-        let content = "KIND=TECH\nNAME=\(ind.name)\nSCOPE=\(scopeStr)\nFORMULA:\n\(ind.formula)"
-        for period in KlinePeriod.allCases {
-            let dir = SystemIndicatorStore.writableDir(for: period)
-            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            let path = dir + "/" + fileName
-            if applicable.contains(period) {
-                try? content.write(toFile: path, atomically: true, encoding: .utf8)
-            } else if fm.fileExists(atPath: path) {
-                try? fm.removeItem(atPath: path)
-            }
+        var content = "KIND=TECH\nNAME=\(ind.name)\nSCOPE=\(scopeStr)\n"
+        if applicable != Set(KlinePeriod.allCases) {
+            let list = KlinePeriod.allCases.filter { applicable.contains($0) }.map { $0.folderName }
+            content += "PERIODS=\(list.joined(separator: ","))\n"
         }
+        content += "FORMULA:\n\(ind.formula)"
+        let dir = SystemIndicatorStore.writableDir
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let path = dir + "/" + fileName
+        try? content.write(toFile: path, atomically: true, encoding: .utf8)
     }
 
     /// 该自定义指标的沙盒文件名（隐式前缀 USER_ 区分自定义；界面显示仍用原名）

@@ -294,8 +294,8 @@ extension KlineChartView {
             case .confirm:
                 return Alert(
                     title: Text("重置内置指标"),
-                    message: Text("将把四个周期的主图/副图指标选择，以及所选内置指标的公式与参数恢复为当前指标缓存生成时的配置，确定重置吗？"),
-                    primaryButton: .destructive(Text("重置")) { performRestoreCachedIndicatorConfig() },
+                    message: Text("将删除沙盒指标目录（含旧周期子目录）与全部自定义指标，从内置模板重建单目录公式并恢复默认指标选择，确定重置吗？"),
+                    primaryButton: .destructive(Text("重置")) { performResetBuiltinIndicators() },
                     secondaryButton: .cancel(Text("取消")))
             case .failed(let msg):
                 return Alert(title: Text("无法重置内置指标"),
@@ -305,86 +305,19 @@ extension KlineChartView {
         }
     }
 
-    /// 一键恢复到当前指标缓存的配置：
-    /// 从磁盘缓存 manifest 的 partFingerprints（主图 + 3 副图，串内含指标选择与完整公式/参数）
-    /// 恢复四个周期的主图/副图选择与所选指标的公式模板，并清掉内存中旧配置缓存条目，
-    /// 让图表重新按恢复后的指纹命中磁盘缓存（无需 Python 重算）。
-    func performRestoreCachedIndicatorConfig() {
-        let disk = IndicatorDiskCache.shared
-        let sysStore = SystemIndicatorStore.shared
-        let config = ChartConfigStore.shared
-        var restoredPeriods: [KlinePeriod] = []
-        for p in KlinePeriod.allCases {
-            guard let parts = disk.cachedConfigParts(for: p) else { continue }
-            // 主图 part：`id::formula` 以 § 分隔；自定义主图 id = MainIndicatorCache.customKey
-            var mainIDs = Set<String>()
-            var templates: [String: String] = [:]
-            var mainCustomFormula: String?
-            for item in parts.main.split(separator: "§", omittingEmptySubsequences: true) {
-                let s = String(item)
-                guard let r = s.range(of: "::") else { continue }
-                let id = String(s[..<r.lowerBound])
-                let formula = String(s[r.upperBound...])
-                if id == MainIndicatorCache.customKey {
-                    mainCustomFormula = formula
-                } else {
-                    mainIDs.insert(id)
-                    templates[id] = formula
-                }
-            }
-            // 副图 part：`kind|formula` / `kind|CUSTOM|formula` / `VOL|5,10,...`
-            var subs: [SubChartSelection] = []
-            for part in parts.subs.prefix(3) {
-                let pieces = part.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-                let kind = pieces.first.map(String.init) ?? ""
-                let rest = pieces.count > 1 ? String(pieces[1]) : ""
-                if rest.hasPrefix("CUSTOM|") {
-                    let formula = String(rest.dropFirst("CUSTOM|".count))
-                    subs.append(SubChartSelection(kind: kind,
-                                                  customID: cachedCustomIndicatorID(formula: formula, scope: .sub)))
-                } else if kind == "VOL" || kind == "AMO" {
-                    subs.append(SubChartSelection(kind: kind, customID: nil))
-                } else {
-                    if !rest.isEmpty { templates[kind] = rest }
-                    subs.append(SubChartSelection(kind: kind, customID: nil))
-                }
-            }
-            guard subs.count == 3 else { continue }
-            _ = sysStore.restoreTemplates(templates, for: p)
-            let activeCustom = mainCustomFormula.map {
-                cachedCustomIndicatorID(formula: $0, scope: .main)
-            }
-            config.restoreCachedSelection(period: p, main: mainIDs, subs: subs, activeCustom: activeCustom)
-            restoredPeriods.append(p)
-        }
-        guard !restoredPeriods.isEmpty else {
-            DebugLogger.shared.log("[恢复缓存配置] 未找到可用的缓存配置（缓存未就绪或 manifest 缺少 partFingerprints）")
-            editorUI.restoreCacheConfigAlert = .failed("当前没有可用的指标缓存配置（缓存未就绪或该缓存不含配置信息）。")
+    /// 重置内置指标：
+    /// 删除 Documents/indicator（含旧 weekly/monthly/quarterly/yearly 子目录与 USER_*.tdx）→
+    /// 清空自定义指标 → 从 bundle 内置模板重建单目录（与重启后的首启重建同一机制）→
+    /// 清空内存缓存并按默认指标选择刷新图表（CNB 磁盘缓存保留，默认配置可继续命中）。
+    func performResetBuiltinIndicators() {
+        let ok = SystemIndicatorStore.shared.resetAllTemplatesAndCustomIndicators()
+        guard ok else {
+            editorUI.restoreCacheConfigAlert = .failed("重建内置模板失败，请重试或重启 App。")
             return
         }
-        // 丢弃内存中旧配置的 (标的,周期) 条目：随后 entry(for:) 会按恢复后的指纹重新读磁盘缓存并恢复曲线
-        ChartCacheStore.shared.discardMemoryEntries(forPeriods: Set(restoredPeriods))
-        DebugLogger.shared.log("[恢复缓存配置] 已恢复周期：\(restoredPeriods.map(\.rawValue).joined(separator: "/"))")
+        ChartCacheStore.shared.clearMemoryOnly()
+        ChartConfigStore.shared.resetIndicatorConfigToDefaults()
         syncSubSelectionsFromStore()
-        config.bumpIndicatorConfigRevision()
-    }
-
-    /// 按公式内容查找/创建自定义指标（缓存 manifest 只记录公式文本，不记录自定义指标名称/颜色/id）
-    private func cachedCustomIndicatorID(formula: String, scope: IndicatorScope) -> UUID {
-        let store = CustomIndicatorStore.shared
-        if let hit = store.indicators.first(where: { $0.scope == scope && $0.formula == formula }) {
-            return hit.id
-        }
-        let existingNames = Set(store.indicators.map(\.name))
-        var idx = store.indicators.filter { $0.name.hasPrefix("缓存恢复自定义") }.count + 1
-        var name = "缓存恢复自定义\(idx)"
-        while existingNames.contains(name) {
-            idx += 1
-            name = "缓存恢复自定义\(idx)"
-        }
-        let ind = CustomIndicator(id: UUID(), name: name, formula: formula, scope: scope,
-                                  colorHex: "1E88E5", applicablePeriods: nil)
-        store.add(ind)
-        return ind.id
+        DebugLogger.shared.log("[重置内置指标] 已清空沙盒指标目录与自定义指标，并重建内置模板")
     }
 }

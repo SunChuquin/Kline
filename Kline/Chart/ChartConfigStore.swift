@@ -257,6 +257,15 @@ final class ChartConfigStore: ObservableObject {
     @Published private(set) var indicatorConfigRevision: Int = 0
     func bumpIndicatorConfigRevision() { indicatorConfigRevision &+= 1 }
 
+    /// 重置指标配置为默认（「重置内置指标」调用）：清空四周期主/副图选择与自定义激活，恢复非裸K
+    func resetIndicatorConfigToDefaults() {
+        mainIndicatorsByPeriod = [:]
+        activeCustomByPeriod = [:]
+        showBareK = false
+        subscriptByPeriod = [:]
+        bumpIndicatorConfigRevision()
+    }
+
     func indicatorSnapshot() -> IndicatorConfigSnapshot {
         var subs: [KlinePeriod: [SubChartSelection]] = [:]
         for p in KlinePeriod.allCases { subs[p] = subSelections(for: p) }

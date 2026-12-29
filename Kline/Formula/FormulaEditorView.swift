@@ -338,8 +338,8 @@ struct IndicatorEditSheet: View {
                             }
                         }
                         }
-                        // 适用范围（仅自定义指标）：全周期 or 单/多周期；选股公式不适用，隐藏
-                        if !isPicker {
+                        // 适用范围（仅自定义指标）：全周期 or 单/多周期；系统指标单份模板全周期共享，隐藏
+                        if !isPicker && !isSystemIndicator {
                         field("适用范围") {
                             HStack(spacing: 8) {
                                 styleChip("全周期", opt: "", selected: applicablePeriods == Set(KlinePeriod.allCases)) {
@@ -351,9 +351,7 @@ struct IndicatorEditSheet: View {
                                     }
                                 }
                             }
-                            Text(isSystemIndicator
-                                 ? "选择该指标修改生效的周期；不同周期各有一份独立参数副本，可单独编辑"
-                                 : "选择该指标可用的周期。不同周期各有一份独立参数副本（USER_<名称>.tdx），可单独编辑")
+                            Text("选择该指标可用的周期；分周期参数请用 PERIOD(周,月,季,年) 语法（只落地一份 USER_<名称>.tdx）")
                                 .font(.system(size: 10)).foregroundColor(AppColors.textTertiary)
                         }
                         }
@@ -666,7 +664,7 @@ struct FormulaTextView: UIViewRepresentable {
 // MARK: - 系统指标公式编辑器（复用 IndicatorEditSheet 的系统指标模式）
 
 /// 系统指标公式编辑容器：主图可切换指标，副图固定当前指标。
-/// 保存写回对该周期目录的 .tdx；「恢复编译时内容」仅系统指标可用。
+/// 保存写回沙盒单目录的 <id>.tdx（四周期共享，分周期参数用 PERIOD()）；「恢复编译时内容」仅系统指标可用。
 struct SystemIndicatorEditorContainer: View {
     let data: [KlineItem]
     /// true = 主图（可在所有 SCOPE=main 的 .tdx 指标间切换），false = 副图（固定 initialSubId）
@@ -736,20 +734,12 @@ struct SystemIndicatorEditorContainer: View {
                 displayName: id,
                 systemInitialFormula: SystemIndicatorStore.shared.template(for: id, period: period) ?? "",
                 canRestoreBuiltin: true,
-                onRestoreBuiltin: { periods in
-                    let targets = periods.isEmpty ? [period] : periods
-                    var ok = true
-                    for p in KlinePeriod.allCases where targets.contains(p) {
-                        if !SystemIndicatorStore.shared.restoreBuiltin(for: id, period: p) { ok = false }
-                    }
+                onRestoreBuiltin: { _ in
+                    let ok = SystemIndicatorStore.shared.restoreBuiltin(for: id)
                     return ok ? SystemIndicatorStore.shared.template(for: id, period: period) : nil
                 },
-                onSaveSystem: { template, periods in
-                    let targets = periods.isEmpty ? [period] : periods
-                    var ok = false
-                    for p in KlinePeriod.allCases where targets.contains(p) {
-                        if SystemIndicatorStore.shared.saveTemplate(template, for: id, period: p) { ok = true }
-                    }
+                onSaveSystem: { template, _ in
+                    let ok = SystemIndicatorStore.shared.saveTemplate(template, for: id)
                     if ok {
                         // 多周期模板变更后通知所有图表按新配置重载（含联动多图其它周期视图）
                         ChartConfigStore.shared.bumpIndicatorConfigRevision()

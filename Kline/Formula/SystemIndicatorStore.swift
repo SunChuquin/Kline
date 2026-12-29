@@ -3,10 +3,9 @@
 //  Kline
 //
 //  系统指标定义存储：内置公式模板随 App 打包（bundle/Indicators/*.tdx）。
-//  按周期分目录存储：Documents/indicator/<周期目录名>/*.tdx，每个周期目录内都有一份内置模板的
-//  独立克隆副本（目录名取数据库周期表英文名：weekly/monthly/quarterly/yearly）。
-//  这样不同周期即使选择同一指标，也能各自维护不同的指标参数（数据驱动：参数即 .tdx 模板内容）。
-//  每个周期的首启会用 bundle 内置模板初始化该周期目录；用户可通过文件 App 单独改某周期的 .tdx。
+//  单目录存储：Documents/indicator/*.tdx（四个周期共用同一份模板；分周期参数统一用 PERIOD() 语法表达）。
+//  模板头 `PERIODS=weekly,monthly`（仅自定义指标适用范围需要时写）控制该模板在哪些周期可见。
+//  首启/重置后用 bundle 内置模板补齐该目录；用户可通过文件 App 单独改某份 .tdx。
 //
 //  Created by 孙楚昆 on 2026/8/29.
 //
@@ -40,12 +39,14 @@ final class SystemIndicatorStore: ObservableObject {
     /// 已加载的定义：key = 周期目录名（weekly...），value = 该周期的 {指标 id: 定义}
     @Published var defs: [String: [String: SystemIndicatorDef]] = [:]
 
-    /// Documents 下某个周期的可写指标目录（Documents/indicator/<周期目录名>）
-    static func writableDir(for period: KlinePeriod) -> String {
+    /// Documents 下可写指标目录（单目录，四周期共用同一份模板）
+    static var writableDir: String {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("indicator", isDirectory: true)
-            .appendingPathComponent(period.folderName, isDirectory: true).path
+        return docs.appendingPathComponent("indicator", isDirectory: true).path
     }
+
+    /// 模板适用范围（由 USER_*.tdx 的 PERIODS= 头解析；缺省 = 全周期）
+    private var currentApplicability: [String: Set<KlinePeriod>] = [:]
 
     private let builtinSubdir = "Indicators"
     private let fileExt = "tdx"
@@ -104,41 +105,75 @@ final class SystemIndicatorStore: ObservableObject {
                                   formulaTemplate: template.joined(separator: "\n"))
     }
 
-    /// 为所有周期建立目录、同步内置模板并加载各自的定义。
-    /// 迁移策略：每个周期目录直接用 bundle 内置模板初始化（忽略旧的扁平 Documents/indicator 副本）。
+    /// 建立目录、同步内置模板并加载定义（单目录：四周期共用同一份 .tdx，按 PERIODS= 过滤可见周期）。
     private func loadAllPeriods() {
         let fm = FileManager.default
-        var result: [String: [String: SystemIndicatorDef]] = [:]
-        // 校准输入收集（纯追加，不影响解析行为）：本轮实际解析过的 .tdx 原文，按周期组织
-        var calibContents: [String: [(id: String, content: String)]] = [:]
-        for period in KlinePeriod.allCases {
-            let dir = Self.writableDir(for: period)
-            if !fm.fileExists(atPath: dir) {
-                try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            }
-            // 每次加载都同步 bundle 中该周期目录尚缺的模板：新增的 .tdx 也会被复制进来；
-            // copyBuiltin 只复制不存在的文件，已存在的用户修改副本不会被覆盖。
-            copyBuiltin(to: dir)
-            var section: [String: SystemIndicatorDef] = [:]
-            if let files = try? fm.contentsOfDirectory(atPath: dir) {
-                for f in files where f.hasSuffix(".\(fileExt)") {
-                    let id = (f as NSString).deletingPathExtension
-                    let path = dir + "/" + f
-                    let content = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
-                    calibContents[period.folderName, default: []].append((id: id, content: content))
-                    if let def = parse(content: content, id: id) {
-                        section[id] = def
-                    }
-                }
-            }
-            result[period.folderName] = section
+        let dir = Self.writableDir
+        if !fm.fileExists(atPath: dir) {
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
-        defs = result
-        // 触发点：本轮加载完成后异步派发权威校准（不阻塞、不等待；reloadAllPeriods 经由本函数同样覆盖）
-        calibrateWithPythonIfNeeded(calibContents)
+        // 每次加载都同步 bundle 中尚缺的内置模板（只复制不存在的文件，保留用户修改副本）
+        copyBuiltin(to: dir)
+        let scanned = scanDefinitions()
+        defs = scanned.byPeriod
+        currentApplicability = scanned.applicability
+        calibrateWithPythonIfNeeded(scanned.items)
     }
 
-    /// 复制内置模板到指定周期目录（缺失则补齐，保留用户改动）
+    /// 重新扫描单目录并重建各周期定义（不触发 Python 校准）
+    private func reloadDefinitionsFromDisk() {
+        let scanned = scanDefinitions()
+        defs = scanned.byPeriod
+        currentApplicability = scanned.applicability
+    }
+
+    /// 扫描单目录：解析全部 .tdx + PERIODS 适用范围 → 各周期定义表
+    private func scanDefinitions() -> (byPeriod: [String: [String: SystemIndicatorDef]],
+                                       applicability: [String: Set<KlinePeriod>],
+                                       items: [(id: String, content: String)]) {
+        let fm = FileManager.default
+        let dir = Self.writableDir
+        var base: [String: SystemIndicatorDef] = [:]
+        var applicability: [String: Set<KlinePeriod>] = [:]
+        var items: [(id: String, content: String)] = []
+        if let files = try? fm.contentsOfDirectory(atPath: dir) {
+            for f in files.sorted() where f.hasSuffix(".\(fileExt)") {
+                let id = (f as NSString).deletingPathExtension
+                let path = dir + "/" + f
+                let content = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+                items.append((id: id, content: content))
+                guard let def = parse(content: content, id: id) else { continue }
+                base[id] = def
+                applicability[id] = Self.parseApplicability(content) ?? Set(KlinePeriod.allCases)
+            }
+        }
+        var byPeriod: [String: [String: SystemIndicatorDef]] = [:]
+        for period in KlinePeriod.allCases {
+            byPeriod[period.folderName] = base.filter { applicability[$0.key]?.contains(period) ?? true }
+        }
+        return (byPeriod, applicability, items)
+    }
+
+    /// 解析模板头 `PERIODS=weekly,monthly`（支持 folderName 或周期 rawValue；缺省/all = 全周期）
+    private static func parseApplicability(_ content: String) -> Set<KlinePeriod>? {
+        for raw in content.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("PERIODS=") else { continue }
+            let val = String(line.dropFirst(8)).trimmingCharacters(in: .whitespaces)
+            if val.isEmpty || val.lowercased() == "all" || val == "全周期" { return Set(KlinePeriod.allCases) }
+            var set = Set<KlinePeriod>()
+            for token in val.split(separator: ",") {
+                let t = String(token).trimmingCharacters(in: .whitespaces)
+                if let p = KlinePeriod.allCases.first(where: { $0.folderName == t.lowercased() || $0.rawValue == t }) {
+                    set.insert(p)
+                }
+            }
+            return set.isEmpty ? nil : set
+        }
+        return nil
+    }
+
+    /// 复制内置模板到指标目录（缺失则补齐，保留用户改动）
     private func copyBuiltin(to dir: String) {
         let fm = FileManager.default
         // 兼容两种打包方式：打包进 Indicators/ 子目录，或按通配符扁平化到 bundle 根目录
@@ -211,34 +246,34 @@ final class SystemIndicatorStore: ObservableObject {
             }
     }
 
-    /// 把新公式模板写回该周期的 Documents/indicator/<周期目录>/<id>.tdx，并重载。
+    /// 把新公式模板写回沙盒单目录的 <id>.tdx，并重载定义。
     /// COORD 行原样保留（否则公式编辑保存会丢失坐标值显隐配置）。
     @discardableResult
-    func saveTemplate(_ template: String, for id: String, period: KlinePeriod) -> Bool {
-        guard let def = defs(for: period)[id] else { return false }
+    func saveTemplate(_ template: String, for id: String) -> Bool {
+        guard let def = anyDef(for: id) else { return false }
         let scopeStr = def.scope == .main ? "main" : "sub"
         let groupLine = def.group.isEmpty ? "" : "GROUP=\(def.group)\n"
         let coordLine = def.coord.map { "COORD=\($0)\n" } ?? ""
         let content = "KIND=TECH\nNAME=\(def.name)\nSCOPE=\(scopeStr)\n\(groupLine)\(coordLine)FORMULA:\n\(template)"
         if IndicatorDraftGate.suppressPersistence {
-            return applyDraftContent(content, for: id, period: period)
+            return applyDraftContent(content, for: id)
         }
-        return write(content, for: id, period: period)
+        return write(content, for: id)
     }
 
-    /// 恢复该指标在该周期的「编译时内容」：把内置打包模板复制回该周期目录的 .tdx，并重载。
+    /// 恢复该指标的「编译时内容」：把内置打包模板复制回沙盒单目录并重载。
     @discardableResult
-    func restoreBuiltin(for id: String, period: KlinePeriod) -> Bool {
+    func restoreBuiltin(for id: String) -> Bool {
         guard let content = builtinContent(for: id) else { return false }
         if IndicatorDraftGate.suppressPersistence {
-            return applyDraftContent(content, for: id, period: period)
+            return applyDraftContent(content, for: id)
         }
-        return write(content, for: id, period: period)
+        return write(content, for: id)
     }
 
-    /// 重置该周期所有内置指标为「编译时内容」：把 bundle 内每个内置 .tdx 覆盖写回该周期目录。
+    /// 重置全部内置指标为「编译时内容」：把 bundle 内每个内置 .tdx 覆盖写回单目录。
     @discardableResult
-    func restoreAllBuiltin(period: KlinePeriod) -> Bool {
+    func restoreAllBuiltin() -> Bool {
         var urls = Bundle.main.urls(forResourcesWithExtension: fileExt, subdirectory: builtinSubdir) ?? []
         if urls.isEmpty { urls = Bundle.main.urls(forResourcesWithExtension: fileExt, subdirectory: nil) ?? [] }
         var ok = true
@@ -246,21 +281,20 @@ final class SystemIndicatorStore: ObservableObject {
             guard let content = try? String(contentsOf: src, encoding: .utf8) else { ok = false; continue }
             let id = src.deletingPathExtension().lastPathComponent
             if IndicatorDraftGate.suppressPersistence {
-                if !applyDraftContent(content, for: id, period: period) { ok = false }
-            } else if !write(content, for: id, period: period) {
+                if !applyDraftContent(content, for: id) { ok = false }
+            } else if !write(content, for: id) {
                 ok = false
             }
         }
         return ok
     }
 
-    /// 按指标缓存配置恢复某周期若干内置指标的公式模板（含参数，保留原 KIND/NAME/SCOPE/GROUP/COORD）。
-    /// 目标指标在当前周期定义缺失时，回退从 bundle 内置模板解析元信息后写回。
+    /// 按指标缓存配置恢复若干指标公式模板（写单目录；保留原 KIND/NAME/SCOPE/GROUP/COORD）。
     @discardableResult
-    func restoreTemplates(_ templates: [String: String], for period: KlinePeriod) -> Bool {
+    func restoreTemplates(_ templates: [String: String]) -> Bool {
         var ok = true
         for (id, formula) in templates {
-            let def = defs(for: period)[id]
+            let def = anyDef(for: id)
                 ?? builtinContent(for: id).flatMap { parse(content: $0, id: id) }
             guard let def else { ok = false; continue }
             let scopeStr = def.scope == .main ? "main" : "sub"
@@ -268,17 +302,37 @@ final class SystemIndicatorStore: ObservableObject {
             let coordLine = def.coord.map { "COORD=\($0)\n" } ?? ""
             let content = "KIND=TECH\nNAME=\(def.name)\nSCOPE=\(scopeStr)\n\(groupLine)\(coordLine)FORMULA:\n\(formula)"
             if IndicatorDraftGate.suppressPersistence {
-                if !applyDraftContent(content, for: id, period: period) { ok = false }
-            } else if !write(content, for: id, period: period) {
+                if !applyDraftContent(content, for: id) { ok = false }
+            } else if !write(content, for: id) {
                 ok = false
             }
         }
         return ok
     }
 
+    /// 彻底重置：删除沙盒指标目录（含旧周期子目录与自定义 USER 文件）→ 清空自定义指标 →
+    /// 从 bundle 内置模板重建单目录（与重启后的首启重建同一机制）
+    @discardableResult
+    func resetAllTemplatesAndCustomIndicators() -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: Self.writableDir) {
+            try? fm.removeItem(atPath: Self.writableDir)
+        }
+        CustomIndicatorStore.shared.clearAll()
+        loadAllPeriods()
+        return !(defs(for: .weekly).isEmpty)
+    }
+
+    private func anyDef(for id: String) -> SystemIndicatorDef? {
+        for period in KlinePeriod.allCases {
+            if let def = defs(for: period)[id] { return def }
+        }
+        return nil
+    }
+
     // MARK: - 指标试算草稿（内存试算，不写 .tdx 磁盘文件）
 
-    /// 草稿期间改过的模板：key = "\(folderName)/\(id)"，value = 完整 .tdx 原文
+    /// 草稿期间改过的模板：key = 指标 id，value = 完整 .tdx 原文
     private var draftDirtyTemplates: [String: String] = [:]
 
     func beginDraft() {
@@ -286,43 +340,44 @@ final class SystemIndicatorStore: ObservableObject {
     }
 
     /// 草稿态写入：只改内存 defs + 记录脏模板，不落盘
-    private func applyDraftContent(_ content: String, for id: String, period: KlinePeriod) -> Bool {
+    private func applyDraftContent(_ content: String, for id: String) -> Bool {
         guard let def = parse(content: content, id: id) else { return false }
+        let periods = Self.parseApplicability(content) ?? Set(KlinePeriod.allCases)
+        currentApplicability[id] = periods
         var all = defs
-        var section = all[period.folderName] ?? [:]
-        section[id] = def
-        all[period.folderName] = section
+        for period in KlinePeriod.allCases where periods.contains(period) {
+            var section = all[period.folderName] ?? [:]
+            section[id] = def
+            all[period.folderName] = section
+        }
         defs = all
-        draftDirtyTemplates["\(period.folderName)/\(id)"] = content
+        draftDirtyTemplates[id] = content
         return true
     }
 
     /// 取消草稿：丢弃内存改动，从磁盘重新加载（草稿期间磁盘未被修改）
     func discardDraft() {
         draftDirtyTemplates.removeAll()
-        reloadAllPeriods()
+        loadAllPeriods()
     }
 
-    /// 提交草稿：把脏模板写回各周期 .tdx 后再整体重载
+    /// 提交草稿：把脏模板写回沙盒单目录后再整体重载
     func commitDraft() {
         guard !draftDirtyTemplates.isEmpty else { reloadAllPeriods(); return }
         let fm = FileManager.default
-        for (key, content) in draftDirtyTemplates {
-            let parts = key.split(separator: "/", maxSplits: 1).map(String.init)
-            guard parts.count == 2,
-                  let period = KlinePeriod.allCases.first(where: { $0.folderName == parts[0] }) else { continue }
-            let dir = Self.writableDir(for: period)
-            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            try? content.write(toFile: dir + "/\(parts[1]).tdx", atomically: true, encoding: .utf8)
+        let dir = Self.writableDir
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        for (id, content) in draftDirtyTemplates {
+            try? content.write(toFile: dir + "/\(id).tdx", atomically: true, encoding: .utf8)
         }
         draftDirtyTemplates.removeAll()
         reloadAllPeriods()
     }
 
-    /// 写入某周期目录的 .tdx 并重载该周期定义
-    private func write(_ content: String, for id: String, period: KlinePeriod) -> Bool {
+    /// 写入沙盒单目录的 .tdx 并重载定义
+    private func write(_ content: String, for id: String) -> Bool {
         let fm = FileManager.default
-        let dir = Self.writableDir(for: period)
+        let dir = Self.writableDir
         try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let path = dir + "/\(id).tdx"
         do {
@@ -330,28 +385,8 @@ final class SystemIndicatorStore: ObservableObject {
         } catch {
             return false
         }
-        reload(period: period)
-        return defs(for: period)[id] != nil
-    }
-
-    /// 重新加载单个周期的定义
-    private func reload(period: KlinePeriod) {
-        let fm = FileManager.default
-        let dir = Self.writableDir(for: period)
-        var section: [String: SystemIndicatorDef] = [:]
-        if let files = try? fm.contentsOfDirectory(atPath: dir) {
-            for f in files where f.hasSuffix(".\(fileExt)") {
-                let id = (f as NSString).deletingPathExtension
-                let path = dir + "/" + f
-                let content = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
-                if let def = parse(content: content, id: id) {
-                    section[id] = def
-                }
-            }
-        }
-        var all = defs
-        all[period.folderName] = section
-        defs = all
+        reloadDefinitionsFromDisk()
+        return anyDef(for: id) != nil
     }
 
     // MARK: - Python 后台权威校准（候选 1：指标模板解析）
@@ -360,11 +395,12 @@ final class SystemIndicatorStore: ObservableObject {
     private let calibrateLock = NSLock()
     private var calibrateInFlight = false
 
-    /// 后台权威校准：把本轮 Swift 解析过的 .tdx 原文交给 Python（template_parse.py）对拍并修正 defs。
+    /// 后台权威校准：把本轮 Swift 解析过的 .tdx 原文（单目录，每文件一条）交给 Python（template_parse.py）对拍并修正 defs。
     /// - 同步路径零依赖：仅异步派发；isReady 为纯只读检查，引擎未就绪（如首帧）静默跳过，绝不触发引擎初始化；
-    /// - 输入条目顺序与 keys 平行数组一致，脚本契约保证输出顺序与输入一致，按索引对齐回周期；
+    /// - 输入条目顺序与 keys 平行数组一致，脚本契约保证输出顺序与输入一致；
     /// - 失败（超时/脚本错误/解码失败）只记日志，defs 保持 Swift 解析结果持续服务。
-    private func calibrateWithPythonIfNeeded(_ contents: [String: [(id: String, content: String)]]) {
+    private func calibrateWithPythonIfNeeded(_ contents: [(id: String, content: String)]) {
+        guard !contents.isEmpty else { return }
         calibrateLock.lock()
         if calibrateInFlight {
             calibrateLock.unlock()
@@ -383,14 +419,8 @@ final class SystemIndicatorStore: ObservableObject {
                 self.calibrateLock.unlock()
                 return
             }
-            var items: [[String: Any]] = []
-            var keys: [(period: String, id: String)] = []
-            for (period, list) in contents {
-                for entry in list {
-                    items.append(["id": entry.id, "content": entry.content])
-                    keys.append((period: period, id: entry.id))
-                }
-            }
+            let items: [[String: Any]] = contents.map { ["id": $0.id, "content": $0.content] }
+            let keys: [String] = contents.map { $0.id }
             let t0 = CFAbsoluteTimeGetCurrent()
             KlinePythonBridge.shared.call(script: "template_parse", input: ["items": items], timeout: 5.0) { [weak self] r in
                 guard let self else { return }
@@ -417,7 +447,7 @@ final class SystemIndicatorStore: ObservableObject {
 
     /// 把 Python 校准结果对拍进 defs（必须在主线程执行）：以 Python accepted 结果为权威
     private func applyTemplateCalibration(result: Result<Data, PyBridgeError>,
-                                          keys: [(period: String, id: String)],
+                                          keys: [String],
                                           inputCount: Int,
                                           elapsed: TimeInterval) {
         let data: Data
@@ -448,16 +478,18 @@ final class SystemIndicatorStore: ObservableObject {
         var diffCount = 0
         var details: [String] = []
         for (i, e) in entries.enumerated() {
-            let period = keys[i].period
-            let id = keys[i].id
-            guard all[period] != nil else { continue }
+            let id = keys[i]
+            let periods = currentApplicability[id] ?? Set(KlinePeriod.allCases)
             let accepted = (e["accepted"] as? Bool) ?? false
-            let existing = all[period]?[id]
+            var existing: SystemIndicatorDef? = nil
+            for p in periods {
+                if let def = all[p.folderName]?[id] { existing = def; break }
+            }
             if accepted {
                 guard let name = e["name"] as? String,
                       let scopeStr = e["scope"] as? String,
                       let template = e["formulaTemplate"] as? String else {
-                    details.append("[\(period)] \(id)：Python 条目字段缺失（防御跳过，不做变更）")
+                    details.append("\(id)：Python 条目字段缺失（防御跳过，不做变更）")
                     continue
                 }
                 let group = e["group"] as? String ?? ""
@@ -466,9 +498,10 @@ final class SystemIndicatorStore: ObservableObject {
                 guard let def = existing else {
                     // Swift parse 返回 nil（拒载）而 Python 通过 → 补挂定义
                     diffCount += 1
-                    all[period]?[id] = SystemIndicatorDef(id: id, name: name, scope: scope, group: group,
-                                                          coord: coord, formulaTemplate: template)
-                    details.append("[\(period)] \(id)：Swift 无此定义而 Python 通过 → 新增")
+                    let newDef = SystemIndicatorDef(id: id, name: name, scope: scope, group: group,
+                                                    coord: coord, formulaTemplate: template)
+                    for p in periods { all[p.folderName]?[id] = newDef }
+                    details.append("\(id)：Swift 无此定义而 Python 通过 → 新增")
                     continue
                 }
                 var fieldDiffs: [String] = []
@@ -481,15 +514,16 @@ final class SystemIndicatorStore: ObservableObject {
                 }
                 if !fieldDiffs.isEmpty {
                     diffCount += 1
-                    all[period]?[id] = SystemIndicatorDef(id: def.id, name: name, scope: scope, group: group,
-                                                          coord: coord, formulaTemplate: template)
-                    details.append("[\(period)] \(id)：\(fieldDiffs.joined(separator: "；"))")
+                    let newDef = SystemIndicatorDef(id: def.id, name: name, scope: scope, group: group,
+                                                    coord: coord, formulaTemplate: template)
+                    for p in periods { all[p.folderName]?[id] = newDef }
+                    details.append("\(id)：\(fieldDiffs.joined(separator: "；"))")
                 }
             } else if existing != nil {
                 // Python 拒载而 Swift defs 中存在 → 移除
                 diffCount += 1
-                all[period]?.removeValue(forKey: id)
-                details.append("[\(period)] \(id)：Python 拒载而 Swift 存在 → 移除")
+                for p in KlinePeriod.allCases { all[p.folderName]?.removeValue(forKey: id) }
+                details.append("\(id)：Python 拒载而 Swift 存在 → 移除")
             }
         }
         if diffCount > 0 { defs = all }
