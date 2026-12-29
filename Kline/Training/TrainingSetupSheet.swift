@@ -586,8 +586,8 @@ struct TrainingSetupSheet: View {
                   let upper = TrainingDateMath.maxDate(of: meta), lower <= upper else { continue }
             for _ in 0..<2 {
                 guard let day = randomDate(lower: lower, upper: upper) else { continue }
-                guard let close = TrainingSessionController.shared.anchorClose(meta: meta,
-                                                                              startDate: TrainingDateMath.int(from: day)) else { continue }
+                guard let close = await TrainingSessionController.shared.anchorClose(meta: meta,
+                                                                                    startDate: TrainingDateMath.int(from: day)) else { continue }
                 let need = try await TrainAccountRule.minCapital(price: close, lotSize: lot)
                 guard capital >= need else { continue }
                 return (meta, day)
@@ -641,7 +641,7 @@ struct TrainingSetupSheet: View {
             }
             // 预检：起始日收盘价至少买得起 2 手，否则弹窗要求重新选择标的
             let startInt = TrainingDateMath.int(from: date)
-            guard let close = TrainingSessionController.shared.anchorClose(meta: meta, startDate: startInt),
+            guard let close = await TrainingSessionController.shared.anchorClose(meta: meta, startDate: startInt),
                   close > 0 else {
                 errorText = "该标的暂无行情数据，无法开始训练"
                 return
@@ -661,9 +661,9 @@ struct TrainingSetupSheet: View {
                 showReselectAlert = true
                 return
             }
-            if TrainingSessionController.shared.begin(meta: meta, startDate: startInt,
-                                                      accountType: .fixedAmount, capital: capitalValue,
-                                                      tradeMode: tradeMode) {
+            if await TrainingSessionController.shared.begin(meta: meta, startDate: startInt,
+                                                            accountType: .fixedAmount, capital: capitalValue,
+                                                            tradeMode: tradeMode) {
                 isPresented = false
             } else {
                 errorText = "该标的暂无行情数据，无法开始训练"
@@ -672,9 +672,9 @@ struct TrainingSetupSheet: View {
         }
 
         // 百分比账户：不校验资金
-        if TrainingSessionController.shared.begin(meta: meta, startDate: TrainingDateMath.int(from: date),
-                                                  accountType: .percent,
-                                                  tradeMode: tradeMode) {
+        if await TrainingSessionController.shared.begin(meta: meta, startDate: TrainingDateMath.int(from: date),
+                                                        accountType: .percent,
+                                                        tradeMode: tradeMode) {
             isPresented = false
         } else {
             errorText = "该标的暂无行情数据，无法开始训练"

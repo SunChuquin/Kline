@@ -259,9 +259,9 @@ final class TrainingSessionController: ObservableObject {
 
         if accountType == .fixedAmount, capital > 0 {
             if let picked = await pickAffordableBlind(from: pool, capital: capital, cutoff: cutoff) {
-                if begin(meta: picked.meta, startDate: TrainingDateMath.int(from: picked.date),
-                         accountType: .fixedAmount, capital: capital,
-                         tradeMode: tradeMode, blind: true) {
+                if await begin(meta: picked.meta, startDate: TrainingDateMath.int(from: picked.date),
+                               accountType: .fixedAmount, capital: capital,
+                               tradeMode: tradeMode, blind: true) {
                     DebugLogger.shared.log("[Training] 双盲训练启动成功（金额账户）metaID=\(picked.meta.id) start=\(TrainingDateMath.int(from: picked.date))")
                     return true
                 }
@@ -275,8 +275,8 @@ final class TrainingSessionController: ObservableObject {
                   let upper = TrainingDateMath.maxDate(of: meta, cutoff: cutoff),
                   let date = TrainingDateMath.randomDate(lower: lower, upper: upper) else { continue }
             let start = TrainingDateMath.int(from: date)
-            if begin(meta: meta, startDate: start,
-                     accountType: .percent, tradeMode: tradeMode, blind: true) {
+            if await begin(meta: meta, startDate: start,
+                           accountType: .percent, tradeMode: tradeMode, blind: true) {
                 DebugLogger.shared.log("[Training] 双盲训练启动成功 metaID=\(meta.id) start=\(start) cutoff=\(cutoff ?? 0)")
                 return true
             }
@@ -294,7 +294,7 @@ final class TrainingSessionController: ObservableObject {
                   let upper = TrainingDateMath.maxDate(of: meta, cutoff: cutoff), lower <= upper else { continue }
             for _ in 0..<2 {
                 guard let day = TrainingDateMath.randomDate(lower: lower, upper: upper),
-                      let close = anchorClose(meta: meta, startDate: TrainingDateMath.int(from: day)),
+                      let close = await anchorClose(meta: meta, startDate: TrainingDateMath.int(from: day)),
                       close > 0 else { continue }
                 let need: Double
                 do {
@@ -319,9 +319,9 @@ final class TrainingSessionController: ObservableObject {
                accountType: TrainAccountType = .percent,
                capital: Double = TrainAccountRule.defaultCapital,
                tradeMode: TrainTradeMode = .sameDayClose,
-               blind: Bool = false) -> Bool {
-        // 查询量很小（单只标的），允许同步调用
-        let raw = DatabaseManager.shared.fetchWeeklyData(metaId: meta.id)  // date 降序
+               blind: Bool = false) async -> Bool {
+        // 周线查询放到后台线程，避免主线程 dbQueue.sync
+        let raw = await DatabaseManager.shared.fetchWeeklyDataAsync(metaId: meta.id)  // date 降序
         let sorted = raw.sorted { $0.date < $1.date }                      // 升序
         guard let last = sorted.last else { return false }                 // 无行情 → 不改变状态
 
@@ -611,8 +611,8 @@ final class TrainingSessionController: ObservableObject {
 
     /// 预检用：某标的在 startDate（吸附到「date ≤ startDate 的最后一根」）的收盘价。
     /// 只读查询，不改动任何会话状态；供设置窗「金额账户至少能买两手」校验与随机抽取筛选使用。
-    func anchorClose(meta: MetaItem, startDate: Int) -> Double? {
-        let sorted = DatabaseManager.shared.fetchWeeklyData(metaId: meta.id).sorted { $0.date < $1.date }
+    func anchorClose(meta: MetaItem, startDate: Int) async -> Double? {
+        let sorted = await DatabaseManager.shared.fetchWeeklyDataAsync(metaId: meta.id).sorted { $0.date < $1.date }
         return sorted.last(where: { $0.date <= startDate })?.close
     }
 

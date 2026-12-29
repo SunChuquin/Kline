@@ -572,9 +572,22 @@ class DatabaseManager: ObservableObject {
         return results
     }
 
+    /// 内存检索（基于已加载的 metaList；与 SQL `name LIKE %kw% OR code LIKE %kw%` 等价语义），
+    /// 不再走 dbQueue.sync，避免主线程搜索被主库串行队列阻塞。
     func searchMeta(keyword: String) -> [MetaItem] {
-        dbQueue.sync {
-            performSearch(keyword: keyword)
+        let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !kw.isEmpty else { return metaList }
+        return metaList
+            .filter { $0.name.localizedCaseInsensitiveContains(kw) || $0.code.localizedCaseInsensitiveContains(kw) }
+            .sorted { $0.id < $1.id }
+    }
+
+    /// 后台线程查询某标的周线（仅供 async 流程使用，避免在主线程 dbQueue.sync）
+    func fetchWeeklyDataAsync(metaId: Int) async -> [KlineItem] {
+        await withCheckedContinuation { (cont: CheckedContinuation<[KlineItem], Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: self.fetchWeeklyData(metaId: metaId))
+            }
         }
     }
 
@@ -607,10 +620,11 @@ class DatabaseManager: ObservableObject {
         let engineRequests: [(metaID: Int, limit: Int?)] = requests.map {
             ($0.metaID, Swift.max(1, $0.limit))
         }
-        let rowsByMeta = dbQueue.sync {
-            Self.mainRowsViaEngineBatch(dbPath: Self.writableDBPath, table: table,
-                                        requests: engineRequests, maxDate: cutoff, priority: priority)
-        }
+        // 引擎按批读走独立只读 SQLite 连接，不需要占 dbQueue；避免长 Python 调用把主库串行队列锁住，
+        // 拖慢其它读/同步路径（此前 dbQueue.sync 包住 Python 调用，整段期间 dbQueue 不释放）。
+        let rowsByMeta = Self.mainRowsViaEngineBatch(dbPath: Self.writableDBPath, table: table,
+                                                     requests: engineRequests, maxDate: cutoff,
+                                                     priority: priority)
         var out: [Int: [KlineItem]] = [:]
         out.reserveCapacity(requests.count)
         for r in requests {
@@ -653,12 +667,9 @@ class DatabaseManager: ObservableObject {
     }
 
     func searchMetaAsync(keyword: String, completion: @escaping ([MetaItem]) -> Void) {
-        dbQueue.async { [weak self] in
-            guard let self = self else { return }
-            let results = self.performSearch(keyword: keyword)
-            DispatchQueue.main.async {
-                completion(results)
-            }
+        let results = self.searchMeta(keyword: keyword)
+        DispatchQueue.main.async {
+            completion(results)
         }
     }
 
