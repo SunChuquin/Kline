@@ -33,16 +33,23 @@ nonisolated final class DebugLogger: @unchecked Sendable {
     static let fileLoggingEnabledKey = "kline.debug.fileLoggingEnabled"
 
     /// 是否开启调试日志写入（默认关闭；任意线程可安全读取）
-    static var isFileLoggingEnabled: Bool {
+    /// 热路径缓存：关闭时不读 UserDefaults，仅一次静态 Bool 读取（开关变化统一走 setFileLoggingEnabled）
+    nonisolated(unsafe) private static var cachedFileLoggingEnabled: Bool =
         UserDefaults.standard.bool(forKey: fileLoggingEnabledKey)
+    static var isFileLoggingEnabled: Bool {
+        cachedFileLoggingEnabled
     }
 
     /// 持久化写入开关（供配置界面调用）；由关→开时补一条开启记录，便于确认已生效
     static func setFileLoggingEnabled(_ enabled: Bool) {
-        let wasEnabled = isFileLoggingEnabled
+        let wasEnabled = cachedFileLoggingEnabled
+        cachedFileLoggingEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: fileLoggingEnabledKey)
         if enabled && !wasEnabled {
             shared.log("== 调试日志写入已开启 ==")
+        } else if !enabled && wasEnabled {
+            // 关闭文件日志时释放常驻句柄（不阻塞调用线程）
+            shared.queue.async { shared.closeHandle() }
         }
     }
 
@@ -51,6 +58,10 @@ nonisolated final class DebugLogger: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.sunck.Kline.debuglog")
     private let logURL: URL
+    /// 常驻追加句柄（仅 queue 上访问）：避免每行 open/seek/write/close
+    private var fileHandle: FileHandle?
+    /// 当前文件估算字节数（仅 queue 上访问）：替代每行 attributesOfItem stat
+    private var currentSize: Int?
 
     private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -63,20 +74,37 @@ nonisolated final class DebugLogger: @unchecked Sendable {
         guard Self.isFileLoggingEnabled else { return }
         queue.sync { [self] in
             let line = Self.timestamp() + " " + message + "\n"
-            do {
-                let data = Data(line.utf8)
-                let handle = try FileHandle(forWritingTo: logURL)
-                defer { try? handle.close() }
-                handle.seekToEndOfFile()
-                handle.write(data)
-            } catch {
-                // 文件不存在等：直接创建/覆盖
-                try? Data(line.utf8).write(to: logURL, options: .atomic)
+            let data = Data(line.utf8)
+            if let h = ensureHandle() {
+                h.write(data)
+                currentSize = (currentSize ?? 0) + data.count
+                trimIfNeeded()
+            } else {
+                try? data.write(to: logURL, options: .atomic)
+                currentSize = data.count
             }
-            trimIfNeeded()
         }
         // 同时 os_log 输出（Xcode Console / Console.app 可见，不受 devicectl 限制）
         Self.oslogger.debug("\(message, privacy: .public)")
+    }
+
+    /// 获取/打开常驻追加句柄（仅 queue 上调用）
+    private func ensureHandle() -> FileHandle? {
+        if let h = fileHandle { return h }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: logURL.path) {
+            fm.createFile(atPath: logURL.path, contents: nil)
+        }
+        guard let h = try? FileHandle(forWritingTo: logURL) else { return nil }
+        h.seekToEndOfFile()
+        currentSize = Int(h.offsetInFile)
+        fileHandle = h
+        return h
+    }
+
+    private func closeHandle() {
+        try? fileHandle?.close()
+        fileHandle = nil
     }
 
     /// os_log Logger：Xcode Console / Console.app 可见，过滤 subsystem="com.sunck.Kline"
@@ -86,7 +114,9 @@ nonisolated final class DebugLogger: @unchecked Sendable {
     func clear() {
         guard Self.isFileLoggingEnabled else { return }
         queue.async { [self] in
+            closeHandle()
             try? Data().write(to: logURL, options: .atomic)
+            currentSize = 0
         }
     }
 
@@ -96,6 +126,8 @@ nonisolated final class DebugLogger: @unchecked Sendable {
     func rollOnLaunch() {
         guard Self.isFileLoggingEnabled else { return }
         queue.sync { [self] in
+            closeHandle()
+            currentSize = nil
             guard FileManager.default.fileExists(atPath: logURL.path) else { return }
             let prev = logURL.deletingLastPathComponent().appendingPathComponent("debug_log.prev.txt")
             if FileManager.default.fileExists(atPath: prev.path) {
@@ -105,18 +137,25 @@ nonisolated final class DebugLogger: @unchecked Sendable {
         }
     }
 
-    /// 超过上限时截断，避免日志无限增长
+    /// 超过上限时截断，避免日志无限增长（按累计字节数判断，不再每行 stat）
     private func trimIfNeeded() {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path)
-        let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-        guard size > maxBytes else { return }
-        try? Data(("=== 日志超限已截断 ===\n").utf8).write(to: logURL, options: .atomic)
+        guard (currentSize ?? 0) > maxBytes else { return }
+        closeHandle()
+        let reset = Data(("=== 日志超限已截断 ===\n").utf8)
+        try? reset.write(to: logURL, options: .atomic)
+        currentSize = reset.count
     }
 
-    private static func timestamp() -> String {
+    /// 复用的时间格式化器（仅 queue 串行访问）
+    private static let timestampFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        return f.string(from: Date())
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f
+    }()
+
+    private static func timestamp() -> String {
+        timestampFormatter.string(from: Date())
     }
 }
 
