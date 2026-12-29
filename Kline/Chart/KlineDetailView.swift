@@ -2863,16 +2863,14 @@ struct KlineDetailView: View {
         // 后台串行加载并预计算指标（全量历史），避免阻塞主线程。
         // 周/月/季/年线表可能不存在，不存在时对应查询返回空、series 为 nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let weekly = databaseManager.fetchWeeklyData(metaId: item.id)
-            let monthly = databaseManager.fetchMonthlyData(metaId: item.id)
-            let quarterly = databaseManager.fetchquarterlyData(metaId: item.id)
-            let yearly = databaseManager.fetchYearlyData(metaId: item.id)
+            // 四张周期表在同一个 dbQueue.sync 内取齐（首次打开少 3 次主库队列往返）
+            let all = databaseManager.fetchAllPeriodTables(metaId: item.id)
 
             DispatchQueue.main.async {
-                self.weeklySeries = weekly.isEmpty ? nil : ChartSeries(data: weekly)
-                self.monthlySeries = monthly.isEmpty ? nil : ChartSeries(data: monthly)
-                self.quarterlySeries = quarterly.isEmpty ? nil : ChartSeries(data: quarterly)
-                self.yearlySeries = yearly.isEmpty ? nil : ChartSeries(data: yearly)
+                self.weeklySeries = all.weekly.isEmpty ? nil : ChartSeries(data: all.weekly)
+                self.monthlySeries = all.monthly.isEmpty ? nil : ChartSeries(data: all.monthly)
+                self.quarterlySeries = all.quarterly.isEmpty ? nil : ChartSeries(data: all.quarterly)
+                self.yearlySeries = all.yearly.isEmpty ? nil : ChartSeries(data: all.yearly)
                 self.isLoading = false
             }
         }

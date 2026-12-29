@@ -515,6 +515,20 @@ class DatabaseManager: ObservableObject {
         fetchPeriodTable(metaId: metaId, table: "yearly")
     }
 
+    /// 一次 dbQueue.sync 取齐四张周期表（首开 K 线详情页把 4 次队列切换/等待合并成 1 次）
+    func fetchAllPeriodTables(metaId: Int) -> (weekly: [KlineItem], monthly: [KlineItem],
+                                               quarterly: [KlineItem], yearly: [KlineItem]) {
+        dbQueue.sync {
+            guard let db = db else { return ([], [], [], []) }
+            return (
+                runBarsQuery(db: db, table: "weekly", metaId: metaId, limit: nil),
+                runBarsQuery(db: db, table: "monthly", metaId: metaId, limit: nil),
+                runBarsQuery(db: db, table: "quarterly", metaId: metaId, limit: nil),
+                runBarsQuery(db: db, table: "yearly", metaId: metaId, limit: nil)
+            )
+        }
+    }
+
     /// 按周期读取指定标的的全量数据（联动多视图每个视图可独立(标的,周期)）
     func fetchBars(metaId: Int, period: KlinePeriod) -> [KlineItem] {
         switch period {

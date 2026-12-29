@@ -164,10 +164,13 @@ struct ContentView: View {
             // App 启动即实例化行情行缓存，触发行情数值预热（无需等行情页首次打开）
             _ = MarketRowCache.shared
             MarketRowCache.shared.prewarmMarketData()
+            // 主库若已就绪，立即趁启动进度条阶段后台预热指标磁盘缓存/模板定义
+            if DatabaseManager.shared.isLoaded { KlineApp.StartupIndicatorPrewarm.start() }
         }
         .onReceive(DatabaseManager.shared.$isLoaded) { loaded in
             // 数据库就绪即预热（直接透传就绪标志，不依赖内部再读 db.isLoaded）
             MarketRowCache.shared.prewarmMarketData(isLoaded: loaded)
+            if loaded { KlineApp.StartupIndicatorPrewarm.start() }
         }
         // 底栏高度实测值回填（0 是首帧的占位值，不覆盖）
         .onPreferenceChange(BottomBarHeightKey.self) { h in

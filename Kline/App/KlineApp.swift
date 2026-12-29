@@ -56,6 +56,24 @@ struct KlineApp: App {
         ScreenGeometryProbe.installIfNeeded()
     }
 
+    /// 启动期后台预热：趁启动进度条（行情行缓存预取）加载期间，把首次开 K 线图的一次性成本提前付掉：
+    /// 1) IndicatorDiskCache.ensurePrepared()：manifest 解码 + SQLite 语义指纹 + pack 校验 + 抽样解码；
+    /// 2) SystemIndicatorStore.shared：指标目录/内置模板同步与定义扫描解析（在后台线程完成其懒初始化）。
+    /// 必须等主库就绪后调用（数据指纹依赖主库已打开），由 ContentView 在 isLoaded 时触发。
+    enum StartupIndicatorPrewarm {
+        private static let started: Void = {
+            DispatchQueue.global(qos: .utility).async {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                _ = IndicatorDiskCache.shared.ensurePrepared()
+                _ = SystemIndicatorStore.shared
+                let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+                DebugLogger.shared.log(String(format: "[StartupPrewarm] 指标磁盘缓存与模板定义预热完成（%.0fms）", ms))
+            }
+        }()
+
+        static func start() { _ = started }
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

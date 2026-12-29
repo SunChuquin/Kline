@@ -485,6 +485,9 @@ final class IndicatorDiskCache {
     private let dirName = "IndicatorCache"
     private let legacyPackName = "pack.bin"
     private let manifestName = "manifest.json"
+    /// 状态锁：启动后台预热 ensurePrepared 与主线程读缓存/替换缓存可并发调用，
+    /// 递归锁保护 index/manifest/prepared 等状态（loadEntry → ensurePrepared 为重入）
+    private let stateLock = NSRecursiveLock()
 
     /// 校验后的磁盘索引（metaID+period → 切片元信息）
     private var index: [ChartCacheStore.CacheKey: EntryMeta] = [:]
@@ -612,6 +615,8 @@ final class IndicatorDiskCache {
     /// 指标配置变化不再整库删除，由 `periodUpdatePlan` 按周期/part 做智能增量重写。
     @discardableResult
     func ensurePrepared() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         if prepared { return cacheValid }
         prepared = true
         cacheValid = false
@@ -833,6 +838,8 @@ final class IndicatorDiskCache {
     /// 读取磁盘缓存 manifest 记录的各周期指标配置（主图+3 副图 part 串，含指标选择与公式/参数）。
     /// 用于「一键恢复到当前指标缓存的配置」；nil = 缓存未就绪 / 该周期无效 / manifest 无配置信息。
     func cachedConfigParts(for period: KlinePeriod) -> IndicatorConfigParts? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard ensurePrepared(), cacheValid, packValidPeriods.contains(period),
               let parts = manifest?.partFingerprints?[period.rawValue],
               parts.subs.count == 3 else { return nil }
@@ -843,6 +850,8 @@ final class IndicatorDiskCache {
     /// 支持 part 级复用：整条指纹不匹配时，仍加载 part 指纹匹配的部分（主图 / 副图槽位各自判定），
     /// 不匹配的 part 在 Entry 中留空指纹，由上层只重算缺失 part。
     func loadEntry(metaId: Int, period: KlinePeriod, currentParts: IndicatorConfigParts) -> ChartCacheStore.Entry? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard ensurePrepared(), cacheValid, packValidPeriods.contains(period) else { return nil }
         let key = ChartCacheStore.CacheKey(metaId: metaId, period: period)
         guard let meta = index[key] else { return nil }
@@ -924,6 +933,8 @@ final class IndicatorDiskCache {
 
     /// 清空磁盘缓存（数据源整体变化 / 显式清理时调用）
     func clearAll() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         index = [:]
         manifest = nil
         packValidPeriods = []
@@ -971,6 +982,8 @@ final class IndicatorDiskCache {
     /// 外部（CNB 下载）替换 Documents/IndicatorCache 目录后调用：清空内存索引并重新加载磁盘 manifest。
     @discardableResult
     func reloadAfterExternalReplace() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         prepared = false
         cacheValid = false
         index = [:]
@@ -979,11 +992,17 @@ final class IndicatorDiskCache {
         return ensurePrepared()
     }
 
-    var storedEntryCount: Int { index.count }
+    var storedEntryCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return index.count
+    }
 
     /// 当前各周期 pack 名称（诊断/测试用）
     var packFileNames: [String: String] {
-        manifest?.packFiles ?? [:]
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return manifest?.packFiles ?? [:]
     }
 
     // MARK: 本地缓存日期（供 CNB 主库/缓存日期对照）
