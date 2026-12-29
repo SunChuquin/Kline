@@ -224,40 +224,67 @@ final class TrainingSessionController: ObservableObject {
         blindStartInFlight = true
         defer { blindStartInFlight = false }
 
+        // 冷启动时主库 metaList 异步加载（实测 ~1s）：点击过早会拿到空列表导致静默无反应，
+        // 这里等待主库就绪（最多约 3 秒，期间不阻塞主线程）；若期间已有训练会话则让位
+        if DatabaseManager.shared.metaList.isEmpty {
+            DebugLogger.shared.log("[Training] 双盲训练：等待主库 metaList 就绪")
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                if isActive { return false }
+                if !DatabaseManager.shared.metaList.isEmpty { break }
+            }
+        }
+        guard !isActive else { return false }
+
         let defaults = UserDefaults.standard
         let accountType = TrainAccountType(rawValue: defaults.string(forKey: "training.accountType") ?? "percent") ?? .percent
         let capitalText = defaults.string(forKey: "training.capitalText") ?? "100000"
         let capital = Double(capitalText.filter { $0.isNumber }) ?? 0
         let tradeMode = TrainTradeMode(rawValue: defaults.string(forKey: "training.tradeMode") ?? "sameDayClose") ?? .sameDayClose
-        let pool = DatabaseManager.shared.metaList.filter { TrainingDateMath.isTrainable($0) }
+        // 按实际可读截止日过滤可训练标的与起始日范围：避免选中截止日后上市的标的（周线为空 → begin 静默失败）
+        // 或抽到超出可读范围的起始日（吸附到最后一根 → 开局即结束）
+        let cutoff = DataCutoffStore.currentCutoffDate
+        let pool = DatabaseManager.shared.metaList.filter { TrainingDateMath.isTrainable($0, cutoff: cutoff) }
         guard !pool.isEmpty else {
-            DebugLogger.shared.log("[Training] 双盲训练启动失败：无可训练标的")
+            DebugLogger.shared.log("[Training] 双盲训练启动失败：无可训练标的（metaCount=\(DatabaseManager.shared.metaList.count) cutoff=\(cutoff ?? 0)）")
             return false
         }
 
         if accountType == .fixedAmount, capital > 0 {
-            if let picked = await pickAffordableBlind(from: pool, capital: capital) {
-                return begin(meta: picked.meta, startDate: TrainingDateMath.int(from: picked.date),
-                             accountType: .fixedAmount, capital: capital,
-                             tradeMode: tradeMode, blind: true)
+            if let picked = await pickAffordableBlind(from: pool, capital: capital, cutoff: cutoff) {
+                if begin(meta: picked.meta, startDate: TrainingDateMath.int(from: picked.date),
+                         accountType: .fixedAmount, capital: capital,
+                         tradeMode: tradeMode, blind: true) {
+                    DebugLogger.shared.log("[Training] 双盲训练启动成功（金额账户）metaID=\(picked.meta.id) start=\(TrainingDateMath.int(from: picked.date))")
+                    return true
+                }
             }
-            DebugLogger.shared.log("[Training] 双盲训练启动：金额账户无满足 2 手标的，回落百分比账户")
+            DebugLogger.shared.log("[Training] 双盲训练启动：金额账户无满足 2 手标的或行情为空，回落百分比账户")
         }
 
-        guard let meta = pool.randomElement(),
-              let lower = TrainingDateMath.minDate(of: meta),
-              let upper = TrainingDateMath.maxDate(of: meta),
-              let date = TrainingDateMath.randomDate(lower: lower, upper: upper) else { return false }
-        return begin(meta: meta, startDate: TrainingDateMath.int(from: date),
-                     accountType: .percent, tradeMode: tradeMode, blind: true)
+        // 百分比账户：逐只随机候选尝试，跳过实际周线为空（如数据截止日过滤后无数据）的标的
+        for meta in pool.shuffled().prefix(24) {
+            guard let lower = TrainingDateMath.minDate(of: meta),
+                  let upper = TrainingDateMath.maxDate(of: meta, cutoff: cutoff),
+                  let date = TrainingDateMath.randomDate(lower: lower, upper: upper) else { continue }
+            let start = TrainingDateMath.int(from: date)
+            if begin(meta: meta, startDate: start,
+                     accountType: .percent, tradeMode: tradeMode, blind: true) {
+                DebugLogger.shared.log("[Training] 双盲训练启动成功 metaID=\(meta.id) start=\(start) cutoff=\(cutoff ?? 0)")
+                return true
+            }
+        }
+        DebugLogger.shared.log("[Training] 双盲训练启动失败：候选标的均无可用周线数据 cutoff=\(cutoff ?? 0)")
+        return false
     }
 
     /// 双盲训练金额账户随机抽取：每只候选最多试 2 个起始日，校验 2 手可买，上限 60 只
-    private func pickAffordableBlind(from pool: [MetaItem], capital: Double) async -> (meta: MetaItem, date: Date)? {
+    private func pickAffordableBlind(from pool: [MetaItem], capital: Double,
+                                     cutoff: Int?) async -> (meta: MetaItem, date: Date)? {
         let lot = SimTradeRuleConstants.lotSize
         for meta in pool.shuffled().prefix(60) {
             guard let lower = TrainingDateMath.minDate(of: meta),
-                  let upper = TrainingDateMath.maxDate(of: meta), lower <= upper else { continue }
+                  let upper = TrainingDateMath.maxDate(of: meta, cutoff: cutoff), lower <= upper else { continue }
             for _ in 0..<2 {
                 guard let day = TrainingDateMath.randomDate(lower: lower, upper: upper),
                       let close = anchorClose(meta: meta, startDate: TrainingDateMath.int(from: day)),

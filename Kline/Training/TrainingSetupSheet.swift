@@ -65,15 +65,19 @@ enum TrainingDateMath {
         return date(fromInt: f)
     }
 
-    /// 上限 = 最新库日期往前推 65 个自然日
-    static func maxDate(of meta: MetaItem) -> Date? {
-        guard let l = meta.lastDate, let d = date(fromInt: l) else { return nil }
+    /// 上限 = 最新库日期往前推 65 个自然日。
+    /// `cutoff` 非 nil 时按实际可读数据截止日截断（主库 lastDate 可能晚于数据截止日，
+    /// 若仍按 lastDate 抽起始日会超过可读范围、自动吸附到最后一根导致开局即结束）。
+    static func maxDate(of meta: MetaItem, cutoff: Int? = nil) -> Date? {
+        guard let last = meta.lastDate, last > 0 else { return nil }
+        let effectiveLast = cutoff.map { min(last, $0) } ?? last
+        guard let d = date(fromInt: effectiveLast) else { return nil }
         return Calendar.current.date(byAdding: .day, value: -65, to: d)
     }
 
     /// 可训练：有首末日期且 firstDate <= 上限（O(1)，无需查库）
-    static func isTrainable(_ meta: MetaItem) -> Bool {
-        guard let lower = minDate(of: meta), let upper = maxDate(of: meta) else { return false }
+    static func isTrainable(_ meta: MetaItem, cutoff: Int? = nil) -> Bool {
+        guard let lower = minDate(of: meta), let upper = maxDate(of: meta, cutoff: cutoff) else { return false }
         return lower <= upper
     }
 
