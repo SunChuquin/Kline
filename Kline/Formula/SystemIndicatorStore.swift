@@ -422,7 +422,7 @@ final class SystemIndicatorStore: ObservableObject {
             let items: [[String: Any]] = contents.map { ["id": $0.id, "content": $0.content] }
             let keys: [String] = contents.map { $0.id }
             let t0 = CFAbsoluteTimeGetCurrent()
-            KlinePythonBridge.shared.call(script: "template_parse", input: ["items": items], timeout: 5.0) { [weak self] r in
+            KlinePythonBridge.shared.callJSON(script: "template_parse", input: ["items": items], timeout: 5.0) { [weak self] r in
                 guard let self else { return }
                 // defs 为 @Published：对拍与变更一律回主线程（call 的早期前置失败可能同步回调在后台线程）
                 let work = {
@@ -446,11 +446,11 @@ final class SystemIndicatorStore: ObservableObject {
     }
 
     /// 把 Python 校准结果对拍进 defs（必须在主线程执行）：以 Python accepted 结果为权威
-    private func applyTemplateCalibration(result: Result<Data, PyBridgeError>,
+    private func applyTemplateCalibration(result: Result<[String: Any], PyBridgeError>,
                                           keys: [String],
                                           inputCount: Int,
                                           elapsed: TimeInterval) {
-        let data: Data
+        let dict: [String: Any]
         switch result {
         case .failure(let e):
             let reason: String
@@ -462,11 +462,9 @@ final class SystemIndicatorStore: ObservableObject {
             DebugLogger.shared.log("[PyBridge] 模板校准失败（\(Int(elapsed * 1000))ms），沿用 Swift 解析结果——\(reason)")
             return
         case .success(let d):
-            data = d
+            dict = d
         }
-        guard let obj = try? JSONSerialization.jsonObject(with: data),
-              let dict = obj as? [String: Any],
-              let entries = dict["result"] as? [[String: Any]] else {
+        guard let entries = dict["result"] as? [[String: Any]] else {
             DebugLogger.shared.log("[PyBridge] 模板校准失败（\(Int(elapsed * 1000))ms），沿用 Swift 解析结果——输出解码失败")
             return
         }

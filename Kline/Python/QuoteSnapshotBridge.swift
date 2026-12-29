@@ -47,14 +47,9 @@ enum QuoteSnapshotBridge {
         }
         var input: [String: Any] = ["op": "quote_snapshot", "bars": bars]
         if let fields { input["fields"] = fields }
-        KlinePythonBridge.shared.call(script: "quote_snapshot", input: input, timeout: timeout) { r in
+        KlinePythonBridge.shared.callJSON(script: "quote_snapshot", input: input, timeout: timeout) { r in
             switch r {
-            case .success(let data):
-                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let ok = obj["ok"] as? Bool, ok else {
-                    completion(.failure(.badOutput))
-                    return
-                }
+            case .success(let obj):
                 completion(.success(obj))
             case .failure(let e):
                 completion(.failure(.callError(String(describing: e))))
@@ -74,14 +69,9 @@ enum QuoteSnapshotBridge {
         }
         var input: [String: Any] = ["op": "quote_snapshot_batch", "symbols": symbols]
         if let fields { input["fields"] = fields }
-        KlinePythonBridge.shared.call(script: "quote_snapshot", input: input, timeout: timeout) { r in
+        KlinePythonBridge.shared.callJSON(script: "quote_snapshot", input: input, timeout: timeout) { r in
             switch r {
-            case .success(let data):
-                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let ok = obj["ok"] as? Bool, ok else {
-                    completion(.failure(.badOutput))
-                    return
-                }
+            case .success(let obj):
                 completion(.success(obj))
             case .failure(let e):
                 completion(.failure(.callError(String(describing: e))))

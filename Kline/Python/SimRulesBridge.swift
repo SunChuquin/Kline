@@ -69,13 +69,9 @@ enum SimRulesBridge {
         }
         var payload = input
         payload["op"] = op
-        KlinePythonBridge.shared.call(script: "sim_rules", input: payload, timeout: timeout) { r in
+        KlinePythonBridge.shared.callJSON(script: "sim_rules", input: payload, timeout: timeout) { r in
             switch r {
-            case .success(let data):
-                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    completion(.failure(.badOutput))
-                    return
-                }
+            case .success(let obj):
                 completion(.success(obj))
             case .failure(let e):
                 completion(.failure(.callError(String(describing: e))))

@@ -51,11 +51,10 @@ enum SimStateBridge {
         }
         var payload = input
         payload["op"] = op
-        KlinePythonBridge.shared.call(script: "sim_state", input: payload, timeout: timeout) { r in
+        KlinePythonBridge.shared.callJSON(script: "sim_state", input: payload, timeout: timeout) { r in
             switch r {
-            case .success(let data):
-                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let ok = obj["ok"] as? Bool, ok else {
+            case .success(let obj):
+                guard let ok = obj["ok"] as? Bool, ok else {
                     completion(.failure(.badOutput))
                     return
                 }

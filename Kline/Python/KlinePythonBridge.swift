@@ -49,6 +49,10 @@ final class KlinePythonBridge {
 
     /// 串行队列：ensureReady 的加载决策在此排队（不占宿主 workQueue）
     private let bridgeQueue = DispatchQueue(label: "com.sunck.Kline.pybridge")
+    /// I/O 队列：输入 JSON 编码/落盘、输出读回/解码（含 .bin 大数组拷贝）都放后台，
+    /// 避免调用方在主线程时把编解码/文件 IO 压到主线程
+    private let ioQueue = DispatchQueue(label: "com.sunck.Kline.pybridge.io",
+                                        qos: .userInitiated, attributes: .concurrent)
     private let fm = FileManager.default
 
     private init() {}
@@ -203,6 +207,14 @@ final class KlinePythonBridge {
                  completion: completion)
     }
 
+    /// 异步执行并直接解码为字典（JSON 只解析一次，且解析在后台 I/O 队列完成）
+    func callJSON(script: String, input: [String: Any], timeout: TimeInterval,
+                  completion: @escaping (Result<[String: Any], PyBridgeError>) -> Void) {
+        dispatch(script: script, jsonInput: input, pin: nil, timeout: timeout,
+                 read: { Self.readResultDict(script: $0, outPath: $1, inPath: $2, fm: self.fm) },
+                 completion: completion)
+    }
+
     /// 异步执行业务脚本（bin 通道：大数组零拷贝进 + 二进制出）。
     /// - seriesBin 的大数组不进 JSON：地址 + 根数直传（进程内同地址空间），Python 侧
     ///   ctypes 构建零拷贝视图后注入 kline_input[seriesInto]（键同名覆盖 JSON 同名序列）；
@@ -254,56 +266,76 @@ final class KlinePythonBridge {
         let tmp = fm.temporaryDirectory
         let inPath = tmp.appendingPathComponent("kline_py_\(UUID().uuidString)_in.json").path
         let outPath = tmp.appendingPathComponent("kline_py_\(UUID().uuidString)_out.json").path
-        do {
-            let inData = try JSONSerialization.data(withJSONObject: jsonInput)
-            try inData.write(to: URL(fileURLWithPath: inPath), options: .atomic)
-        } catch {
-            DebugLogger.shared.log("[PyBridge] \(script).py 输入写入失败：\(error.localizedDescription)")
-            completion(.failure(.scriptError("输入 JSON 写入失败：" + error.localizedDescription)))
-            return
-        }
-        let pyScript = Self.assemblePyRun(scriptPath: path, inPath: inPath, outPath: outPath)
 
-        // settled 只在主线程读写：超时看门狗（main.asyncAfter）与完成回调（runPyBridge 派发主线程）
+        // settled 只在主线程读写：超时看门狗（main.asyncAfter）与最终完成回调（ioQueue → 主线程投递）
         // 同队列串行，先到先得，另一方自动失效
         var settled = false
+        var watchdog: DispatchWorkItem?
         func deliver(_ r: Result<R, PyBridgeError>) {
             guard !settled else { return }
             settled = true
+            watchdog?.cancel()
             completion(r)
         }
-        // 超时看门狗；临时文件（含 .bin）由迟到的完成回调兜底清理（彼时读写均已结束，删除安全）
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+        // 超时看门狗；完成后取消，避免大量挂起的主队列定时器
+        let item = DispatchWorkItem { [script] in
             guard !settled else { return }
             DebugLogger.shared.log("[PyBridge] \(script).py 超时（\(timeout)s，底层继续执行）")
             deliver(.failure(.timeout))
         }
-        let tBeforeRun = CFAbsoluteTimeGetCurrent()
-        PythonEngineHost.shared.runPyBridge(pyScript) { [weak self, pin] r in
+        watchdog = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: item)
+
+        // 前置（JSON 编码 + 输入落盘 + 包装组装）与读回（读文件 + JSON/bin 解码）统一放到后台 I/O 队列；
+        // 调用方在主线程时不再承担这部分工作
+        let run: () -> Void = { [weak self, pin] in
             guard let self = self else { return }
-            let tAfterRun = CFAbsoluteTimeGetCurrent()
-            _ = pin   // 保活大数组：Python ctypes 读取期间地址不得失效（读取已完成才到此处）
-            let result: Result<R, PyBridgeError>
-            switch r {
-            case .failure(let msg):
-                try? self.fm.removeItem(atPath: inPath)
-                try? self.fm.removeItem(atPath: outPath)
-                try? self.fm.removeItem(atPath: outPath + ".bin")
-                DebugLogger.shared.log("[PyBridge] \(script).py PyRun 失败：\(msg)")
-                result = .failure(.scriptError(msg))
-            case .success:
-                result = read(script, outPath, inPath)
-                var verdict = "失败"
-                if case .success = result { verdict = "完成" }
-                // 传输分解（§11.36）：前置=守卫+入参落盘+包装组装 · 引擎=PyRun+主线程跳转 · 读回=出参读回+解析
-                let tEnd = CFAbsoluteTimeGetCurrent()
-                DebugLogger.shared.log(String(format:
-                    "[PyBridge] %@ %@（总 %.2fms = 前置 %.2f + 引擎 %.2f + 读回 %.2f）",
-                    script + ".py", verdict, (tEnd - tEntry) * 1000,
-                    (tBeforeRun - tEntry) * 1000, (tAfterRun - tBeforeRun) * 1000,
-                    (tEnd - tAfterRun) * 1000))
+            do {
+                let inData = try JSONSerialization.data(withJSONObject: jsonInput)
+                try inData.write(to: URL(fileURLWithPath: inPath), options: .atomic)
+            } catch {
+                DebugLogger.shared.log("[PyBridge] \(script).py 输入写入失败：\(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    deliver(.failure(.scriptError("输入 JSON 写入失败：" + error.localizedDescription)))
+                }
+                return
             }
-            deliver(result)
+            let pyScript = Self.assemblePyRun(scriptPath: path, inPath: inPath, outPath: outPath)
+            let tBeforeRun = CFAbsoluteTimeGetCurrent()
+            PythonEngineHost.shared.runPyBridge(pyScript) { [weak self, pin] r in
+                guard let self = self else { return }
+                // runPyBridge 当前在主线程回调；立即切 I/O 队列做读回/解码（不占主线程）
+                self.ioQueue.async {
+                    let tAfterRun = CFAbsoluteTimeGetCurrent()
+                    _ = pin   // 保活大数组：Python ctypes 读取期间地址不得失效（读取已完成才到此处）
+                    let result: Result<R, PyBridgeError>
+                    switch r {
+                    case .failure(let msg):
+                        try? self.fm.removeItem(atPath: inPath)
+                        try? self.fm.removeItem(atPath: outPath)
+                        try? self.fm.removeItem(atPath: outPath + ".bin")
+                        DebugLogger.shared.log("[PyBridge] \(script).py PyRun 失败：\(msg)")
+                        result = .failure(.scriptError(msg))
+                    case .success:
+                        result = read(script, outPath, inPath)
+                        var verdict = "失败"
+                        if case .success = result { verdict = "完成" }
+                        // 传输分解（§11.36）：前置=守卫+入参落盘+包装组装 · 引擎=PyRun+主线程跳转 · 读回=出参读回+解析
+                        let tEnd = CFAbsoluteTimeGetCurrent()
+                        DebugLogger.shared.log(String(format:
+                            "[PyBridge] %@ %@（总 %.2fms = 前置 %.2f + 引擎 %.2f + 读回 %.2f）",
+                            script + ".py", verdict, (tEnd - tEntry) * 1000,
+                            (tBeforeRun - tEntry) * 1000, (tAfterRun - tBeforeRun) * 1000,
+                            (tEnd - tAfterRun) * 1000))
+                    }
+                    DispatchQueue.main.async { deliver(result) }
+                }
+            }
+        }
+        if Thread.isMainThread {
+            ioQueue.async(execute: run)
+        } else {
+            run()
         }
     }
 
@@ -417,8 +449,8 @@ final class KlinePythonBridge {
     }
 
     /// 读回输出文件并校验（顶层 dict 且 ok==true）；无论成败读完即删临时文件（defer 保证正常路径清理）
-    private static func readResult(script: String, outPath: String, inPath: String,
-                                   fm: FileManager) -> Result<Data, PyBridgeError> {
+    private static func readJSONDict(script: String, outPath: String, inPath: String,
+                                     fm: FileManager) -> Result<(Data, [String: Any]), PyBridgeError> {
         defer {
             try? fm.removeItem(atPath: inPath)
             try? fm.removeItem(atPath: outPath)
@@ -433,11 +465,21 @@ final class KlinePythonBridge {
             return .failure(.scriptError("输出 JSON 非法（顶层非 dict）"))
         }
         if (dict["ok"] as? Bool) == true {
-            return .success(data)
+            return .success((data, dict))
         }
         let err = (dict["error"] as? String) ?? "(输出缺 error 字段)"
         DebugLogger.shared.log("[PyBridge] \(script).py 脚本报错：\(err)")
         return .failure(.scriptError(err))
+    }
+
+    private static func readResult(script: String, outPath: String, inPath: String,
+                                   fm: FileManager) -> Result<Data, PyBridgeError> {
+        readJSONDict(script: script, outPath: outPath, inPath: inPath, fm: fm).map { $0.0 }
+    }
+
+    private static func readResultDict(script: String, outPath: String, inPath: String,
+                                       fm: FileManager) -> Result<[String: Any], PyBridgeError> {
+        readJSONDict(script: script, outPath: outPath, inPath: inPath, fm: fm).map { $0.1 }
     }
 
     /// 读回 bin 通道输出并解码（JSON 元数据 + __bin_meta__ 各段二进制数组）；
