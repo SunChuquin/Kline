@@ -593,7 +593,8 @@ class DatabaseManager: ObservableObject {
     func fetchPeriodLimitedViaEngineBatch(table: String,
                                           requests: [(metaID: Int, limit: Int)],
                                           applyCutoff: Bool = true,
-                                          cutoffOverride: Int? = nil) -> [Int: [KlineItem]] {
+                                          cutoffOverride: Int? = nil,
+                                          priority: PyTaskPriority = .normal) -> [Int: [KlineItem]] {
         guard !requests.isEmpty else { return [:] }
         guard !Thread.isMainThread else {
             DebugLogger.shared.log("[DB][错误] fetchPeriodLimitedViaEngineBatch 在主线程被调用"
@@ -608,7 +609,7 @@ class DatabaseManager: ObservableObject {
         }
         let rowsByMeta = dbQueue.sync {
             Self.mainRowsViaEngineBatch(dbPath: Self.writableDBPath, table: table,
-                                        requests: engineRequests, maxDate: cutoff)
+                                        requests: engineRequests, maxDate: cutoff, priority: priority)
         }
         var out: [Int: [KlineItem]] = [:]
         out.reserveCapacity(requests.count)
@@ -624,13 +625,14 @@ class DatabaseManager: ObservableObject {
     /// 失败 → 空字典 + 落日志（显式空态，不回退 Swift 读）；主线程调用 → 同样拦下并记错日志。
     static func mainRowsViaEngineBatch(dbPath: String, table: String,
                                        requests: [(metaID: Int, limit: Int?)],
-                                       maxDate: Int? = nil) -> [Int: [[Any]]] {
+                                       maxDate: Int? = nil,
+                                       priority: PyTaskPriority = .normal) -> [Int: [[Any]]] {
         guard !Thread.isMainThread else {
             DebugLogger.shared.log("[DB][错误] mainRowsViaEngineBatch 在主线程被调用 → 返回空"
                                    + "（不在主线程等 Python） table=\(table) n=\(requests.count)")
             return [:]
         }
-        switch DbWriteBridge.dbQueryBatch(dbPath: dbPath, table: table, requests: requests, maxDate: maxDate) {
+        switch DbWriteBridge.dbQueryBatch(dbPath: dbPath, table: table, requests: requests, maxDate: maxDate, priority: priority) {
         case .success(let rowsByMeta):
             return rowsByMeta
         case .failure(let f):

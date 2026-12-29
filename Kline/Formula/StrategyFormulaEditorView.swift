@@ -246,7 +246,7 @@ struct StrategyFormulaEditorView: View {
         let sample = data
         DispatchQueue.global(qos: .userInitiated).async {
             let err: String?
-            switch PyTDXFormulaBridge.evaluateText(formulas: [body], data: sample).first {
+            switch PyTDXFormulaBridge.evaluateText(formulas: [body], data: sample, priority: .interactive).first {
             case .some(.success): err = nil
             case .some(.failure(let msg)): err = msg
             case .none: err = nil
@@ -991,7 +991,7 @@ struct StrategyFormulaEditorView: View {
             let sample = data
             DispatchQueue.global(qos: .userInitiated).async {
                 let err: String?
-                switch PyTDXFormulaBridge.evaluateText(formulas: [body], data: sample).first {
+                switch PyTDXFormulaBridge.evaluateText(formulas: [body], data: sample, priority: .interactive).first {
                 case .some(.success): err = nil
                 case .some(.failure(let msg)): err = msg
                 case .none: err = nil

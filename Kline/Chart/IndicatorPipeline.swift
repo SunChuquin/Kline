@@ -724,7 +724,7 @@ extension KlineChartView {
         // 超时随根数放宽（整段重算成本随历史线性增长；周线上限约千根级）
         let timeout: TimeInterval = max(20.0, Double(req.data.count) / 1000.0 * 2.0 + 10.0)
         let rs = PyTDXFormulaBridge.evaluateText(formulas: texts, data: req.data, timeout: timeout,
-                                                 period: req.period)
+                                                 period: req.period, priority: .background)
         guard rs.count == texts.count else { return nil }
         var main = Array(repeating: [] as [TDXOutputLine], count: req.mainFormulas.count)
         var subs = Array(repeating: [] as [TDXOutputLine], count: req.subs.count)

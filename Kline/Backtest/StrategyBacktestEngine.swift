@@ -872,7 +872,8 @@ final class StrategyBacktestRunner: ObservableObject {
                     let end = min(index + readBatchSize, candidates.count)
                     pendingRows = db.fetchPeriodLimitedViaEngineBatch(
                         table: params.period.folderName,
-                        requests: candidates[index..<end].map { (metaID: $0.id, limit: limit) })
+                        requests: candidates[index..<end].map { (metaID: $0.id, limit: limit) },
+                        priority: .background)
                     chunkRemaining = end - index
                 }
                 chunkRemaining -= 1
@@ -890,7 +891,7 @@ final class StrategyBacktestRunner: ObservableObject {
                 // 因果公式下这等价于逐 bar 截断重算，却省掉「逐日 × 全市场」的重算；
                 // 未来函数会破坏该等价性（已在引擎 warnings 里静态提示）。
                 var hits = Set<Int>()
-                switch PyTDXFormulaBridge.evaluateText(formulas: [formula], data: series).first {
+                switch PyTDXFormulaBridge.evaluateText(formulas: [formula], data: series, priority: .background).first {
                 case .some(.success(let lines)):
                     if let last = lines.last {
                         for (i, value) in last.values.enumerated() where !value.isNaN && value > 0 {

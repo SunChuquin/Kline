@@ -422,7 +422,8 @@ final class SystemIndicatorStore: ObservableObject {
             let items: [[String: Any]] = contents.map { ["id": $0.id, "content": $0.content] }
             let keys: [String] = contents.map { $0.id }
             let t0 = CFAbsoluteTimeGetCurrent()
-            KlinePythonBridge.shared.callJSON(script: "template_parse", input: ["items": items], timeout: 5.0) { [weak self] r in
+            KlinePythonBridge.shared.callJSON(script: "template_parse", input: ["items": items], timeout: 5.0,
+                                              priority: .background) { [weak self] r in
                 guard let self else { return }
                 // defs 为 @Published：对拍与变更一律回主线程（call 的早期前置失败可能同步回调在后台线程）
                 let work = {

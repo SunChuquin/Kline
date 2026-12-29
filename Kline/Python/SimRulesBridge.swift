@@ -69,7 +69,8 @@ enum SimRulesBridge {
         }
         var payload = input
         payload["op"] = op
-        KlinePythonBridge.shared.callJSON(script: "sim_rules", input: payload, timeout: timeout) { r in
+        KlinePythonBridge.shared.callJSON(script: "sim_rules", input: payload, timeout: timeout,
+                                          priority: .interactive) { r in
             switch r {
             case .success(let obj):
                 completion(.success(obj))
@@ -95,7 +96,7 @@ enum SimRulesBridge {
                                                 tzOffsetSeconds: TimeZone.current.secondsFromGMT())
         input["op"] = "backtest_run"
         switch KlinePythonBridge.shared.blockingCall(script: "sim_rules", input: input,
-                                                     timeout: timeout) {
+                                                     timeout: timeout, priority: .background) {
         case .success(let data):
             guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return .failure(.badOutput)

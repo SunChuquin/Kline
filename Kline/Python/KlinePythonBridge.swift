@@ -113,7 +113,8 @@ final class KlinePythonBridge {
         ]
         let t0 = CFAbsoluteTimeGetCurrent()
         if case .success = blockingCallBin(script: "tdx_eval", input: input,
-                                           seriesBin: seriesBin, seriesInto: "bars", timeout: 10) {
+                                           seriesBin: seriesBin, seriesInto: "bars", timeout: 10,
+                                           priority: .background) {
             DebugLogger.shared.log(String(
                 format: "[PyBridge] tdx_eval 预热完成（%.0fms，text 通道+编译/AST 缓存就绪）",
                 (CFAbsoluteTimeGetCurrent() - t0) * 1000))
@@ -201,16 +202,18 @@ final class KlinePythonBridge {
     /// - 成功返回原始输出 Data（顶层 dict 且 ok==true），payload 由调用方解码；
     /// - 超时只上报失败：底层 run 继续跑完（不取消、不阻塞引擎队列）。
     func call(script: String, input: [String: Any], timeout: TimeInterval,
+              priority: PyTaskPriority = .normal,
               completion: @escaping (Result<Data, PyBridgeError>) -> Void) {
-        dispatch(script: script, jsonInput: input, pin: nil, timeout: timeout,
+        dispatch(script: script, jsonInput: input, pin: nil, timeout: timeout, priority: priority,
                  read: { Self.readResult(script: $0, outPath: $1, inPath: $2, fm: self.fm) },
                  completion: completion)
     }
 
     /// 异步执行并直接解码为字典（JSON 只解析一次，且解析在后台 I/O 队列完成）
     func callJSON(script: String, input: [String: Any], timeout: TimeInterval,
+                  priority: PyTaskPriority = .normal,
                   completion: @escaping (Result<[String: Any], PyBridgeError>) -> Void) {
-        dispatch(script: script, jsonInput: input, pin: nil, timeout: timeout,
+        dispatch(script: script, jsonInput: input, pin: nil, timeout: timeout, priority: priority,
                  read: { Self.readResultDict(script: $0, outPath: $1, inPath: $2, fm: self.fm) },
                  completion: completion)
     }
@@ -224,6 +227,7 @@ final class KlinePythonBridge {
     ///   调用期间无人改写 → 无 COW 搬移，地址恒稳定。
     func callBin(script: String, input: [String: Any], seriesBin: [String: [Double]],
                  seriesInto: String, timeout: TimeInterval,
+                 priority: PyTaskPriority = .normal,
                  completion: @escaping (Result<PyBinResult, PyBridgeError>) -> Void) {
         // 地址元数据：空数组不传地址（Python 侧落到空 list）
         var ptrs: [String: Any] = [:]
@@ -237,7 +241,7 @@ final class KlinePythonBridge {
         var jsonInput = input
         jsonInput["__series_ptr__"] = ptrs
         jsonInput["__series_into__"] = seriesInto
-        dispatch(script: script, jsonInput: jsonInput, pin: seriesBin, timeout: timeout,
+        dispatch(script: script, jsonInput: jsonInput, pin: seriesBin, timeout: timeout, priority: priority,
                  read: { Self.readResultBin(script: $0, outPath: $1, inPath: $2, fm: self.fm) },
                  completion: completion)
     }
@@ -246,6 +250,7 @@ final class KlinePythonBridge {
     /// pin：需在 Python 读取期间保活的大数组（闭包捕获持有到 runPyBridge 完成）。
     private func dispatch<R>(script: String, jsonInput: [String: Any], pin: [String: [Double]]?,
                             timeout: TimeInterval,
+                            priority: PyTaskPriority = .normal,
                             read: @escaping (_ script: String, _ outPath: String, _ inPath: String) -> Result<R, PyBridgeError>,
                             completion: @escaping (Result<R, PyBridgeError>) -> Void) {
         // 传输分段计时（§11.36 基线拆解）：前置 / 引擎 / 读回 三段各占多少
@@ -302,7 +307,7 @@ final class KlinePythonBridge {
             }
             let pyScript = Self.assemblePyRun(scriptPath: path, inPath: inPath, outPath: outPath)
             let tBeforeRun = CFAbsoluteTimeGetCurrent()
-            PythonEngineHost.shared.runPyBridge(pyScript) { [weak self, pin] r in
+            PythonEngineHost.shared.runPyBridge(pyScript, priority: priority) { [weak self, pin] r in
                 guard let self = self else { return }
                 // runPyBridge 当前在主线程回调；立即切 I/O 队列做读回/解码（不占主线程）
                 self.ioQueue.async {
@@ -344,11 +349,12 @@ final class KlinePythonBridge {
     /// 同步执行业务脚本（JSON 通道；仅供后台线程生产路径，主线程调用直接 assert）。
     /// 超时返回 .timeout：底层 run 继续跑完即可，不取消、不阻塞引擎队列。
     func blockingCall(script: String, input: [String: Any],
-                      timeout: TimeInterval) -> Result<Data, PyBridgeError> {
+                      timeout: TimeInterval,
+                      priority: PyTaskPriority = .normal) -> Result<Data, PyBridgeError> {
         assert(!Thread.isMainThread, "禁止主线程同步等待 Python（blockingCall）")
         let sem = DispatchSemaphore(value: 0)
         var boxed: Result<Data, PyBridgeError>?   // completion 闭包强持有 sem 保活；跨线程经信号量同步
-        call(script: script, input: input, timeout: timeout) { r in
+        call(script: script, input: input, timeout: timeout, priority: priority) { r in
             boxed = r
             sem.signal()
         }
@@ -360,12 +366,13 @@ final class KlinePythonBridge {
 
     /// 同步执行业务脚本（bin 通道；仅供后台线程，主线程调用直接 assert）。
     func blockingCallBin(script: String, input: [String: Any], seriesBin: [String: [Double]],
-                         seriesInto: String, timeout: TimeInterval) -> Result<PyBinResult, PyBridgeError> {
+                         seriesInto: String, timeout: TimeInterval,
+                         priority: PyTaskPriority = .normal) -> Result<PyBinResult, PyBridgeError> {
         assert(!Thread.isMainThread, "禁止主线程同步等待 Python（blockingCallBin）")
         let sem = DispatchSemaphore(value: 0)
         var boxed: Result<PyBinResult, PyBridgeError>?
         callBin(script: script, input: input, seriesBin: seriesBin, seriesInto: seriesInto,
-                timeout: timeout) { r in
+                timeout: timeout, priority: priority) { r in
             boxed = r
             sem.signal()
         }

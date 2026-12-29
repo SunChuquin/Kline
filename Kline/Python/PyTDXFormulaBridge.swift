@@ -42,7 +42,8 @@ enum PyTDXFormulaBridge {
     /// text op 统一核心：texts 过桥（零拷贝 bars）→ 解码为按 text 对齐的结果数组。
     /// data 为 nil 时传哑序列（split 模式不读 bars）。失败 → 所有下标同报错误。
     private static func runTextOp(texts: [String], mode: String, data: [KlineItem]?,
-                                  timeout: TimeInterval, period: KlinePeriod?) -> [Result<[String: Any], String>] {
+                                  timeout: TimeInterval, period: KlinePeriod?,
+                                  priority: PyTaskPriority = .normal) -> [Result<[String: Any], String>] {
         assert(!Thread.isMainThread, "PyTDXFormulaBridge text op 禁止主线程调用（blockingCallBin）")
         guard !texts.isEmpty else { return [] }
         // 哑序列（split 不读 bars；eval 用真实 data 零拷贝）
@@ -70,7 +71,7 @@ enum PyTDXFormulaBridge {
         }
         switch KlinePythonBridge.shared.blockingCallBin(script: "tdx_eval", input: input,
                                                         seriesBin: seriesBin, seriesInto: "bars",
-                                                        timeout: timeout) {
+                                                        timeout: timeout, priority: priority) {
         case .failure(let err):
             let m = errText(err)
             return texts.map { _ in .failure(m) }
@@ -126,8 +127,10 @@ enum PyTDXFormulaBridge {
 
     /// 公式文本 → 每输出行单元 [{name, text}]（与 formulas 下标对齐；解析失败对应下标 .failure）
     static func splitUnits(formulas: [String], timeout: TimeInterval = 20,
-                           period: KlinePeriod? = nil) -> [Result<[PyUnit], String>] {
-        runTextOp(texts: formulas, mode: "split", data: nil, timeout: timeout, period: period).map { r in
+                           period: KlinePeriod? = nil,
+                           priority: PyTaskPriority = .normal) -> [Result<[PyUnit], String>] {
+        runTextOp(texts: formulas, mode: "split", data: nil, timeout: timeout, period: period,
+                  priority: priority).map { r in
             switch r {
             case .failure(let m): return .failure(m)
             case .success(let dict):
@@ -190,8 +193,10 @@ enum PyTDXFormulaBridge {
     /// PyTDXWave 主图波次用——单元已是拆分后的最小求值粒度。
     static func evaluateUnitTexts(texts: [String], data: [KlineItem],
                                   timeout: TimeInterval = 20,
-                                  period: KlinePeriod? = nil) -> [Result<[TDXOutputLine], String>] {
-        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout, period: period)
+                                  period: KlinePeriod? = nil,
+                                  priority: PyTaskPriority = .normal) -> [Result<[TDXOutputLine], String>] {
+        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout, period: period,
+                  priority: priority)
             .map { $0.map { decodeUnitLines($0) } }
     }
 
@@ -199,8 +204,10 @@ enum PyTDXFormulaBridge {
     /// evaluateAsOf 用——单元成败决定主图曲线占位，与前台规则严格一致。
     static func evaluateFormulasWithUnits(formulas: [String], data: [KlineItem],
                                           timeout: TimeInterval = 20,
-                                          period: KlinePeriod? = nil) -> [Result<[PyUnitEval], String>] {
-        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout, period: period)
+                                          period: KlinePeriod? = nil,
+                                          priority: PyTaskPriority = .normal) -> [Result<[PyUnitEval], String>] {
+        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout, period: period,
+                  priority: priority)
             .map { $0.map { decodeUnitEvals($0) } }
     }
 
@@ -210,8 +217,10 @@ enum PyTDXFormulaBridge {
     /// 编辑器/筛选/回测/预取的统一入口。
     static func evaluateText(formulas: [String], data: [KlineItem],
                              timeout: TimeInterval = 20,
-                             period: KlinePeriod? = nil) -> [Result<[TDXOutputLine], String>] {
-        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout, period: period)
+                             period: KlinePeriod? = nil,
+                             priority: PyTaskPriority = .normal) -> [Result<[TDXOutputLine], String>] {
+        runTextOp(texts: formulas, mode: "eval", data: data, timeout: timeout, period: period,
+                  priority: priority)
             .map { $0.flatMap { decodeTextLines($0) } }
     }
 
@@ -220,8 +229,10 @@ enum PyTDXFormulaBridge {
     /// （unit → decodeUnitLines；formula → decodeUnitEvals）。
     static func evaluateWaveRaw(texts: [String], data: [KlineItem],
                                 timeout: TimeInterval = 20,
-                                period: KlinePeriod? = nil) -> [Result<[String: Any], String>] {
-        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout, period: period)
+                                period: KlinePeriod? = nil,
+                                priority: PyTaskPriority = .normal) -> [Result<[String: Any], String>] {
+        runTextOp(texts: texts, mode: "eval", data: data, timeout: timeout, period: period,
+                  priority: priority)
     }
 
     // MARK: - 文本行组装（样式下沉：opts 由 Python 随行返回）

@@ -27,6 +27,17 @@ import Combine
 import UIKit
 import CryptoKit
 
+/// Python 解释器任务优先级：交互任务（As-of/交易/公式试算）可插队到后台全量预取/回测之前
+nonisolated enum PyTaskPriority: Int, Comparable, Sendable {
+    case background = 0
+    case normal = 1
+    case interactive = 2
+
+    static func < (lhs: PyTaskPriority, rhs: PyTaskPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
 // MARK: - 状态机
 
 /// 引擎安装状态（配对校验：App 内置常量区间 vs manifest.apiVersion）
@@ -141,13 +152,13 @@ final class PythonEngineHost: ObservableObject {
         return docs.appendingPathComponent("py_runner_stderr.log").path
     }
 
-    private let workQueue = DispatchQueue(label: "com.sunck.Kline.pyengine")   // 串行：下载/加载/跑脚本全在此排队
-    /// §11.37：跑脚本路径的备用串行队列（显式 `.userInitiated`）——仅在 A/B 开关打开时使用
-    private let runQueueUI = DispatchQueue(label: "com.sunck.Kline.pyengine.run",
-                                           qos: .userInitiated)
-    /// §11.37：跑脚本路径的提交队列 A/B 开关，**默认 `false` = 现状（`workQueue`，默认 QoS）**。
-    /// ⚠️ A/B **未定论**：两次同口径测量方向相反（−0.38ms vs +0.10ms），量级均 ≈0.3ms 噪声，
-    /// 且当前设计是「顺序测 A→B」、会与运行内漂移混淆 → **不采纳改动**，仅保留钩子供交错复测。
+    private let workQueue = DispatchQueue(label: "com.sunck.Kline.pyengine")   // 串行：下载/加载/辅助控制任务排队
+    /// 解释器任务优先级调度：单串行 worker，任务边界按优先级取下一个（交互任务可插队后台预取/回测）
+    private let jobLock = NSLock()
+    private var pendingJobs: [(priority: PyTaskPriority, work: () -> Void)] = []
+    private var jobRunning = false
+    private let jobQueue = DispatchQueue(label: "com.sunck.Kline.pyengine.jobs", qos: .userInitiated)
+    /// §11.37 历史 A/B 钩子（保留字段以兼容诊断测试；优先级调度已取代其作用）
     nonisolated(unsafe) static var useExplicitRunQoS = false
     private var busy = false                                                  // 只在 workQueue 上读写
     private let fm = FileManager.default
@@ -508,7 +519,7 @@ final class PythonEngineHost: ObservableObject {
     /// dlopen 引擎目录内引擎 dylib → dlsym 三个最简 C API 符号 → setenv PYTHONHOME → Py_Initialize。
     /// 各阶段计时；句柄进程内不释放；Py_Finalize 不调用（进程内卸载不可靠）。
     func loadEngine(completion: @escaping (Result<EngineLoadResult, String>) -> Void) {
-        workQueue.async { [weak self] in
+        scheduleJob(priority: .interactive) { [weak self] in
             guard let self = self else { return }
             if self.pyHandle != nil {
                 DispatchQueue.main.async { completion(.failure("引擎已加载（进程内只能初始化一次）")) }
@@ -643,7 +654,7 @@ final class PythonEngineHost: ObservableObject {
 
     /// PyRun_SimpleString 计时执行（引擎未加载则失败）
     func runScript(_ script: String, completion: @escaping (Result<Double, String>) -> Void) {
-        workQueue.async { [weak self] in
+        scheduleJob(priority: .normal) { [weak self] in
             guard let self = self, self.pyHandle != nil, let run = self.pyRunFn else {
                 DispatchQueue.main.async { completion(.failure("引擎未加载")) }
                 return
@@ -665,14 +676,10 @@ final class PythonEngineHost: ObservableObject {
     }
 
     /// 生产桥接执行通道：GIL 保障的进程内 PyRun（无 UI busy、不刷实验室输出；失败仅记 DebugLogger）。
-    /// 供 KlinePythonBridge 复用；语义与 runScript 一致（workQueue 串行 + PyGILState_Ensure/Release）。
-    func runPyBridge(_ script: String, completion: @escaping (Result<Double, String>) -> Void) {
-        // §11.37 A/B 实测：跑脚本路径的**提交队列**可切换——
-        //   false（默认）= 现状 workQueue（未显式指定 QoS）
-        //   true（诊断开关）= 显式 `.userInitiated` 串行队列
-        // 只影响「跑脚本」，不触碰加载 / 下载 / UI 忙碌态。
-        let queue = Self.useExplicitRunQoS ? runQueueUI : workQueue
-        queue.async { [weak self] in
+    /// 供 KlinePythonBridge 复用；通过优先级调度器串行执行（交互任务可插队后台任务，单次 PyRun 不可抢占）。
+    func runPyBridge(_ script: String, priority: PyTaskPriority = .normal,
+                     completion: @escaping (Result<Double, String>) -> Void) {
+        scheduleJob(priority: priority) { [weak self] in
             guard let self = self, self.pyHandle != nil, let run = self.pyRunFn else {
                 DispatchQueue.main.async { completion(.failure("引擎未加载")) }
                 return
@@ -686,6 +693,38 @@ final class PythonEngineHost: ObservableObject {
                 completion(rc == 0 ? .success(ms)
                                    : .failure("PyRun_SimpleString 返回 \(rc)（脚本执行异常）"))
             }
+        }
+    }
+
+    /// 优先级调度：入队后由单条串行 worker 顺序执行；每完成一个任务从队列挑最高优先级的下一个
+    /// （同级 FIFO）。交互任务因此不会被排在后台预取/回测之后的队列项阻塞。
+    private func scheduleJob(priority: PyTaskPriority = .normal, _ work: @escaping () -> Void) {
+        jobLock.lock()
+        let item = (priority: priority, work: work)
+        if let idx = pendingJobs.firstIndex(where: { $0.priority < priority }) {
+            pendingJobs.insert(item, at: idx)
+        } else {
+            pendingJobs.append(item)
+        }
+        let start = !jobRunning
+        if start { jobRunning = true }
+        jobLock.unlock()
+        if start {
+            jobQueue.async { [weak self] in self?.drainJobs() }
+        }
+    }
+
+    private func drainJobs() {
+        while true {
+            jobLock.lock()
+            if pendingJobs.isEmpty {
+                jobRunning = false
+                jobLock.unlock()
+                return
+            }
+            let job = pendingJobs.removeFirst()
+            jobLock.unlock()
+            job.work()
         }
     }
 
@@ -704,7 +743,7 @@ final class PythonEngineHost: ObservableObject {
                 self.endBusy()
                 completion(.failure(e))
             case .success(let ms):
-                self.workQueue.async {
+                DispatchQueue.global(qos: .utility).async {
                     self.endBusy()
                     if let data = self.fm.contents(atPath: outPath) {
                         completion(.success((data, ms)))

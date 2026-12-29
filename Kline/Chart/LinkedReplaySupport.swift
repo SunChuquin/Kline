@@ -272,7 +272,7 @@ final class ReplayAsOfModel: ObservableObject {
         prefetchRunning = true
         prefetchInFlightKey = key
         DispatchQueue.global(qos: .utility).async {
-            let result = evaluateAsOf(item.request)
+            let result = evaluateAsOf(item.request, priority: .background)
             DispatchQueue.main.async {
                 self.prefetchRunning = false
                 self.prefetchInFlightKey = nil
@@ -324,7 +324,7 @@ struct AsOfRequest {
 /// - 副图系统指标：过滤全 NaN 行（recomputeSub 的 guard !allNaN）；
 /// - VOL/AMO：不入此通道（合成量/额在阶段 A 处理）。
 /// 线程约束：调用方在后台线程（evaluateFormulasWithUnits 内部 assert）。
-func evaluateAsOf(_ req: AsOfRequest) -> AsOfResult {
+func evaluateAsOf(_ req: AsOfRequest, priority: PyTaskPriority = .normal) -> AsOfResult {
     var result = AsOfResult()
 
     // 收集全部公式文本：主图条目 + 副图槽位（槽位下标对齐）
@@ -347,7 +347,8 @@ func evaluateAsOf(_ req: AsOfRequest) -> AsOfResult {
     // 一次 Python 批量求值（后台线程；引擎未就绪 → 整体失败，各槽不占位）
     guard !texts.isEmpty else { return result }
     let perFormula = PyTDXFormulaBridge.evaluateFormulasWithUnits(formulas: texts, data: req.data,
-                                                                  period: req.key.targetPeriod)
+                                                                  period: req.key.targetPeriod,
+                                                                  priority: priority)
 
     // 回填：主图成功单元按序占位；副图行按保留规则逐行占位（规则与前台一致）
     var mainIndex = 0
@@ -700,7 +701,7 @@ extension KlineChartView {
         let ticket = asOfModel.ticket
         asOfModel.inFlight = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = evaluateAsOf(req)
+            let result = evaluateAsOf(req, priority: .interactive)
             DispatchQueue.main.async {
                 self.asOfModel.inFlight = false
                 // 期间已有更新的调度（或光标消失/清场）→ 丢弃本次结果

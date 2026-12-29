@@ -31,11 +31,13 @@ enum DbWriteBridge {
 
     /// 统一入口：跑一次 `db_write.py` op，返回 `result` 字典。
     static func run(_ op: String, _ input: [String: Any],
-                    timeout: TimeInterval) -> Result<[String: Any], Failure> {
+                    timeout: TimeInterval,
+                    priority: PyTaskPriority = .normal) -> Result<[String: Any], Failure> {
         guard KlinePythonBridge.shared.isReady else { return .failure(.engineNotReady) }
         var payload = input
         payload["op"] = op
-        switch KlinePythonBridge.shared.blockingCall(script: "db_write", input: payload, timeout: timeout) {
+        switch KlinePythonBridge.shared.blockingCall(script: "db_write", input: payload, timeout: timeout,
+                                                     priority: priority) {
         case .failure(let e):
             return .failure(.callError(String(describing: e)))
         case .success(let data):
@@ -58,7 +60,8 @@ enum DbWriteBridge {
     static func dbQueryBatch(dbPath: String, table: String,
                              requests: [(metaID: Int, limit: Int?)],
                              maxDate: Int? = nil,
-                             timeout: TimeInterval = 120) -> Result<[Int: [[Any]]], Failure> {
+                             timeout: TimeInterval = 120,
+                             priority: PyTaskPriority = .normal) -> Result<[Int: [[Any]]], Failure> {
         guard KlinePythonBridge.shared.isReady else { return .failure(.engineNotReady) }
         let symbols: [[String: Any]] = requests.map { r in
             var d: [String: Any] = ["metaID": r.metaID]
@@ -71,7 +74,7 @@ enum DbWriteBridge {
         // 出参走 `__bin_out__`（键 = metaID，值 = 行扁平化的 double 序列）→ 必须用 bin 通道读回
         switch KlinePythonBridge.shared.blockingCallBin(script: "db_write", input: input,
                                                         seriesBin: [:], seriesInto: "",
-                                                        timeout: timeout) {
+                                                        timeout: timeout, priority: priority) {
         case .failure(let e):
             return .failure(.callError(String(describing: e)))
         case .success(let bin):

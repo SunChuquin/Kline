@@ -493,7 +493,7 @@ struct IndicatorEditSheet: View {
                 }
                 return
             }
-            switch PyTDXFormulaBridge.evaluateText(formulas: [formula], data: data, period: period).first {
+            switch PyTDXFormulaBridge.evaluateText(formulas: [formula], data: data, period: period, priority: .interactive).first {
             case .some(.success(let lines)):
                 let desc = lines.map { line in
                     let last = line.values.last(where: { !$0.isNaN }).map { String(format: "%.3f", $0) } ?? "-"
