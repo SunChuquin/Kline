@@ -220,7 +220,14 @@ final class TrainingSessionController: ObservableObject {
     /// 账户类型 / 本金 / 交易模式沿用单人训练上次的持久化设置；金额账户无满足条件标的时回落百分比账户。
     @discardableResult
     func beginBlindRandom() async -> Bool {
-        guard !isActive, !blindStartInFlight else { return false }
+        if isActive {
+            DebugLogger.shared.log("[Training] 双盲训练忽略点击：已有训练会话 metaID=\(meta?.id ?? 0)")
+            return false
+        }
+        guard !blindStartInFlight else {
+            DebugLogger.shared.log("[Training] 双盲训练忽略点击：启动流程在途")
+            return false
+        }
         blindStartInFlight = true
         defer { blindStartInFlight = false }
 

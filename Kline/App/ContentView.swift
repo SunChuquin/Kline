@@ -159,6 +159,8 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            // 训练态若在根视图出现前已建立（如从后台恢复/快速点击），补一次初始同步，避免漏收 $meta 首值
+            trainingMeta = TrainingSessionController.shared.meta
             // App 启动即实例化行情行缓存，触发行情数值预热（无需等行情页首次打开）
             _ = MarketRowCache.shared
             MarketRowCache.shared.prewarmMarketData()
