@@ -31,8 +31,29 @@ final class ChartCacheStore {
         var prefetchDone = false
         /// 后台预计算是否进行中（避免对同一周期重复启动）
         var isPrefetching = false
-        /// 计算该缓存时所用的指标配置指纹：配置（主/副图指标与参数）变了，缓存视为无效需重算
+        /// 计算该缓存时所用的指标配置整条指纹（兼容旧逻辑/诊断）
         var configFingerprint = ""
+        /// 主图 part 的配置指纹（READY 时代表该曲线对应的配置；空串也可能是合法配置）
+        var mainFingerprint = ""
+        /// 三个副图槽位各自的配置指纹
+        var subFingerprints: [String] = ["", "", ""]
+        /// part 是否已有按该指纹计算完成的曲线（允许配置串为空 / 曲线为空的合法结果）
+        var mainReady = false
+        var subReady: [Bool] = [false, false, false]
+
+        /// 主图缓存是否可直接复用（已完成且指纹一致、曲线长度与当前数据对齐）
+        func mainUsable(currentPart: String, dataCount: Int) -> Bool {
+            mainReady && mainFingerprint == currentPart
+                && mainCurves.allSatisfy { $0.values.count == dataCount }
+        }
+
+        /// 副图槽位缓存是否可直接复用
+        func subUsable(slot: Int, currentPart: String, dataCount: Int) -> Bool {
+            guard slot >= 0, slot < 3, slot < subFingerprints.count, slot < subReady.count else { return false }
+            guard subReady[slot], subFingerprints[slot] == currentPart else { return false }
+            guard let curves = subCurves[slot] else { return false }
+            return curves.allSatisfy { $0.values.count == dataCount }
+        }
     }
 
     struct CacheKey: Hashable {
@@ -52,6 +73,10 @@ final class ChartCacheStore {
         e.prefetchDone = src.prefetchDone
         e.isPrefetching = false
         e.configFingerprint = src.configFingerprint
+        e.mainFingerprint = src.mainFingerprint
+        e.subFingerprints = src.subFingerprints
+        e.mainReady = src.mainReady
+        e.subReady = src.subReady
         return e
     }
 
@@ -84,7 +109,7 @@ final class ChartCacheStore {
             e = existing
         } else if let diskEntry = IndicatorDiskCache.shared.loadEntry(
             metaId: metaId, period: period,
-            currentFingerprint: KlineChartView.currentConfigFingerprint(period: period)) {
+            currentParts: KlineChartView.currentConfigParts(period: period)) {
             entries[key] = diskEntry
             e = diskEntry
         } else {
@@ -111,12 +136,12 @@ final class ChartCacheStore {
         draftMetaID = metaId
         for p in periods {
             let key = CacheKey(metaId: metaId, period: p)
-            let fp = KlineChartView.currentConfigFingerprint(period: p)
+            let parts = KlineChartView.currentConfigParts(period: p)
             let src: Entry?
             if let existing = entries[key] {
                 src = existing
             } else if let disk = IndicatorDiskCache.shared.loadEntry(metaId: metaId, period: p,
-                                                                     currentFingerprint: fp) {
+                                                                     currentParts: parts) {
                 src = disk
             } else {
                 src = nil
@@ -152,12 +177,12 @@ final class ChartCacheStore {
     /// 内存 + 磁盘缓存条目数（性能日志用）
     var totalEntryCount: Int { entries.count + IndicatorDiskCache.shared.storedEntryCount }
 
-    /// 指标配置变化时，使该 (标的, 周期) 缓存失效：
-    /// 若缓存所用指纹与当前配置不一致（旧配置残留），清掉「完成标记 / 覆盖末端 / 曲线」，
-    /// 防止旧配置的完成状态被误当成当前配置的完成状态（否则切换周期后进度条卡死、指标不更新）。
-    /// 返回 true 表示确实发生了失效重置（调用方应同步把自身预计算进度归零，避免写回把覆盖末端顶回去）
+    /// 配置对比（part 粒度）：清掉与当前配置不符的 part 曲线并返回变更集合；
+    /// 指纹一致且曲线长度匹配的 part 保持原样（不整条失效、不整条重算）。
+    /// 返回空集合表示无需清理（没有已失效的旧 part），上层仍应按 `mainUsable/subUsable` 判断缺失。
     @discardableResult
-    func invalidateIfConfigChanged(metaId: Int, period: KlinePeriod, currentFingerprint: String) -> Bool {
+    func invalidateChangedParts(metaId: Int, period: KlinePeriod,
+                                currentParts: IndicatorConfigParts) -> IndicatorChangedParts {
         let key = CacheKey(metaId: metaId, period: period)
         let target: Entry?
         if let draftMetaID {
@@ -165,22 +190,35 @@ final class ChartCacheStore {
         } else {
             target = entries[key]
         }
-        guard let e = target else { return false }
-        guard e.configFingerprint != currentFingerprint else { return false }
-        // 新建空条目（尚无任何旧配置缓存）：只记录当前配置指纹，不算「配置变化」。
-        // 若返回 true，调用方会立即启动后台全量预取（Python 全历史），抢占同帧的前台预热波次，
-        // 导致切卡后新标的几秒内只有 K 线、指标迟迟不显示（预热结果迟到还会被全量完成后的保护忽略）
-        if e.configFingerprint.isEmpty {
-            e.configFingerprint = currentFingerprint
-            return false
+        guard let e = target else { return IndicatorChangedParts() }
+        var changed = IndicatorChangedParts()
+        if e.mainReady && e.mainFingerprint != currentParts.main {
+            e.mainCurves = []
+            e.mainCache = MainIndicatorCache()
+            e.mainFingerprint = ""
+            e.mainReady = false
+            changed.main = true
         }
-        e.prefetchDone = false
-        e.bgCoverageEnd = 0
-        e.mainCurves = []
-        e.mainCache = MainIndicatorCache()
-        e.subCurves = [:]
-        e.configFingerprint = currentFingerprint
-        return true
+        for i in 0..<3 {
+            let cur = i < currentParts.subs.count ? currentParts.subs[i] : ""
+            if i >= e.subFingerprints.count {
+                e.subFingerprints.append("")
+                e.subReady.append(false)
+            }
+            if e.subReady[i] && e.subFingerprints[i] != cur {
+                e.subCurves[i] = nil
+                e.subFingerprints[i] = ""
+                e.subReady[i] = false
+                changed.subs.insert(i)
+            }
+        }
+        if !changed.isEmpty {
+            e.prefetchDone = false
+            e.bgCoverageEnd = 0
+            e.coverageStart = 0
+            e.coverageEnd = -1
+        }
+        return changed
     }
 
     private func touch(_ metaId: Int) {

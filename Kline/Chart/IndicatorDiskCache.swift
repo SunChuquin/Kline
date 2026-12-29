@@ -351,12 +351,8 @@ private enum EntryDiskCodec {
             w.writeBool(false)
         }
 
-        if let ck = line.chanKind {
-            w.writeBool(true)
-            w.writeString(ck)
-        } else {
-            w.writeBool(false)
-        }
+        // 磁盘格式兼容占位：chanKind 字段已随缠论移除，恒写 false
+        w.writeBool(false)
     }
 
     private static func readLine(from r: inout ByteReader) -> IndicatorLine? {
@@ -404,11 +400,10 @@ private enum EntryDiskCodec {
             keyIndices = keys
         }
 
+        // 兼容旧缓存：chanKind 字段已随缠论移除，读到时丢弃（保持二进制格式对齐）
         guard let hasChan = r.readBool() else { return nil }
-        var chanKind: String? = nil
         if hasChan {
-            guard let ck = r.readString() else { return nil }
-            chanKind = ck
+            guard r.readString() != nil else { return nil }
         }
 
         return IndicatorLine(name: name,
@@ -422,8 +417,7 @@ private enum EntryDiskCodec {
                              values2: values2,
                              stickWidth: stickWidth,
                              breakOnNaN: breakOnNaN,
-                             keyIndices: keyIndices,
-                             chanKind: chanKind)
+                             keyIndices: keyIndices)
     }
 }
 
@@ -447,21 +441,6 @@ struct IndicatorChangedParts: Equatable {
     var main: Bool = false
     var subs: Set<Int> = []
     var isEmpty: Bool { !main && subs.isEmpty }
-}
-
-/// 单周期的缓存更新计划
-enum IndicatorPeriodUpdate: Equatable {
-    case clean
-    case partial(IndicatorChangedParts)
-    case full
-
-    var changedParts: IndicatorChangedParts {
-        switch self {
-        case .clean: return IndicatorChangedParts()
-        case .partial(let c): return c
-        case .full: return IndicatorChangedParts(main: true, subs: [0, 1, 2])
-        }
-    }
 }
 
 // MARK: - 磁盘缓存管理
@@ -502,15 +481,6 @@ final class IndicatorDiskCache {
         var totalBytes: Int64
     }
 
-    private struct RewriteWriter {
-        let period: KlinePeriod
-        let fileName: String
-        let url: URL
-        let handle: FileHandle
-        var offset: Int64 = 0
-        var metas: [EntryMeta] = []
-    }
-
     private let fm = FileManager.default
     private let dirName = "IndicatorCache"
     private let legacyPackName = "pack.bin"
@@ -523,11 +493,6 @@ final class IndicatorDiskCache {
     private var packValidPeriods: Set<KlinePeriod> = []
     private var prepared = false
     private var cacheValid = false
-
-    /// 增量重写状态：按周期打开新 pack 文件，全部成功后再原子切换 manifest
-    private var rewriters: [KlinePeriod: RewriteWriter] = [:]
-    private var rewriting = false
-    private var rewriteOldManifest: Manifest?
 
     private static let manifestEncoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -650,7 +615,6 @@ final class IndicatorDiskCache {
         if prepared { return cacheValid }
         prepared = true
         cacheValid = false
-        guard !rewriting else { return false }
         excludeDirFromBackupIfNeeded()
         ensureDir()
 
@@ -875,46 +839,58 @@ final class IndicatorDiskCache {
         return parts
     }
 
-    /// 计算单周期更新计划：clean / partial(仅变更 part) / full
-    func periodUpdatePlan(metas: [MetaItem], period: KlinePeriod) -> IndicatorPeriodUpdate {
-        guard ensurePrepared(), cacheValid, packValidPeriods.contains(period),
-              let m = manifest else { return .full }
-        let currentParts = KlineChartView.currentConfigParts(period: period)
-        let currentFP = currentParts.fullFingerprint
-        var allEntriesMatch = true
-        for meta in metas {
-            guard let em = index[ChartCacheStore.CacheKey(metaId: meta.id, period: period)] else {
-                return .full
-            }
-            if em.configFingerprint != currentFP { allEntriesMatch = false; break }
-        }
-        if allEntriesMatch { return .clean }
-        guard let oldParts = m.partFingerprints?[period.rawValue], oldParts.subs.count == 3 else {
-            return .full
-        }
-        var changed = IndicatorChangedParts()
-        if oldParts.main != currentParts.main { changed.main = true }
-        for i in 0..<3 where oldParts.subs[i] != currentParts.subs[i] {
-            changed.subs.insert(i)
-        }
-        if changed.isEmpty { return .full }
-        return .partial(changed)
-    }
-
-    /// 读取原始条目（不校验配置指纹，供增量重写时复用未变更 part）
-    func loadRawEntry(metaId: Int, period: KlinePeriod) -> ChartCacheStore.Entry? {
+    /// 按需读取单条缓存并发码（同步、切片读；仅 main 线程调用）。
+    /// 支持 part 级复用：整条指纹不匹配时，仍加载 part 指纹匹配的部分（主图 / 副图槽位各自判定），
+    /// 不匹配的 part 在 Entry 中留空指纹，由上层只重算缺失 part。
+    func loadEntry(metaId: Int, period: KlinePeriod, currentParts: IndicatorConfigParts) -> ChartCacheStore.Entry? {
         guard ensurePrepared(), cacheValid, packValidPeriods.contains(period) else { return nil }
         let key = ChartCacheStore.CacheKey(metaId: metaId, period: period)
         guard let meta = index[key] else { return nil }
-        return decodeEntry(meta: meta, period: period)
-    }
-
-    /// 按需读取单条缓存并发码（同步、切片读；仅 main 线程调用）
-    func loadEntry(metaId: Int, period: KlinePeriod, currentFingerprint: String) -> ChartCacheStore.Entry? {
-        guard ensurePrepared(), cacheValid, packValidPeriods.contains(period) else { return nil }
-        let key = ChartCacheStore.CacheKey(metaId: metaId, period: period)
-        guard let meta = index[key], meta.configFingerprint == currentFingerprint else { return nil }
-        return decodeEntry(meta: meta, period: period)
+        // 缓存对应的 part 配置指纹：优先 manifest.partFingerprints（schema v3），
+        // 旧缓存缺少 part 信息时只有整条指纹匹配才可复用
+        let storedParts: IndicatorConfigParts
+        if let parts = manifest?.partFingerprints?[period.rawValue], parts.subs.count == 3 {
+            storedParts = parts
+        } else if meta.configFingerprint == currentParts.fullFingerprint {
+            storedParts = currentParts
+        } else {
+            return nil
+        }
+        let mainMatches = storedParts.main == currentParts.main
+        var subMatches: [Bool] = []
+        for i in 0..<3 {
+            let cur = i < currentParts.subs.count ? currentParts.subs[i] : ""
+            let old = i < storedParts.subs.count ? storedParts.subs[i] : ""
+            subMatches.append(cur == old)
+        }
+        guard mainMatches || subMatches.contains(true) else { return nil }
+        guard let entry = decodeEntry(meta: meta, period: period) else { return nil }
+        // 匹配的 part 保留指纹并标 ready（可复用曲线）；不匹配的 part 清空曲线（待重算）
+        entry.mainFingerprint = mainMatches ? storedParts.main : ""
+        entry.mainReady = mainMatches
+        if !mainMatches {
+            entry.mainCurves = []
+            entry.mainCache = MainIndicatorCache()
+        }
+        entry.subFingerprints = ["", "", ""]
+        entry.subReady = [false, false, false]
+        for i in 0..<3 {
+            if subMatches[i] {
+                entry.subFingerprints[i] = storedParts.subs[i]
+                entry.subReady[i] = true
+            } else {
+                entry.subCurves[i] = nil
+            }
+        }
+        entry.configFingerprint = storedParts.fullFingerprint
+        if !mainMatches || subMatches.contains(false) {
+            // 仅部分 part 可复用：完成标记/覆盖进度归零，由上层只重算缺失 part
+            entry.prefetchDone = false
+            entry.bgCoverageEnd = 0
+            entry.coverageStart = 0
+            entry.coverageEnd = -1
+        }
+        return entry
     }
 
     private func decodeEntry(meta: EntryMeta, period: KlinePeriod) -> ChartCacheStore.Entry? {
@@ -946,172 +922,8 @@ final class IndicatorDiskCache {
         }
     }
 
-    // MARK: 增量重写（按周期分片，part 级复用旧曲线）
-
-    /// 开始重写指定周期：每个周期新建独立 pack 文件（旧 manifest/pack 在 finish 前保持有效）
-    func beginRewrite(periods: [KlinePeriod]) -> Bool {
-        guard !rewriting else { return false }
-        ensureDir()
-        rewriters.removeAll()
-        for p in periods {
-            let name = "pack_\(p.folderName)_\(UUID().uuidString).bin"
-            let url = dirURL.appendingPathComponent(name)
-            guard fm.createFile(atPath: url.path, contents: nil),
-                  let handle = try? FileHandle(forWritingTo: url) else {
-                cancelRewrite()
-                DebugLogger.shared.log("[IndicatorDiskCache] 创建重写 pack 失败 period=\(p.rawValue)")
-                return false
-            }
-            rewriters[p] = RewriteWriter(period: p, fileName: name, url: url, handle: handle)
-        }
-        rewriting = true
-        rewriteOldManifest = manifest
-        return true
-    }
-
-    @discardableResult
-    func appendRewriteEntry(_ entry: ChartCacheStore.Entry, metaId: Int, period: KlinePeriod) -> Bool {
-        guard rewriting, var w = rewriters[period] else { return false }
-        let blob = EntryDiskCodec.encode(entry)
-        do {
-            try w.handle.write(contentsOf: blob)
-        } catch {
-            DebugLogger.shared.log("[IndicatorDiskCache] 写入重写 pack 失败 meta=\(metaId) period=\(period.rawValue)：\(error.localizedDescription)")
-            return false
-        }
-        let meta = EntryMeta(metaId: metaId,
-                             period: period.rawValue,
-                             offset: w.offset,
-                             length: blob.count,
-                             coverageStart: entry.coverageStart,
-                             coverageEnd: entry.coverageEnd,
-                             bgCoverageEnd: entry.bgCoverageEnd,
-                             prefetchDone: entry.prefetchDone,
-                             configFingerprint: entry.configFingerprint)
-        w.metas.append(meta)
-        w.offset += Int64(blob.count)
-        rewriters[period] = w
-        return true
-    }
-
-    /// 结束重写：生成新 manifest（条目数不变）并原子写入，成功后删除被替换的旧 pack 文件
-    @discardableResult
-    func finishRewrite(newConfigFingerprints: [String: String],
-                       newPartFingerprints: [String: IndicatorConfigParts]) -> Bool {
-        guard rewriting else { return false }
-        let oldManifest = rewriteOldManifest
-        var newPackFiles = oldManifest?.packFiles ?? [:]
-        var newConfigFPs = oldManifest?.configFingerprints ?? [:]
-        var newPartFPs = oldManifest?.partFingerprints ?? [:]
-        var byKey: [ChartCacheStore.CacheKey: EntryMeta] = [:]
-        if let oldEntries = oldManifest?.entries {
-            for e in oldEntries {
-                if let p = KlinePeriod(rawValue: e.period) {
-                    byKey[ChartCacheStore.CacheKey(metaId: e.metaId, period: p)] = e
-                }
-            }
-        }
-        let oldPackFiles = oldManifest?.packFiles ?? [:]
-        var replacedOldFiles: [URL] = []
-        for (p, w) in rewriters {
-            try? w.handle.synchronize()
-            try? w.handle.close()
-            newPackFiles[p.rawValue] = w.fileName
-            if let oldName = oldPackFiles[p.rawValue], oldName != w.fileName {
-                replacedOldFiles.append(dirURL.appendingPathComponent(oldName))
-            }
-            byKey = byKey.filter { $0.key.period != p }
-            for m in w.metas {
-                byKey[ChartCacheStore.CacheKey(metaId: m.metaId, period: p)] = m
-            }
-        }
-        for (raw, fp) in newConfigFingerprints { newConfigFPs[raw] = fp }
-        for (raw, parts) in newPartFingerprints { newPartFPs[raw] = parts }
-
-        let periodOrder: [String: Int] = Dictionary(
-            uniqueKeysWithValues: KlinePeriod.allCases.enumerated().map { ($1.rawValue, $0) })
-        let sortedKeys = byKey.keys.sorted { a, b in
-            if a.metaId != b.metaId { return a.metaId < b.metaId }
-            return (periodOrder[a.period.rawValue] ?? 99) < (periodOrder[b.period.rawValue] ?? 99)
-        }
-        let newEntries = sortedKeys.compactMap { byKey[$0] }
-        let totalBytes = newEntries.reduce(Int64(0)) { $0 + Int64($1.length) }
-        let newManifest = Manifest(
-            schemaVersion: Self.schemaVersion,
-            datasetFingerprint: oldManifest?.datasetFingerprint ?? Self.computeDatasetFingerprint(),
-            configFingerprints: newConfigFPs,
-            partFingerprints: newPartFPs,
-            packFiles: newPackFiles,
-            entries: newEntries,
-            createdAt: Date().timeIntervalSince1970,
-            totalBytes: totalBytes)
-        let rewrittenPeriodNames = rewriters.keys.map(\.rawValue).sorted().joined(separator: "/")
-        do {
-            let data = try Self.manifestEncoder.encode(newManifest)
-            try data.write(to: manifestURL, options: .atomic)
-            for url in replacedOldFiles { try? fm.removeItem(at: url) }
-            rewriters.removeAll()
-            rewriting = false
-            rewriteOldManifest = nil
-            manifest = newManifest
-
-            var idx: [ChartCacheStore.CacheKey: EntryMeta] = [:]
-            idx.reserveCapacity(newEntries.count)
-            for e in newEntries {
-                if let p = KlinePeriod(rawValue: e.period) {
-                    idx[ChartCacheStore.CacheKey(metaId: e.metaId, period: p)] = e
-                }
-            }
-            index = idx
-            var valid: Set<KlinePeriod> = []
-            for p in KlinePeriod.allCases {
-                guard let name = newPackFiles[p.rawValue] else { continue }
-                let url = dirURL.appendingPathComponent(name)
-                guard let size = ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value else { continue }
-                var maxEnd: Int64 = 0
-                for (key, meta) in idx where key.period == p {
-                    maxEnd = max(maxEnd, meta.offset + Int64(meta.length))
-                }
-                if size >= maxEnd { valid.insert(p) }
-            }
-            packValidPeriods = valid
-            cacheValid = !valid.isEmpty
-            prepared = true
-            let msg = String(
-                format: "[IndicatorDiskCache] 增量更新完成：%d 条 · 重写周期=%@ · 有效数据=%.1fMB · manifest=%.2fMB",
-                newEntries.count, rewrittenPeriodNames,
-                Double(totalBytes) / 1024.0 / 1024.0,
-                Double(data.count) / 1024.0 / 1024.0)
-            DebugLogger.shared.log(msg)
-            Self.appendMetrics(msg)
-            return true
-        } catch {
-            DebugLogger.shared.log("[IndicatorDiskCache] 写 manifest 失败：\(error.localizedDescription)")
-            cancelRewrite()
-            return false
-        }
-    }
-
-    /// 取消重写：关闭并删除新 pack 文件，旧 manifest/pack 与索引保持不变
-    func cancelRewrite() {
-        for (_, w) in rewriters {
-            try? w.handle.close()
-            try? fm.removeItem(at: w.url)
-        }
-        rewriters.removeAll()
-        rewriting = false
-        rewriteOldManifest = nil
-    }
-
     /// 清空磁盘缓存（数据源整体变化 / 显式清理时调用）
     func clearAll() {
-        for (_, w) in rewriters {
-            try? w.handle.close()
-            try? fm.removeItem(at: w.url)
-        }
-        rewriters.removeAll()
-        rewriting = false
-        rewriteOldManifest = nil
         index = [:]
         manifest = nil
         packValidPeriods = []
@@ -1164,15 +976,10 @@ final class IndicatorDiskCache {
         index = [:]
         manifest = nil
         packValidPeriods = []
-        rewriting = false
-        rewriters.removeAll()
-        rewriteOldManifest = nil
         return ensurePrepared()
     }
 
-    var storedEntryCount: Int {
-        rewriting ? rewriters.values.reduce(0) { $0 + $1.metas.count } : index.count
-    }
+    var storedEntryCount: Int { index.count }
 
     /// 当前各周期 pack 名称（诊断/测试用）
     var packFileNames: [String: String] {

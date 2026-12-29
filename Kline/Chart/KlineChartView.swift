@@ -23,53 +23,6 @@ func klineDebug(_ message: @autoclosure () -> String) {
     #endif
 }
 
-/// 绘制层探针：记录「缠论通道行实际送入 stroke 的点数/游程/坐标/颜色」，
-/// 落盘 Documents/chan_stroke_probe.jsonl（同窗口同通道只写一次）。
-/// 用于区分「数据层没值」「绘制层丢点」「坐标层错位」「画了但不可见（alpha/越界）」。
-final class ChanStrokeProbe {
-    static let shared = ChanStrokeProbe()
-    private var seen = Set<String>()
-    private let url: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
-        .appendingPathComponent("chan_stroke_probe.jsonl")
-    private init() {}
-
-    func record(key: String, row: [String: Any]) {
-        guard !seen.contains(key) else { return }
-        if seen.count > 400 { seen.removeAll() }   // 防无限增长：清空后允许重写同窗口
-        seen.insert(key)
-        // JSONSerialization 遇到 NaN/±Inf 会抛 ObjC 异常（NSInvalidArgumentException
-        // "Invalid number value (NaN) in JSON write"），try? 接不住，直接 abort 闪退。
-        // 探针里「窗口内无有效点」时坐标初值就是 .nan（如 drawPolyRuns 的 firstX），
-        // 故序列化前统一把非有限数值替换成 -1（与 yMin/yMax 的"无值哨兵"口径一致）。
-        let safeRow = row.mapValues { Self.sanitized($0) }
-        guard let url,
-              let data = try? JSONSerialization.data(withJSONObject: safeRow, options: [.sortedKeys])
-        else { return }
-        var line = data
-        line.append(0x0A)
-        if let fh = try? FileHandle(forWritingTo: url) {
-            fh.seekToEndOfFile()
-            fh.write(line)
-            try? fh.close()
-        } else {
-            try? line.write(to: url, options: .atomic)
-        }
-    }
-
-    /// 探针行数值兜底：NaN/±Inf 统一替换为哨兵 -1。
-    /// 非有限值只可能来自「该通道在当前窗口内没有有效点」（如 drawPolyRuns 的 firstX 初值 .nan），
-    /// 配合行内 points 字段即可判读为"本窗口无值"，不会与真实坐标混淆。
-    private static func sanitized(_ value: Any) -> Any {
-        switch value {
-        case let d as Double: return d.isFinite ? d : -1.0
-        case let f as Float: return f.isFinite ? Double(f) : -1.0
-        case let c as CGFloat: return c.isFinite ? Double(c) : -1.0
-        default: return value
-        }
-    }
-}
-
-
 /// 行情 K 线图。
 struct KlineChartView: View {
     private let series: ChartSeries
@@ -401,10 +354,10 @@ struct KlineChartView: View {
         let m = subModel(from: selection)
         guard loadCache, let metaId, !all.isEmpty else { return m }
         let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
-        let fp = currentConfigFingerprint(period: period)
-        guard entry.configFingerprint == fp, entry.bgCoverageEnd >= all.count - 1,
-              let curves = entry.subCurves[slot], !curves.isEmpty,
-              curves.allSatisfy({ $0.values.count == all.count }) else { return m }
+        let parts = currentConfigParts(period: period)
+        guard slot >= 0, slot < parts.subs.count,
+              entry.subUsable(slot: slot, currentPart: parts.subs[slot], dataCount: all.count),
+              let curves = entry.subCurves[slot] else { return m }
         m.curves = curves
         let customInd = CustomIndicatorStore.shared.indicators.first { $0.id == m.activeCustomID }
         m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
@@ -586,14 +539,6 @@ struct KlineChartView: View {
         var arr = slice
         arr[idx - startIndex] = f
         return arr
-    }
-
-    /// 缠论中枢轨道通道（区间内常值、区间外 NaN）：绘制时对超出 y 轴范围的轨道削顶钳边
-    static func isChanRail(_ kind: String?) -> Bool {
-        switch kind {
-        case "CHANBIZG", "CHANBIZD", "CHANSEGZG", "CHANSEGZD": return true
-        default: return false
-        }
     }
 
     var priceRange: ClosedRange<Double> {
@@ -921,17 +866,9 @@ struct KlineChartView: View {
             // 把主图指标按钮标题/点击行为同步给外层信息栏
             syncMainLegendPortal()
             // 副图配置已持久化在共享仓库，无需重置
-            // 联动隔离视图（isolatedSubs=metaId=nil）：强制前台同步重算，
-            // 不依赖共享缓存/后台预计算推进，保证搜索切标后新标的副图第一时间完整显示。
-            // 普通单图（有缓存可用）：先走不强制路径，命中缓存恢复/短可见窗口近似后由后台补齐。
+            // 缓存可复用的 part 直接恢复显示；缓存缺失的 part 由 startPrefetch 后台补齐（无前台近似）。
             refreshCurves(force: isolatedSubs)
-            // 先显示当前可见窗口（不卡），随后后台全量预计算更久远历史指标。
-            // 单图：此处立即发起（有 (标的,周期) 缓存短路，一次性）。
-            // 联动多图 tile：**不**在此立即发起——缓存未命中时立即发起会抢在预热波次之前占住
-            // 共享引擎队列，把前台近似顶成全量（用户实证"多图都是全量"）；改为预热波次落盘后触发，
-            // 见 kickPrefetchAfterWarmup()（保证「先预热 → 再全量」的顺序与每格只跑一次）。
-            // 缓存命中时 startPrefetch 本身会被完成标记短路，跳过调用无副作用。
-            if metaId != nil && !isLinkedTile { startPrefetch() }
+            if metaId != nil { startPrefetch() }
             notifyHasCursor()
             // 多周期联动范围框：模式已开启且本格是最右侧基准视图时补发初始范围
             // （模式开启瞬间由 onChange 触发；本处覆盖「tile 数据晚到、KlineChartView 后创建」的时序）
@@ -982,6 +919,7 @@ struct KlineChartView: View {
             // 否则任务会继续向「共享的副图模型」写曲线，与切换后的新视图抢写，
             // 导致副图曲线错位/变空。其它周期由后台 prefetchOtherPeriod 独立补齐
             computation.prefetchToken = nil
+            computation.prefetchParts = nil
             // 同时终止惯性滑动：CADisplayLink 持有动画器 target，不终止会随悬空闭包
             // 继续写已销毁视图的 @State（白耗帧且可能掩盖新视图的初始状态）
             cancelPanInertia()
@@ -1480,23 +1418,11 @@ struct KlineChartView: View {
         }
     }
 
-    /// 配置快照切换（草稿回退/提交）后：先把覆盖状态对齐到当前配置的缓存条目，
-    /// 再同步副图选择并强制刷新，避免草稿期间 bgCoverageEnd 归零导致旧缓存无法恢复。
+    /// 配置快照切换（草稿回退/提交）后：作废旧任务、同步副图选择并强制刷新；
+    /// 可复用的缓存 part 由 recomputeMainCurves/recomputeSub 按指纹逐 part 恢复，缺失 part 由 startPrefetch 补齐。
     func reloadCurvesFromCacheOnConfigRestore() {
         computation.prefetchToken = nil
-        if !isTrainingMode, let metaId {
-            let entry = ChartCacheStore.shared.entry(for: metaId, period: period)
-            let fp = KlineChartView.currentConfigFingerprint(period: period)
-            if entry.configFingerprint == fp,
-               entry.mainCurves.allSatisfy({ $0.values.count == sortedData.count }) {
-                computation.mainCurves = entry.mainCurves
-                computation.mainCache = entry.mainCache
-                computation.indicatorCoverageStart = entry.coverageStart
-                computation.indicatorCoverageEnd = entry.coverageEnd
-                computation.bgCoverageEnd = entry.bgCoverageEnd
-                computation.prefetchDoneFingerprint = nil
-            }
-        }
+        computation.prefetchParts = nil
         syncSubSelectionsFromStore()
         syncCustomAfterStoreChange()
         refreshCurves(force: true)
@@ -1899,20 +1825,6 @@ struct MainChartCanvas: View, Equatable {
             drawStickRange(ctx, curve: curve, low: low, h: h, step: step)
             return
         }
-        // 缠论中枢轨道（区间内常值横线）：K 线优先的 y 轴下，越界轨道钳到画布边缘并以虚线/降透明度
-        // 提示"真实值在屏幕外"，既不压扁 K 线，也不会整条轨道消失
-        if KlineChartView.isChanRail(curve.chanKind) {
-            drawRailRuns(ctx, curve: curve, h: h, dimFrom: dimFromIndex, dimAlpha: dimAlpha)
-            return
-        }
-        // 缠论笔/段折线：**不做抽样**，窗口内每一段有值区间逐点绘制。
-        // 笔/段是全历史一条超长游程，游程起点通常在窗口之外；任何"按 step 抽样 + 依赖游程起点"
-        // 的写法都可能把窗口内这一段整条跳过。这里直接按窗口切片逐点描边，
-        // 保证「窗口内存在有效值 ⇒ 该段必然画出」，且外形与分段直线完全一致。
-        if curve.chanKind != nil {
-            drawPolyRuns(ctx, curve: curve, h: h, dimFrom: dimFromIndex, dimAlpha: dimAlpha)
-            return
-        }
         let extra = curve.keyIndices
         switch curve.style {
         case .dotline:
@@ -1947,139 +1859,6 @@ struct MainChartCanvas: View, Equatable {
         case .nodraw:
             break
         }
-    }
-
-    /// 缠论中枢轨道绘制：区间内常值 → 逐段等宽横线。
-    /// y 轴采用 K 线优先（不并入轨道范围），故轨道值可能落在 [priceMin, priceMax] 之外：
-    /// 越界段**钳到画布上/下边缘**并改用虚线 + 降透明度，明确表示"真实值在屏幕外"，
-    /// 既不会把 K 线压扁，也不会让整条轨道被裁掉看不见。
-    private func drawRailRuns(_ ctx: GraphicsContext, curve: CanvasCurve, h: CGFloat,
-                              dimFrom: Int?, dimAlpha: Double) {
-        let values = curve.values
-        let boundary = dimFrom ?? values.count
-        var runs = 0, clamped = 0
-        var yMin = CGFloat.greatestFiniteMagnitude, yMax = -CGFloat.greatestFiniteMagnitude
-        var i = 0
-        while i < values.count {
-            if values[i].isNaN { i += 1; continue }
-            var j = i
-            while j + 1 < values.count, !values[j + 1].isNaN { j += 1 }
-            let v = values[i]   // 轨道在区间内恒为常值
-            let above = v > priceMax
-            let below = v < priceMin
-            let outOfBand = above || below
-            let y = outOfBand ? (above ? 0 : h) : yPos(v, h: h)
-            runs += 1
-            if outOfBand { clamped += 1 }
-            yMin = min(yMin, y); yMax = max(yMax, y)
-            // 与折线同口径：段首/段尾各向外扩半根 K 线（单 bar 段即一根等宽横线）
-            func stroke(_ a: Int, _ b: Int, dim: Bool) {
-                guard a <= b else { return }
-                var x0 = (CGFloat(a) + 0.5) * candleSpacing
-                var x1 = (CGFloat(b) + 0.5) * candleSpacing
-                if a == i { x0 -= candleSpacing * 0.5 }
-                if b == j { x1 += candleSpacing * 0.5 }
-                var p = Path()
-                p.move(to: CGPoint(x: x0, y: y))
-                p.addLine(to: CGPoint(x: x1, y: y))
-                var color = dim ? curve.color.opacity(dimAlpha) : curve.color
-                var style = StrokeStyle(lineWidth: curve.lineWidth)
-                if outOfBand {
-                    color = color.opacity(0.55)
-                    style = StrokeStyle(lineWidth: curve.lineWidth, dash: [4, 3])
-                }
-                ctx.stroke(p, with: .color(color), style: style)
-            }
-            // 联动复盘：历史段原色、未来段淡化
-            if i < boundary { stroke(i, min(j, boundary - 1), dim: false) }
-            if j >= boundary { stroke(max(i, boundary), j, dim: true) }
-            i = j + 1
-        }
-        recordStrokeProbe(kind: curve.chanKind ?? "RAIL", extra: [
-            "path": "rail", "runs": runs, "points": runs * 2, "style": curve.style.rawValue,
-            "clampedRuns": clamped, "yMin": Double(yMin), "yMax": Double(yMax),
-            "rgba": Self.rgba(curve.color), "lineWidth": curve.lineWidth,
-        ])
-    }
-
-    /// 缠论笔/段折线绘制（**不做抽样**）：窗口切片里的每一段有值区间逐点描边。
-    /// 笔/段是一条贯穿历史的超长游程，游程起点几乎总在窗口左侧之外；这里只按窗口内
-    /// 的数组下标画，绝不因为"游程起点不在窗口内"而跳过，只要窗口内有值就必然画出那一段。
-    private func drawPolyRuns(_ ctx: GraphicsContext, curve: CanvasCurve, h: CGFloat,
-                              dimFrom: Int?, dimAlpha: Double) {
-        let values = curve.values
-        let boundary = dimFrom ?? values.count
-        let s: StrokeStyle = curve.style == .dotline
-            ? StrokeStyle(lineWidth: curve.lineWidth, dash: [3, 3])
-            : StrokeStyle(lineWidth: curve.lineWidth)
-        var hist = Path()
-        var fut = Path()
-        var runs = 0, points = 0
-        var yMin = CGFloat.greatestFiniteMagnitude, yMax = -CGFloat.greatestFiniteMagnitude
-        var xFirst = CGFloat.nan, yFirst = CGFloat.nan, xLast = CGFloat.nan, yLast = CGFloat.nan
-        var i = 0
-        while i < values.count {
-            if values[i].isNaN { i += 1; continue }
-            var j = i
-            while j + 1 < values.count, !values[j + 1].isNaN { j += 1 }
-            runs += 1
-            var histInRun = false, futInRun = false
-            for k in i...j {
-                let x = (CGFloat(k) + 0.5) * candleSpacing
-                let y = yPos(values[k], h: h)
-                points += 1
-                yMin = min(yMin, y); yMax = max(yMax, y)
-                if xFirst.isNaN { xFirst = x; yFirst = y }
-                xLast = x; yLast = y
-                if k < boundary {
-                    if histInRun { hist.addLine(to: CGPoint(x: x, y: y)) }
-                    else { hist.move(to: CGPoint(x: x, y: y)); histInRun = true }
-                } else {
-                    if futInRun { fut.addLine(to: CGPoint(x: x, y: y)) }
-                    else { fut.move(to: CGPoint(x: x, y: y)); futInRun = true }
-                }
-            }
-            i = j + 1
-        }
-        if points > 1 { ctx.stroke(hist, with: .color(curve.color), style: s) }
-        if points > 1 { ctx.stroke(fut, with: .color(curve.color.opacity(dimAlpha)), style: s) }
-        recordStrokeProbe(kind: curve.chanKind ?? "POLY", extra: [
-            "path": "poly", "runs": runs, "points": points,
-            "style": curve.style.rawValue, "valuesCount": values.count,
-            "firstX": Double(xFirst), "firstY": Double(yFirst),
-            "lastX": Double(xLast), "lastY": Double(yLast),
-            "yMin": yMin.isFinite ? Double(yMin) : -1, "yMax": yMax.isFinite ? Double(yMax) : -1,
-            "rgba": Self.rgba(curve.color), "lineWidth": curve.lineWidth,
-            "canvasW": Double(canvasWidthForProbe),
-        ])
-    }
-
-    /// 画布宽度（探针用）：坐标轴上的 x 超出它就意味着绘制在画布外
-    private var canvasWidthForProbe: CGFloat { CGFloat(slice.count) * candleSpacing }
-
-    /// 绘制层探针落盘：键 = 通道种类 + 窗口首末日期 + 点数 + 间距，同窗口同通道只写一次。
-    /// 用于区分「数据层没值」「绘制层丢点」「坐标层错位」——PC 侧经 KlineHTTP 读取，不截图。
-    private func recordStrokeProbe(kind: String, extra: [String: Any]) {
-        var row: [String: Any] = [
-            "kind": kind,
-            "windowFirst": slice.first?.date ?? 0,
-            "windowLast": slice.last?.date ?? 0,
-            "sliceCount": slice.count,
-            "candleSpacing": Double(candleSpacing),
-            "height": Double(height),
-            "priceMin": priceMin, "priceMax": priceMax,
-            "at": Int(Date().timeIntervalSince1970),
-        ]
-        for (k, v) in extra { row[k] = v }
-        let key = "\(kind)|\(slice.first?.date ?? 0)|\(slice.last?.date ?? 0)|\(slice.count)|\(Int(candleSpacing * 100))"
-        ChanStrokeProbe.shared.record(key: key, row: row)
-    }
-
-    /// SwiftUI Color → RGBA（探针用：alpha=0 表示"画了也看不见"）
-    static func rgba(_ c: Color) -> [Double] {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(c).resolvedColor(with: UITraitCollection.current).getRed(&r, green: &g, blue: &b, alpha: &a)
-        return [Double(r), Double(g), Double(b), Double(a)]
     }
 
     /// STICKLINE 绘制：条件成立的 bar 上画 PRICE1↔PRICE2 竖线（宽度 0 = 1pt 细线）。
@@ -2128,16 +1907,6 @@ struct MainChartCanvas: View, Equatable {
             if xFirst.isNaN { xFirst = x }
             xLast = x
         }
-        recordStrokeProbe(kind: curve.chanKind ?? "STICK", extra: [
-            "path": "stick", "runs": drawn, "points": drawn, "bars": drawn,
-            "flatSkipped": flatSkipped, "clampedRuns": clamped,
-            "style": curve.style.rawValue, "valuesCount": curve.values.count,
-            "firstX": xFirst.isNaN ? -1 : Double(xFirst), "lastX": xLast.isNaN ? -1 : Double(xLast),
-            "yMin": yMin.isNaN ? -1 : Double(yMin), "yMax": yMax.isNaN ? -1 : Double(yMax),
-            "rgba": Self.rgba(curve.color), "lineWidth": curve.lineWidth,
-            "stickWidth": curve.stickWidth, "dashWhenOutOfBand": curve.breakOnNaN ? 1 : 0,
-            "canvasW": Double(canvasWidthForProbe),
-        ])
     }
 
     /// 折线绘制，支持联动复盘的「历史原色 / 未来淡化」两段着色：

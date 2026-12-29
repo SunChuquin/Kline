@@ -150,10 +150,6 @@ nonisolated enum DebugPerfSwitches {
     static let chain2Key = "kline.debug.perf.chain2RowNotify"
     static let chain3Key = "kline.debug.perf.chain3Snapshot"
     static let chain4Key = "kline.debug.perf.chain4EngineWarmup"
-    /// 图表指标两段式预热开关（默认开启）：
-    /// 开启 = 先算可见窗口+50根快速上屏，再后台全历史替换；
-    /// 关闭 = 不做预热，打开图表直接一次计算完整历史（首屏更慢但一开始就最准）。
-    static let chartWarmupKey = "kline.debug.perf.chartWarmup"
 
     /// 读取布尔开关；未设置过默认 true（全部开启）
     private static func flag(_ key: String) -> Bool {
@@ -168,8 +164,6 @@ nonisolated enum DebugPerfSwitches {
     static var chain3SnapshotEnabled: Bool { flag(chain3Key) }
     /// 链路 4：启动引擎预热与未就绪首轮预取（关闭后跳过 tdx_eval 预热，且引擎就绪前不发起预取）
     static var chain4EngineWarmupEnabled: Bool { flag(chain4Key) }
-    /// 图表指标两段式预热开关（默认开启）；关闭后图表直接一次全历史计算
-    static var chartWarmupEnabled: Bool { flag(chartWarmupKey) }
 
     fileprivate static func set(_ key: String, _ value: Bool) {
         UserDefaults.standard.set(value, forKey: key)
@@ -197,16 +191,11 @@ final class DebugPerfConfigStore: ObservableObject {
         didSet { guard chain4EngineWarmupEnabled != oldValue else { return }
             DebugPerfSwitches.set(DebugPerfSwitches.chain4Key, chain4EngineWarmupEnabled) }
     }
-    @Published var chartWarmupEnabled: Bool {
-        didSet { guard chartWarmupEnabled != oldValue else { return }
-            DebugPerfSwitches.set(DebugPerfSwitches.chartWarmupKey, chartWarmupEnabled) }
-    }
 
     private init() {
         chain1PrefetchEnabled = DebugPerfSwitches.chain1PrefetchEnabled
         chain2RowNotifyEnabled = DebugPerfSwitches.chain2RowNotifyEnabled
         chain3SnapshotEnabled = DebugPerfSwitches.chain3SnapshotEnabled
         chain4EngineWarmupEnabled = DebugPerfSwitches.chain4EngineWarmupEnabled
-        chartWarmupEnabled = DebugPerfSwitches.chartWarmupEnabled
     }
 }

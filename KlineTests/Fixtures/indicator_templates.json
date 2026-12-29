@@ -7,7 +7,7 @@
       "name": "BIAS-QL",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=6;\nM:=6;\nS:(CLOSE-MA(CLOSE,N))/MA(CLOSE,N)*100;\nMS:MA(S,M);",
+      "formulaTemplate": "N:=PERIOD(6, 6, 6, 6);\nM:=PERIOD(6, 6, 6, 6);\nS:(CLOSE-MA(CLOSE,N))/MA(CLOSE,N)*100;\nMS:MA(S,M);",
       "swiftExpected": "accepted"
     },
     {
@@ -16,7 +16,7 @@
       "name": "BIAS",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N1:=6;\nN2:=12;\nN3:=24;\nB1:(CLOSE-MA(CLOSE,N1))/MA(CLOSE,N1)*100;\nB2:(CLOSE-MA(CLOSE,N2))/MA(CLOSE,N2)*100;\nB3:(CLOSE-MA(CLOSE,N3))/MA(CLOSE,N3)*100;",
+      "formulaTemplate": "N1:=PERIOD(6, 6, 6, 6);\nN2:=PERIOD(12, 12, 12, 12);\nN3:=PERIOD(24, 24, 24, 24);\nB1:(CLOSE-MA(CLOSE,N1))/MA(CLOSE,N1)*100;\nB2:(CLOSE-MA(CLOSE,N2))/MA(CLOSE,N2)*100;\nB3:(CLOSE-MA(CLOSE,N3))/MA(CLOSE,N3)*100;",
       "swiftExpected": "accepted"
     },
     {
@@ -25,7 +25,7 @@
       "name": "BIAS36",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "M:=6;\nA:MA(CLOSE,3)-MA(CLOSE,6);\nB:MA(CLOSE,6)-MA(CLOSE,12);\nMB:MA(A,M);",
+      "formulaTemplate": "M:=PERIOD(6, 6, 6, 6);\nP1:=PERIOD(3, 3, 3, 3);\nP3:=PERIOD(12, 12, 12, 12);\nA:MA(CLOSE,P1)-MA(CLOSE,M);\nB:MA(CLOSE,M)-MA(CLOSE,P3);\nMB:MA(A,M);",
       "swiftExpected": "accepted"
     },
     {
@@ -34,7 +34,7 @@
       "name": "BOLL",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "M:=20;\nMID:MA(CLOSE,M);\nUB:MID+2*STD(CLOSE,M);\nLB:MID-2*STD(CLOSE,M);",
+      "formulaTemplate": "M:=PERIOD(20, 20, 20, 20);\nW:=PERIOD(2, 2, 2, 2);\nMID:MA(CLOSE,M);\nUB:MID+W*STD(CLOSE,M);\nLB:MID-W*STD(CLOSE,M);",
       "swiftExpected": "accepted"
     },
     {
@@ -43,7 +43,7 @@
       "name": "BRAR",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=26;\nBR:SUM(MAX(0,HIGH-REF(CLOSE,1)),N)/SUM(MAX(0,REF(CLOSE,1)-LOW),N)*100;\nAR:SUM(HIGH-OPEN,N)/SUM(OPEN-LOW,N)*100;",
+      "formulaTemplate": "N:=PERIOD(26, 26, 26, 26);\nBR:SUM(MAX(0,HIGH-REF(CLOSE,1)),N)/SUM(MAX(0,REF(CLOSE,1)-LOW),N)*100;\nAR:SUM(HIGH-OPEN,N)/SUM(OPEN-LOW,N)*100;",
       "swiftExpected": "accepted"
     },
     {
@@ -52,7 +52,7 @@
       "name": "CCI",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=14;\nTYP:=(HIGH+LOW+CLOSE)/3;\nCCI:(TYP-MA(TYP,N))*1000/(15*AVEDEV(TYP,N));",
+      "formulaTemplate": "N:=PERIOD(14, 14, 14, 14);\nTYP:=(HIGH+LOW+CLOSE)/3;\nCCI:(TYP-MA(TYP,N))*1000/(15*AVEDEV(TYP,N));",
       "swiftExpected": "accepted"
     },
     {
@@ -61,25 +61,7 @@
       "name": "CDJ",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=3;\nM:=3;\nRSV:=(CLOSE-LLV(LOW,N))/(HHV(HIGH,N)-LLV(LOW,N))*100;\nVALUE:=SMA(RSV,M,1);\nK:SMA(VALUE,M,1);\nD:SMA(K,M,1);\nJ:3*K-2*D;\nNOTEXT_Q:15,DOTLINE;\nNOTEXT_W:85,DOTLINE;\nNOTEXT_E:35,DOTLINE;\nNOTEXT_R:65,DOTLINE;",
-      "swiftExpected": "accepted"
-    },
-    {
-      "fileName": "CHANBI.tdx",
-      "kind": null,
-      "name": "缠论笔中枢",
-      "scope": "main",
-      "group": "",
-      "formulaTemplate": "NOTEXT_BI:CHANBI,LINETHICK2;\nNOTEXT_BIUC:CHANBIUC,COLORLIGRAY,DOTLINE;\nNOTEXT_ZG:CHANBIZG,COLORBLUE;\nNOTEXT_ZD:CHANBIZD,COLORBLUE;\nSTICKLINE(CHANBISEAL,CHANBIZG,CHANBIZD,0,0),COLORBLUE;",
-      "swiftExpected": "accepted"
-    },
-    {
-      "fileName": "CHANSEG.tdx",
-      "kind": null,
-      "name": "缠论段中枢",
-      "scope": "main",
-      "group": "",
-      "formulaTemplate": "NOTEXT_SEG:CHANSEG,LINETHICK2,COLORORANGE;\nNOTEXT_SUC:CHANSEGUC,COLORLIGRAY,DOTLINE;\nNOTEXT_SZG:CHANSEGZG,COLORRED;\nNOTEXT_SZD:CHANSEGZD,COLORRED;\nSTICKLINE(CHANSEGSEAL,CHANSEGZG,CHANSEGZD,0,0),COLORRED;",
+      "formulaTemplate": "N:=PERIOD(9, 9, 9, 9);\nM:=PERIOD(3, 3, 3, 3);\nRSV:=(CLOSE-LLV(LOW,N))/(HHV(HIGH,N)-LLV(LOW,N))*100;\nVALUE:=SMA(RSV,M,1);\nK:SMA(VALUE,M,1);\nD:SMA(K,M,1);\nJ:3*K-2*D;\nNOTEXT_Q:15,DOTLINE;\nNOTEXT_W:85,DOTLINE;\nNOTEXT_E:35,DOTLINE;\nNOTEXT_R:65,DOTLINE;",
       "swiftExpected": "accepted"
     },
     {
@@ -88,7 +70,7 @@
       "name": "CMK",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "N:=10;\nHLC:=REF(MA((H+L+C)/3,N),1);\nHV:=EMA(HHV(H,N),3);\nLV:=EMA(LLV(L,N),3);\nNOTEXT_STOR:EMA(2*HV-LV,3),COLORGRAY,DOTLINE;\nNOTEXT_MIDR:EMA(HLC+HV-LV,3),COLORGRAY,DOTLINE;\nNOTEXT_WEKR:EMA(HLC*2-LV,3),COLORGRAY,DOTLINE;\nNOTEXT_WEKS:EMA(HLC*2-HV,3),COLORGRAY,DOTLINE;\nNOTEXT_MIDS:EMA(HLC-HV+LV,3),COLORGRAY,DOTLINE;\nNOTEXT_STOS:EMA(2*LV-HV,3),COLORGRAY,DOTLINE;",
+      "formulaTemplate": "N:=PERIOD(10, 10, 10, 10);\nHLC:=REF(MA((H+L+C)/3,N),1);\nHV:=EMA(HHV(H,N),3);\nLV:=EMA(LLV(L,N),3);\nNOTEXT_STOR:EMA(2*HV-LV,3),COLORGRAY,DOTLINE;\nNOTEXT_MIDR:EMA(HLC+HV-LV,3),COLORGRAY,DOTLINE;\nNOTEXT_WEKR:EMA(HLC*2-LV,3),COLORGRAY,DOTLINE;\nNOTEXT_WEKS:EMA(HLC*2-HV,3),COLORGRAY,DOTLINE;\nNOTEXT_MIDS:EMA(HLC-HV+LV,3),COLORGRAY,DOTLINE;\nNOTEXT_STOS:EMA(2*LV-HV,3),COLORGRAY,DOTLINE;",
       "swiftExpected": "accepted"
     },
     {
@@ -97,7 +79,7 @@
       "name": "COL",
       "scope": "sub",
       "group": "量能",
-      "formulaTemplate": "N:=20;\nM:=3;\nRSV:=(VOL-LLV(VOL,N))/(HHV(VOL,N)-LLV(VOL,N))*100;\nVALUE:=SMA(RSV,M,1);\nK:SMA(VALUE,M,1);\nD:SMA(K,M,1);\nJ:3*K-2*D;\nNOTEXT_Q:-5,DOTLINE;\nNOTEXT_W:105,DOTLINE;\nNOTEXT_E:35,DOTLINE;\nNOTEXT_R:65,DOTLINE;",
+      "formulaTemplate": "N:=PERIOD(9, 9, 9, 9);\nM:=PERIOD(3, 3, 3, 3);\nRSV:=(VOL-LLV(VOL,N))/(HHV(VOL,N)-LLV(VOL,N))*100;\nVALUE:=SMA(RSV,M,1);\nK:SMA(VALUE,M,1);\nD:SMA(K,M,1);\nJ:3*K-2*D;\nNOTEXT_Q:-5,DOTLINE;\nNOTEXT_W:105,DOTLINE;\nNOTEXT_E:35,DOTLINE;\nNOTEXT_R:65,DOTLINE;",
       "swiftExpected": "accepted"
     },
     {
@@ -106,7 +88,7 @@
       "name": "CR",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=26;\nM1:=10;\nM2:=20;\nM#:=40;\nMID:=REF(HIGH+LOW,1)/2;\nCR:SUM(MAX(0,HIGH-MID),N)/SUM(MAX(0,MID-LOW),N)*100;\nMA1:REF(MA(CR,M1),M1/2.5+1);\nMA2:REF(MA(CR,M2),M2/2.5+1);\nMA3:REF(MA(CR,M3),M3/2.5+1);\nMA4:REF(MA(CR,M4),M4/2.5+1);",
+      "formulaTemplate": "N:=PERIOD(26, 26, 26, 26);\nM1:=PERIOD(10, 10, 10, 10);\nM2:=PERIOD(20, 20, 20, 20);\nM#:=40;\nMID:=REF(HIGH+LOW,1)/2;\nCR:SUM(MAX(0,HIGH-MID),N)/SUM(MAX(0,MID-LOW),N)*100;\nMA1:REF(MA(CR,M1),M1/2.5+1);\nMA2:REF(MA(CR,M2),M2/2.5+1);\nMA3:REF(MA(CR,M3),M3/2.5+1);\nMA4:REF(MA(CR,M4),M4/2.5+1);",
       "swiftExpected": "accepted"
     },
     {
@@ -115,7 +97,7 @@
       "name": "DMI",
       "scope": "sub",
       "group": "趋向",
-      "formulaTemplate": "N:=14;\nM:=6;\nMTR:=SUM(MAX(MAX(HIGH-LOW,ABS(HIGH-REF(CLOSE,1))),ABS(REF(CLOSE,1)-LOW)),N);\nHD :=HIGH-REF(HIGH,1);\nLD :=REF(LOW,1)-LOW;\nDMP:=SUM(IF(HD>0&&HD>LD,HD,0),N);\nDMM:=SUM(IF(LD>0&&LD>HD,LD,0),N);\nPI: DMP*100/MTR;\nMI: DMM*100/MTR;\nX: MA(ABS(MI-PI)/(MI+PI)*100,M);\nXR:(X+REF(X,M))/2;",
+      "formulaTemplate": "N:=PERIOD(14, 14, 14, 14);\nM:=PERIOD(6, 6, 6, 6);\nMTR:=SUM(MAX(MAX(HIGH-LOW,ABS(HIGH-REF(CLOSE,1))),ABS(REF(CLOSE,1)-LOW)),N);\nHD :=HIGH-REF(HIGH,1);\nLD :=REF(LOW,1)-LOW;\nDMP:=SUM(IF(HD>0&&HD>LD,HD,0),N);\nDMM:=SUM(IF(LD>0&&LD>HD,LD,0),N);\nPI: DMP*100/MTR;\nMI: DMM*100/MTR;\nX: MA(ABS(MI-PI)/(MI+PI)*100,M);\nXR:(X+REF(X,M))/2;",
       "swiftExpected": "accepted"
     },
     {
@@ -124,7 +106,7 @@
       "name": "EMA",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "E1:EMA(C,5);\nE2:EMA(C,10);\nE3:EMA(C,20);\nE4:EMA(C,60);",
+      "formulaTemplate": "E1:EMA(C,PERIOD(5, 5, 5, 5));\nE2:EMA(C,PERIOD(10, 10, 10, 10));\nE3:EMA(C,PERIOD(20, 20, 20, 20));\nE4:EMA(C,PERIOD(60, 60, 60, 60));",
       "swiftExpected": "accepted"
     },
     {
@@ -133,7 +115,7 @@
       "name": "GMMA",
       "scope": "main",
       "group": "趋向",
-      "formulaTemplate": "S1:EMA(CLOSE,3),COLORC08080;\nS2:EMA(CLOSE,5),COLORC08080;\nS3:EMA(CLOSE,8),COLORC08080;\nS4:EMA(CLOSE,10),COLORC08080;\nS5:EMA(CLOSE,12),COLORC08080;\nS6:EMA(CLOSE,15),COLORC08080;\nL1:EMA(CLOSE,30),COLOR0080FF;\nL2:EMA(CLOSE,35),COLOR0080FF;\nL3:EMA(CLOSE,40),COLOR0080FF;\nL4:EMA(CLOSE,45),COLOR0080FF;\nL5:EMA(CLOSE,50),COLOR0080FF;\nL6:EMA(CLOSE,60),COLOR0080FF;",
+      "formulaTemplate": "S1:EMA(CLOSE,PERIOD(3, 3, 3, 3)),COLORC08080;\nS2:EMA(CLOSE,PERIOD(5, 5, 5, 5)),COLORC08080;\nS3:EMA(CLOSE,PERIOD(8, 8, 8, 8)),COLORC08080;\nS4:EMA(CLOSE,PERIOD(10, 10, 10, 10)),COLORC08080;\nS5:EMA(CLOSE,PERIOD(12, 12, 12, 12)),COLORC08080;\nS6:EMA(CLOSE,PERIOD(15, 15, 15, 15)),COLORC08080;\nL1:EMA(CLOSE,PERIOD(30, 30, 30, 30)),COLOR0080FF;\nL2:EMA(CLOSE,PERIOD(35, 35, 35, 35)),COLOR0080FF;\nL3:EMA(CLOSE,PERIOD(40, 40, 40, 40)),COLOR0080FF;\nL4:EMA(CLOSE,PERIOD(45, 45, 45, 45)),COLOR0080FF;\nL5:EMA(CLOSE,PERIOD(50, 50, 50, 50)),COLOR0080FF;\nL6:EMA(CLOSE,PERIOD(60, 60, 60, 60)),COLOR0080FF;",
       "swiftExpected": "accepted"
     },
     {
@@ -142,7 +124,7 @@
       "name": "KD",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=9;\nM1:=3;\nM2:=3;\nRSV:=(CLOSE-LLV(LOW,N))/(HHV(HIGH,N)-LLV(LOW,N))*100;\nK:SMA(RSV,M1,1);\nD:SMA(K,M2,1);",
+      "formulaTemplate": "N:=PERIOD(9, 9, 9, 9);\nM1:=PERIOD(3, 3, 3, 3);\nM2:=PERIOD(3, 3, 3, 3);\nRSV:=(CLOSE-LLV(LOW,N))/(HHV(HIGH,N)-LLV(LOW,N))*100;\nK:SMA(RSV,M1,1);\nD:SMA(K,M2,1);",
       "swiftExpected": "accepted"
     },
     {
@@ -151,7 +133,7 @@
       "name": "KDJ",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=9;\nM1:=3;\nM2:=3;\nRSV:=(CLOSE-LLV(LOW,N))/(HHV(HIGH,N)-LLV(LOW,N))*100;\nK:SMA(RSV,M1,1);\nD:SMA(K,M2,1);\nJ:3*K-2*D;",
+      "formulaTemplate": "N:=PERIOD(9, 9, 9, 9);\nM1:=PERIOD(3, 3, 3, 3);\nM2:=PERIOD(3, 3, 3, 3);\nRSV:=(CLOSE-LLV(LOW,N))/(HHV(HIGH,N)-LLV(LOW,N))*100;\nK:SMA(RSV,M1,1);\nD:SMA(K,M2,1);\nJ:3*K-2*D;",
       "swiftExpected": "accepted"
     },
     {
@@ -160,7 +142,7 @@
       "name": "KQA",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "X1:=20;\nX2:=10;\nKH:REF(HHV(H,X1),1);\nKL:REF(LLV(L,X2),1);",
+      "formulaTemplate": "X1:=PERIOD(20, 20, 20, 20);\nX2:=PERIOD(10, 10, 10, 10);\nKH:REF(HHV(H,X1),1);\nKL:REF(LLV(L,X2),1);",
       "swiftExpected": "accepted"
     },
     {
@@ -169,7 +151,7 @@
       "name": "MA",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "M1:MA(C,5);\nM2:MA(C,10);\nM3:MA(C,20);\nM4:MA(C,60);",
+      "formulaTemplate": "M1:MA(C,PERIOD(5, 5, 5, 5));\nM2:MA(C,PERIOD(10, 10, 10, 10));\nM3:MA(C,PERIOD(20, 20, 20, 20));\nM4:MA(C,PERIOD(60, 60, 60, 60));",
       "swiftExpected": "accepted"
     },
     {
@@ -178,7 +160,7 @@
       "name": "MACD",
       "scope": "sub",
       "group": "趋向",
-      "formulaTemplate": "SHORT:=12;\nLONG:=26;\nMID:=9;\nF:EMA(CLOSE,SHORT)-EMA(CLOSE,LONG);\nA:EMA(F,MID);\nM:(F-A)*2,COLORSTICK;",
+      "formulaTemplate": "SHORT:=PERIOD(12, 12, 12, 12);\nLONG:=PERIOD(26, 26, 26, 26);\nMID:=PERIOD(9, 9, 9, 9);\nF:EMA(CLOSE,SHORT)-EMA(CLOSE,LONG);\nA:EMA(F,MID);\nM:(F-A)*2,COLORSTICK;",
       "swiftExpected": "accepted"
     },
     {
@@ -187,7 +169,7 @@
       "name": "MARSI",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "M1:=10;\nM2:=6;\nDIF:=CLOSE-REF(CLOSE,1);\nVU:=IF(DIF>=0,DIF,0);\nVD:=IF(DIF<0,-DIF,0);\nMAU1:=MEMA(VU,M1);\nMAD1:=MEMA(VD,M1);\nMAU2:=MEMA(VU,M2);\nMAD2:=MEMA(VD,M2);\nR1:MA(100*MAU1/(MAU1+MAD1),M1);\nR2:MA(100*MAU2/(MAU2+MAD2),M2);",
+      "formulaTemplate": "M1:=PERIOD(10, 10, 10, 10);\nM2:=PERIOD(6, 6, 6, 6);\nDIF:=CLOSE-REF(CLOSE,1);\nVU:=IF(DIF>=0,DIF,0);\nVD:=IF(DIF<0,-DIF,0);\nMAU1:=MEMA(VU,M1);\nMAD1:=MEMA(VD,M1);\nMAU2:=MEMA(VU,M2);\nMAD2:=MEMA(VD,M2);\nR1:MA(100*MAU1/(MAU1+MAD1),M1);\nR2:MA(100*MAU2/(MAU2+MAD2),M2);",
       "swiftExpected": "accepted"
     },
     {
@@ -196,7 +178,7 @@
       "name": "MASS",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "DIFF:=H-L;\nE1:=EMA(DIFF,9);\nE2:=EMA(E1,9);\nM:SUM(E1/E2,25);\nMS:MA(M,6);",
+      "formulaTemplate": "DIFF:=H-L;\nE1:=EMA(DIFF,PERIOD(9, 9, 9, 9));\nE2:=EMA(E1,PERIOD(9, 9, 9, 9));\nM:SUM(E1/E2,PERIOD(25, 25, 25, 25));\nMS:MA(M,PERIOD(6, 6, 6, 6));",
       "swiftExpected": "accepted"
     },
     {
@@ -205,7 +187,7 @@
       "name": "OBV",
       "scope": "sub",
       "group": "量能",
-      "formulaTemplate": "M:=30;\nVA:=IF(CLOSE>REF(CLOSE,1),VOL,-VOL);\nO:SUM(IF(CLOSE=REF(CLOSE,1),0,VA),0);\nMO:MA(O,M);",
+      "formulaTemplate": "M:=PERIOD(30, 30, 30, 30);\nVA:=IF(CLOSE>REF(CLOSE,1),VOL,-VOL);\nO:SUM(IF(CLOSE=REF(CLOSE,1),0,VA),0);\nMO:MA(O,M);",
       "swiftExpected": "accepted"
     },
     {
@@ -214,7 +196,7 @@
       "name": "RSI",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N1:=6;\nN2:=12;\nN3:=24;\nLC:=REF(CLOSE,1);\nR1:SMA(MAX(CLOSE-LC,0),N1,1)/SMA(ABS(CLOSE-LC),N1,1)*100;\nR2:SMA(MAX(CLOSE-LC,0),N2,1)/SMA(ABS(CLOSE-LC),N2,1)*100;\nR3:SMA(MAX(CLOSE-LC,0),N3,1)/SMA(ABS(CLOSE-LC),N3,1)*100;",
+      "formulaTemplate": "N1:=PERIOD(6, 6, 6, 6);\nN2:=PERIOD(12, 12, 12, 12);\nN3:=PERIOD(24, 24, 24, 24);\nLC:=REF(CLOSE,1);\nR1:SMA(MAX(CLOSE-LC,0),N1,1)/SMA(ABS(CLOSE-LC),N1,1)*100;\nR2:SMA(MAX(CLOSE-LC,0),N2,1)/SMA(ABS(CLOSE-LC),N2,1)*100;\nR3:SMA(MAX(CLOSE-LC,0),N3,1)/SMA(ABS(CLOSE-LC),N3,1)*100;",
       "swiftExpected": "accepted"
     },
     {
@@ -223,7 +205,7 @@
       "name": "SAR",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "SAR1:SAR(0.02,0.2);",
+      "formulaTemplate": "SAR1:SAR(PERIOD(0.02, 0.02, 0.02, 0.02),PERIOD(0.2, 0.2, 0.2, 0.2));",
       "swiftExpected": "accepted"
     },
     {
@@ -232,7 +214,7 @@
       "name": "SDJ",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=9;\nM:=3;\nLOWV:=LLV(LOW,N);\nHIGHV:=HHV(HIGH,N);\nRSV:=EMA((CLOSE-LOWV)/(HIGHV-LOWV)*100,M);\nK:EMA(RSV,M);\nD:MA(K,M);",
+      "formulaTemplate": "N:=PERIOD(9, 9, 9, 9);\nM:=PERIOD(3, 3, 3, 3);\nLOWV:=LLV(LOW,N);\nHIGHV:=HHV(HIGH,N);\nRSV:=EMA((CLOSE-LOWV)/(HIGHV-LOWV)*100,M);\nK:EMA(RSV,M);\nD:MA(K,M);",
       "swiftExpected": "accepted"
     },
     {
@@ -241,7 +223,7 @@
       "name": "TRIX",
       "scope": "sub",
       "group": "趋向",
-      "formulaTemplate": "N:=12;\nM:=9;\nMTR:=EMA(EMA(EMA(CLOSE,N),N),N);\nT:(MTR-REF(MTR,1))/REF(MTR,1)*100;\nMT:MA(T,M) ;",
+      "formulaTemplate": "N:=PERIOD(12, 12, 12, 12);\nM:=PERIOD(9, 9, 9, 9);\nMTR:=EMA(EMA(EMA(CLOSE,N),N),N);\nT:(MTR-REF(MTR,1))/REF(MTR,1)*100;\nMT:MA(T,M) ;",
       "swiftExpected": "accepted"
     },
     {
@@ -250,7 +232,7 @@
       "name": "VMACD",
       "scope": "sub",
       "group": "量能",
-      "formulaTemplate": "SHORT:=12;\nLONG:=26;\nMID:=9;\nF:EMA(VOL,SHORT)-EMA(VOL,LONG);\nA:EMA(F,MID);\nM:F-A,COLORSTICK;",
+      "formulaTemplate": "SHORT:=PERIOD(12, 12, 12, 12);\nLONG:=PERIOD(26, 26, 26, 26);\nMID:=PERIOD(9, 9, 9, 9);\nF:EMA(VOL,SHORT)-EMA(VOL,LONG);\nA:EMA(F,MID);\nM:F-A,COLORSTICK;",
       "swiftExpected": "accepted"
     },
     {
@@ -259,7 +241,7 @@
       "name": "VR",
       "scope": "sub",
       "group": "量能",
-      "formulaTemplate": "N:=26;\nM:=9;\nTH:=SUM(IF(CLOSE>REF(CLOSE,1),VOL,0),N);\nTL:=SUM(IF(CLOSE<REF(CLOSE,1),VOL,0),N);\nTQ:=SUM(IF(CLOSE=REF(CLOSE,1),VOL,0),N);\nR:100*(TH*2+TQ)/(TL*2+TQ);\nMR:MA(R,M);",
+      "formulaTemplate": "N:=PERIOD(26, 26, 26, 26);\nM:=PERIOD(9, 9, 9, 9);\nTH:=SUM(IF(CLOSE>REF(CLOSE,1),VOL,0),N);\nTL:=SUM(IF(CLOSE<REF(CLOSE,1),VOL,0),N);\nTQ:=SUM(IF(CLOSE=REF(CLOSE,1),VOL,0),N);\nR:100*(TH*2+TQ)/(TL*2+TQ);\nMR:MA(R,M);",
       "swiftExpected": "accepted"
     },
     {
@@ -268,7 +250,7 @@
       "name": "VRSI",
       "scope": "sub",
       "group": "量能",
-      "formulaTemplate": "N1:=6;\nN2:=12;\nN3:=24;\nLC:=REF(VOL,1);\nR1:SMA(MAX(VOL-LC,0),N1,1)/SMA(ABS(VOL-LC),N1,1)*100;\nR2:SMA(MAX(VOL-LC,0),N2,1)/SMA(ABS(VOL-LC),N2,1)*100;\nR3:SMA(MAX(VOL-LC,0),N3,1)/SMA(ABS(VOL-LC),N3,1)*100;",
+      "formulaTemplate": "N1:=PERIOD(6, 6, 6, 6);\nN2:=PERIOD(12, 12, 12, 12);\nN3:=PERIOD(24, 24, 24, 24);\nLC:=REF(VOL,1);\nR1:SMA(MAX(VOL-LC,0),N1,1)/SMA(ABS(VOL-LC),N1,1)*100;\nR2:SMA(MAX(VOL-LC,0),N2,1)/SMA(ABS(VOL-LC),N2,1)*100;\nR3:SMA(MAX(VOL-LC,0),N3,1)/SMA(ABS(VOL-LC),N3,1)*100;",
       "swiftExpected": "accepted"
     },
     {
@@ -277,7 +259,7 @@
       "name": "WR",
       "scope": "sub",
       "group": "超买超卖",
-      "formulaTemplate": "N:=10;\nN1:=6;\nW1:100*(HHV(HIGH,N)-CLOSE)/(HHV(HIGH,N)-LLV(LOW,N));\nW2:100*(HHV(HIGH,N1)-CLOSE)/(HHV(HIGH,N1)-LLV(LOW,N1));",
+      "formulaTemplate": "N:=PERIOD(10, 10, 10, 10);\nN1:=PERIOD(6, 6, 6, 6);\nW1:100*(HHV(HIGH,N)-CLOSE)/(HHV(HIGH,N)-LLV(LOW,N));\nW2:100*(HHV(HIGH,N1)-CLOSE)/(HHV(HIGH,N1)-LLV(LOW,N1));",
       "swiftExpected": "accepted"
     },
     {
@@ -286,7 +268,7 @@
       "name": "XS",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "N:=13;\nVAR2:=CLOSE*VOL;\nVAR3:=EMA((EMA(VAR2,3)/EMA(VOL,3)+EMA(VAR2,6)/EMA(VOL,6)+EMA(VAR2,12)/EMA(VOL,12)+EMA(VAR2,24)/EMA(VOL,24))/4,N);\nSU:1.06*VAR3;\nSD:VAR3*0.94;\nVAR4:=EMA(CLOSE,9);\nLU:EMA(VAR4*1.14,5);\nLD:EMA(VAR4*0.86,5);",
+      "formulaTemplate": "N:=PERIOD(13, 13, 13, 13);\nP3:=PERIOD(3, 3, 3, 3);\nP6:=PERIOD(6, 6, 6, 6);\nP12:=PERIOD(12, 12, 12, 12);\nP24:=PERIOD(24, 24, 24, 24);\nAVG:=PERIOD(4, 4, 4, 4);\nK1:=PERIOD(1.06, 1.06, 1.06, 1.06);\nK2:=PERIOD(0.94, 0.94, 0.94, 0.94);\nP9:=PERIOD(9, 9, 9, 9);\nK3:=PERIOD(1.14, 1.14, 1.14, 1.14);\nK4:=PERIOD(0.86, 0.86, 0.86, 0.86);\nP5:=PERIOD(5, 5, 5, 5);\nVAR2:=CLOSE*VOL;\nVAR3:=EMA((EMA(VAR2,P3)/EMA(VOL,P3)+EMA(VAR2,P6)/EMA(VOL,P6)+EMA(VAR2,P12)/EMA(VOL,P12)+EMA(VAR2,P24)/EMA(VOL,P24))/AVG,N);\nSU:K1*VAR3;\nSD:VAR3*K2;\nVAR4:=EMA(CLOSE,P9);\nLU:EMA(VAR4*K3,P5);\nLD:EMA(VAR4*K4,P5);",
       "swiftExpected": "accepted"
     },
     {
@@ -295,7 +277,7 @@
       "name": "XS2",
       "scope": "main",
       "group": "",
-      "formulaTemplate": "N:=102;\nM:=7;\nAA:=MA((2*CLOSE+HIGH+LOW)/4,5);\nC1:AA*N/100;\nC2:AA*(200-N)/100;\nCC:=ABS((2*CLOSE+HIGH+LOW)/4-MA(CLOSE,20))/MA(CLOSE,20);\nDD:=DMA(CLOSE,CC);\nC3:(1+M/100)*DD;\nC4:(1-M/100)*DD;",
+      "formulaTemplate": "N:=PERIOD(102, 102, 102, 102);\nM:=PERIOD(7, 7, 7, 7);\nP5:=PERIOD(5, 5, 5, 5);\nP20:=PERIOD(20, 20, 20, 20);\nAA:=MA((2*CLOSE+HIGH+LOW)/4,P5);\nC1:AA*N/100;\nC2:AA*(200-N)/100;\nCC:=ABS((2*CLOSE+HIGH+LOW)/4-MA(CLOSE,P20))/MA(CLOSE,P20);\nDD:=DMA(CLOSE,CC);\nC3:(1+M/100)*DD;\nC4:(1-M/100)*DD;",
       "swiftExpected": "accepted"
     }
   ]
