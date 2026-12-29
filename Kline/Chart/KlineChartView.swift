@@ -906,8 +906,10 @@ struct KlineChartView: View {
             ensureLinkSourceBars()
             // 训练态：确保「形成中K线」所需的（本标的, 周线）数据已请求；到达后经 revision 触发重绘
             ensureTrainingSourceBars()
-            // as-of 同理：重建后若合成态成立，直接按缓存恢复/调度指标点重算
+            // as-of 同理：重建后若合成态成立，直接按缓存恢复/调度指标点重算；
+            // 训练态同时排好后续若干训练日的 as-of 预取队列（等全历史指标算完后再启动）
             scheduleAsOf(effectiveAsOfTrigger)
+            refreshTrainingAsOfPrefetch()
             // 把主图指标按钮标题/点击行为同步给外层信息栏
             syncMainLegendPortal()
             // 副图配置已持久化在共享仓库，无需重置
@@ -974,6 +976,9 @@ struct KlineChartView: View {
             cancelPanInertia()
             // 「光标贴边自动拖动」同为 CADisplayLink 驱动，同样必须终止
             stopEdgeAutoScroll()
+            // 离开训练图表：清掉尚未开始的后续训练日 as-of 预取，避免后台继续白算
+            asOfModel.prefetchQueue = []
+            asOfModel.prefetchAllowed = false
         }
         .onChange(of: sortedData.count) { _ in
             // 数据刷新（实时K线追加/历史预取落盘等）：终止惯性——动画器闭包持有旧的
@@ -1047,6 +1052,12 @@ struct KlineChartView: View {
         .onChange(of: effectiveAsOfTrigger) { t in
             // 合成内容/光标日期/训练日/指标配置变化 → 调度（或清空）as-of 单点重算
             scheduleAsOf(t)
+            // 训练态：触发变化意味着训练日推进/配置变化 → 重建「后续 N 步」as-of 预取窗口
+            refreshTrainingAsOfPrefetch()
+        }
+        .onChange(of: computation.bgCoverageEnd) { _ in
+            // 训练态全历史指标算完后才启动后续训练日 as-of 预取，避免抢占启动波次
+            pumpTrainingAsOfPrefetch()
         }
         .onChange(of: suppressCrosshair) { on in
             // 「边」开启时清除可能残留的十字光标（含固定光标、联动第二光标），并同步联动/上报

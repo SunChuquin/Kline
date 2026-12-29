@@ -115,6 +115,16 @@ final class TrainingSessionController: ObservableObject {
         return bars
     }
 
+    /// 当前训练日之后的后续训练日（周线日期，升序）最多 `limit` 个。
+    /// 供训练态图表提前预取后续训练日的 as-of 指标点，避免每次点击才现算。
+    func futureTrainingDates(after date: Int, limit: Int) -> [Int] {
+        guard isActive, limit > 0, let i = bars.firstIndex(where: { $0.date == date }) else { return [] }
+        let start = i + 1
+        guard start < bars.count else { return [] }
+        let end = min(bars.count, start + limit)
+        return bars[start..<end].map(\.date)
+    }
+
     /// 训练持仓数量
     var positionQty: Int { positionQtyValue }
 

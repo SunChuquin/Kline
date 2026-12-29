@@ -230,6 +230,16 @@ final class ReplayAsOfModel: ObservableObject {
     var inFlight = false
     /// 在途期间到来的最新一次触发（完成后只补算它）
     var pendingTrigger: AsOfTrigger?
+    /// 当前生效触发对应的缓存键（供预取回包时判断是否正好命中用户此刻需要的日期）
+    var currentKey: AsOfKey?
+    /// 训练态后续训练日 as-of 预取队列（请求已在主线程构造好，后台只做纯计算）
+    var prefetchQueue: [TrainingAsOfPrefetchItem] = []
+    /// 是否已有一条预取求值在途
+    var prefetchRunning = false
+    /// 在途预取的键：交互触发与它同键时直接复用，不重复求值
+    var prefetchInFlightKey: AsOfKey?
+    /// 是否允许启动预取（需等训练态全历史指标算完，且无交互求值在途，避免抢引擎队列）
+    var prefetchAllowed = false
 
     /// 一次性应用 as-of 结果并只发一次对象变更通知（避免 main/subs/appliedIndex 三次重绘）
     func apply(main: [Int: Double], subs: [[Int: Double]], appliedIndex: Int) {
@@ -248,7 +258,47 @@ final class ReplayAsOfModel: ObservableObject {
         appliedIndex = nil
         objectWillChange.send()
     }
+
+    /// 串行推进训练态 as-of 预取队列：同一时刻最多一条预取在途、且让位给交互求值。
+    /// 预取结果只写入 AsOfValueCache；若用户恰好点到该日期（currentKey 相同）则直接应用。
+    func pumpPrefetch() {
+        guard prefetchAllowed, !prefetchRunning, !inFlight, !prefetchQueue.isEmpty else { return }
+        let item = prefetchQueue.removeFirst()
+        let key = item.request.key
+        if AsOfValueCache.shared.get(key) != nil {
+            pumpPrefetch()
+            return
+        }
+        prefetchRunning = true
+        prefetchInFlightKey = key
+        DispatchQueue.global(qos: .utility).async {
+            let result = evaluateAsOf(item.request)
+            DispatchQueue.main.async {
+                self.prefetchRunning = false
+                self.prefetchInFlightKey = nil
+                AsOfValueCache.shared.put(key, result)
+                if self.currentKey == key {
+                    // 用户正好点到这条预取（交互调度因在途而跳过重复求值）：直接应用
+                    self.ticket += 1
+                    self.pendingTrigger = nil
+                    self.apply(main: result.main, subs: result.subs,
+                               appliedIndex: item.trigger.idx)
+                }
+                self.pumpPrefetch()
+            }
+        }
+    }
 }
+
+/// 一条训练态 as-of 预取任务：trigger 保留日期/索引，request 为主线程预构造的纯计算入参
+struct TrainingAsOfPrefetchItem {
+    let trigger: AsOfTrigger
+    let request: AsOfRequest
+}
+
+/// 训练态 as-of 预取步数：提前算好当前训练日之后的 10 个周线训练日（约 2 个多月），
+/// 10 步内点击全部命中缓存；单步求值数十毫秒且串行单飞，不抢占交互求值与启动波次
+private let trainingAsOfPrefetchSteps = 10
 
 /// as-of 后台求值请求（主线程构造：公式文本与数据在此取齐，后台只做纯计算，不碰任何 ObservableObject）
 struct AsOfRequest {
@@ -516,12 +566,32 @@ extension KlineChartView {
 
     /// 训练态 as-of 触发（与联动复盘 `asOfTrigger` 同构；联动态已有光标时以光标为准）
     var trainingAsOfTrigger: AsOfTrigger? {
-        guard let idx = trainingFormingIndex, let s = trainingFormingBar else { return nil }
-        return AsOfTrigger(date: trainingMaxDate ?? s.date, idx: idx, sourcePeriod: .weekly,
+        guard let d = trainingMaxDate else { return nil }
+        return trainingAsOfTrigger(forTrainingDate: d,
+                                   fingerprint: Self.currentConfigFingerprint(period: period))
+    }
+
+    /// 按给定训练日构造训练态 as-of 触发（供当前触发与「未来 N 步」预取共用同一口径）
+    func trainingAsOfTrigger(forTrainingDate date: Int, fingerprint: String) -> AsOfTrigger? {
+        guard isTrainingMode, period != .weekly,
+              let meta = linkedMetaID ?? metaId,
+              let idx = containingIndex(to: date), idx >= 0, idx < sortedData.count else { return nil }
+        let target = sortedData[idx]
+        let (start, end) = KlinePeriod.periodDateRange(period, date: target.date)
+        guard date >= start, date <= end else { return nil }
+        let src: [KlineItem]
+        if let sync = TrainingSessionController.shared.weeklyBars(for: meta) {
+            src = sync
+        } else {
+            src = linkSourceCache.bars(metaID: meta, period: .weekly)
+        }
+        guard !src.isEmpty,
+              let s = TrainingAsOfSeries.formingBar(targetDate: target.date, period: period,
+                                                    trainingDate: date, weekly: src) else { return nil }
+        return AsOfTrigger(date: date, idx: idx, sourcePeriod: .weekly,
                            open: s.open, high: s.high, low: s.low, close: s.close,
                            volume: s.volume, turnover: s.turnover,
-                           fingerprint: Self.currentConfigFingerprint(period: period),
-                           targetCount: sortedData.count)
+                           fingerprint: fingerprint, targetCount: sortedData.count)
     }
 
     /// 当前生效的 as-of 触发：联动复盘光标优先 → 训练态训练日
@@ -562,31 +632,15 @@ extension KlineChartView {
         return asOfModel.subs[slot][lineIndex]
     }
 
-    /// 按 trigger 调度 as-of 重算（缓存命中即时应用；否则后台求值、序号防过期）。
-    /// trigger 为 nil 时清空所有 override（同周期/范围框/无光标/退联动）。
-    /// 合并策略：同一视图同一时刻只允许一条 as-of 求值在途；在途期间到来的新触发只保留最新一个，
-    /// 当前回包后再补算最新触发。连续点击训练日/快速拖动时不会把多条全历史 Python 求值排队堆积。
-    func scheduleAsOf(_ t: AsOfTrigger?) {
-        asOfModel.ticket += 1
-        guard let t else {
-            asOfModel.pendingTrigger = nil
-            asOfModel.clear()
-            return
-        }
-        let metaID = linkedMetaID ?? metaId ?? 0
-        let key = AsOfKey(metaID: metaID, targetPeriod: period, sourcePeriod: t.sourcePeriod,
-                          date: t.date, fingerprint: t.fingerprint)
-        if let cached = AsOfValueCache.shared.get(key) {
-            asOfModel.pendingTrigger = nil
-            asOfModel.apply(main: cached.main, subs: cached.subs, appliedIndex: t.idx)
-            return
-        }
-        guard t.idx >= 0, t.idx < sortedData.count else { return }
-        if asOfModel.inFlight {
-            asOfModel.pendingTrigger = t
-            return
-        }
-        // 主线程构造请求：取齐公式文本与[0...idx]截断数据（末项替换为合成K线）
+    /// as-of 缓存键（当前图表的标的/目标周期）
+    func asOfKey(for t: AsOfTrigger) -> AsOfKey {
+        AsOfKey(metaID: linkedMetaID ?? metaId ?? 0, targetPeriod: period,
+                sourcePeriod: t.sourcePeriod, date: t.date, fingerprint: t.fingerprint)
+    }
+
+    /// 主线程构造 as-of 请求：取齐公式文本与[0...idx]截断数据（末项替换为合成K线）
+    func makeAsOfRequest(for t: AsOfTrigger, key: AsOfKey) -> AsOfRequest? {
+        guard t.idx >= 0, t.idx < sortedData.count else { return nil }
         let synth = KlineItem(date: sortedData[t.idx].date, open: t.open, high: t.high, low: t.low,
                               close: t.close, volume: t.volume, turnover: t.turnover)
         var data = Array(sortedData[0...t.idx])
@@ -608,8 +662,41 @@ extension KlineChartView {
                 subs.append(nil)
             }
         }
-        let req = AsOfRequest(key: key, data: data,
-                              mainFormulas: entries.map(\.formula), subs: subs)
+        return AsOfRequest(key: key, data: data,
+                           mainFormulas: entries.map(\.formula), subs: subs)
+    }
+
+    /// 按 trigger 调度 as-of 重算（缓存命中即时应用；否则后台求值、序号防过期）。
+    /// trigger 为 nil 时清空所有 override（同周期/范围框/无光标/退联动）。
+    /// 合并策略：同一视图同一时刻只允许一条交互 as-of 求值在途；在途期间到来的新触发只保留最新一个，
+    /// 当前回包后再补算最新触发。连续点击训练日/快速拖动时不会把多条全历史 Python 求值排队堆积。
+    func scheduleAsOf(_ t: AsOfTrigger?) {
+        asOfModel.ticket += 1
+        guard let t else {
+            asOfModel.currentKey = nil
+            asOfModel.pendingTrigger = nil
+            asOfModel.prefetchQueue = []
+            asOfModel.prefetchAllowed = false
+            asOfModel.clear()
+            return
+        }
+        let key = asOfKey(for: t)
+        asOfModel.currentKey = key
+        if let cached = AsOfValueCache.shared.get(key) {
+            asOfModel.pendingTrigger = nil
+            asOfModel.apply(main: cached.main, subs: cached.subs, appliedIndex: t.idx)
+            return
+        }
+        guard let req = makeAsOfRequest(for: t, key: key) else { return }
+        if asOfModel.prefetchInFlightKey == key {
+            // 这条正在后台预取：等它回包时按 currentKey 直接应用，不再重复求值
+            asOfModel.pendingTrigger = nil
+            return
+        }
+        if asOfModel.inFlight {
+            asOfModel.pendingTrigger = t
+            return
+        }
         let ticket = asOfModel.ticket
         asOfModel.inFlight = true
         DispatchQueue.global(qos: .userInitiated).async {
@@ -626,8 +713,42 @@ extension KlineChartView {
                     self.asOfModel.pendingTrigger = nil
                     self.scheduleAsOf(pending)
                 }
+                self.asOfModel.pumpPrefetch()
             }
         }
+    }
+
+    /// 训练态后续训练日 as-of 预取：按周线训练日预取当前之后的若干步（默认 10 步），
+    /// 结果写入 AsOfValueCache；用户点进该区间时 scheduleAsOf 直接命中缓存，无需现算。
+    func refreshTrainingAsOfPrefetch() {
+        guard isTrainingMode, period != .weekly, asOfTrigger == nil,
+              let currentDate = trainingMaxDate, !sortedData.isEmpty else {
+            asOfModel.prefetchQueue = []
+            asOfModel.prefetchAllowed = false
+            return
+        }
+        let fp = Self.currentConfigFingerprint(period: period)
+        let dates = TrainingSessionController.shared.futureTrainingDates(
+            after: currentDate, limit: trainingAsOfPrefetchSteps)
+        var items: [TrainingAsOfPrefetchItem] = []
+        items.reserveCapacity(dates.count)
+        for date in dates {
+            guard let t = trainingAsOfTrigger(forTrainingDate: date, fingerprint: fp) else { continue }
+            let key = asOfKey(for: t)
+            if AsOfValueCache.shared.get(key) != nil { continue }
+            guard let req = makeAsOfRequest(for: t, key: key) else { continue }
+            items.append(TrainingAsOfPrefetchItem(trigger: t, request: req))
+        }
+        asOfModel.prefetchQueue = items
+        pumpTrainingAsOfPrefetch()
+    }
+
+    /// 预取门控：训练态全历史指标已算完（不抢启动波次/初始求值），且当前无交互 as-of 求值在途
+    func pumpTrainingAsOfPrefetch() {
+        let ready = isTrainingMode && asOfTrigger == nil && !sortedData.isEmpty
+            && computation.bgCoverageEnd >= sortedData.count - 1
+        asOfModel.prefetchAllowed = ready
+        asOfModel.pumpPrefetch()
     }
 
     // MARK: - 联动视图形态判定与光标读数（从 KlineChartView.swift 拆分）
