@@ -18,6 +18,8 @@ final class IndicatorComputationStore: ObservableObject {
     // MARK: @Published（body 直接读 / 动画挂钩——若降为普通 var 渲染/动画会静默失效）
     /// 主图叠加指标曲线（渲染直接来源：mainCanvas / mainLegendRow / priceRange）
     @Published var mainCurves: [IndicatorLine] = []
+    /// 主图曲线提交版本：commitMainCurves 每次提交递增，供首屏内容就绪判断驱动
+    @Published var mainCurvesRevision = 0
     /// 后台正确计算的覆盖末端（绝对索引）：从数据开头（最左）向右逐块推进，
     /// 保证 EMA/SMA 等递归指标从第一根开始累积、数值最正确；覆盖到可见窗口末端后才替换前台近似结果。
     /// 进度条（showCoverageBar/coverageProgressBar）与 .animation(value:) 依赖此值
@@ -915,6 +917,7 @@ extension KlineChartView {
     /// 内容与原实现逐行一致（原位置已注释见 recomputeMainCurves 末行）
     func commitMainCurves(_ curves: [IndicatorLine]) {
         computation.mainCurves = curves
+        computation.mainCurvesRevision += 1
         // 缠论结构 dump（无通道曲线时内部直接返回；结构未变不重复写盘）
         writeChanDumpIfNeeded(curves)
         // 写回 (标的, 周期) 缓存：切走再回来时恢复主图曲线与覆盖状态，不重复计算。
@@ -1210,6 +1213,7 @@ extension KlineChartView {
                 klineDebug("[KlineDebug] 恢复缓存: \(m.kind) curves=\(padded.count)")
                 m.curves = padded
                 m.curvesOwner = dataOwnerKey
+                m.curvesRevision += 1
                 let customInd = customStore.indicators.first { $0.id == m.activeCustomID }
                 m.titleName = (m.isCustom ? customInd?.name : nil) ?? m.kind
                 m.color = customInd?.color ?? Color(hex: "0050FF")!
@@ -1337,6 +1341,7 @@ extension KlineChartView {
         if !curves.isEmpty || m.curves.isEmpty || m.curvesOwner != dataOwnerKey {
             m.curves = curves
             m.curvesOwner = dataOwnerKey
+            m.curvesRevision += 1
             m.titleName = (m.isCustom ? custom?.name : nil) ?? m.kind
             m.color = custom?.color ?? Color(hex: "0050FF")!
         } else {

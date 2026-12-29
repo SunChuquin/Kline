@@ -94,6 +94,8 @@ final class SubChartModel: ObservableObject {
             }
         }
     }
+    /// 副图曲线提交版本（含曲线为空但已确认归属当前数据的提交）：供外层判断首屏图表内容是否就绪
+    @Published var curvesRevision = 0
     @Published var color: Color = Color(hex: "0050FF")!
 
     /// 当前 curves 所属数据身份（标的-周期-根数-首尾日期）：单图共享副图模型在切卡/切标的后

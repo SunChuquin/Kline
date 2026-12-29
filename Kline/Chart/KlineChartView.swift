@@ -122,6 +122,10 @@ struct KlineChartView: View {
     let cardSwitchPageWidth: CGFloat
     /// 当前周期后台预计算全部完成后的回调（用于外层继续预计算其它未计算周期）
     let onPeriodPrefetched: ((KlinePeriod) -> Void)?
+    /// 是否已向父层上报「首屏图表内容加载完毕」（只报一次；视图销毁时撤销）
+    @State private var contentReadyReported = false
+    /// 内容就绪兜底超时令牌：正常由内容驱动，超时仅防引擎异常导致悬浮按钮永不出现
+    @State private var contentReadyToken = 0
     /// 📌 固定光标模式开关（由详情页顶部按钮持有；开启时固定第一个光标，点击切换第二个光标）
     @Binding var pinEnabled: Bool
     /// 是否有任意光标在屏幕上（供详情页控制 📌 按钮可点/高亮）
@@ -174,6 +178,8 @@ struct KlineChartView: View {
     let rangeLinkEnabled: Bool
     /// 是否最右侧视图：负责在模式开启且选区为空时发布初始范围（当前屏幕最右三根）
     let isRangeBaseTile: Bool
+    /// 首屏图表内容（K线数据 + 主/副图指标 + as-of 合成点）是否已加载完：上抛详情页用于延后悬浮按钮出现
+    let onContentReady: ((Bool) -> Void)?
 
     // 交互状态
     @State var selectedIndex: Int? = nil
@@ -284,7 +290,8 @@ struct KlineChartView: View {
          onInfoRowPanned: ((Bool) -> Void)? = nil,
          isMainTile: Bool = false,
          rangeLinkEnabled: Bool = false,
-         isRangeBaseTile: Bool = false) {
+         isRangeBaseTile: Bool = false,
+         onContentReady: ((Bool) -> Void)? = nil) {
         self.series = series
         self.metaId = metaId
         self.period = period
@@ -321,6 +328,7 @@ struct KlineChartView: View {
         self.isMainTile = isMainTile
         self.rangeLinkEnabled = rangeLinkEnabled
         self.isRangeBaseTile = isRangeBaseTile
+        self.onContentReady = onContentReady
         self._chartStyle = chartStyle
         self._displaySettings = displaySettings
         self._showCustomEditor = showCustomEditor
@@ -928,6 +936,9 @@ struct KlineChartView: View {
             // 多周期联动范围框：模式已开启且本格是最右侧基准视图时补发初始范围
             // （模式开启瞬间由 onChange 触发；本处覆盖「tile 数据晚到、KlineChartView 后创建」的时序）
             publishInitialLinkedRangeIfNeeded()
+            // 首屏内容就绪判断（缓存命中时当帧即就绪；异步波次由下方 onChange 驱动）
+            scheduleContentReadyFallback()
+            DispatchQueue.main.async { evaluateChartContentReady() }
         }
         .onChange(of: rangeLinkEnabled) { on in
             if on {
@@ -979,6 +990,12 @@ struct KlineChartView: View {
             // 离开训练图表：清掉尚未开始的后续训练日 as-of 预取，避免后台继续白算
             asOfModel.prefetchQueue = []
             asOfModel.prefetchAllowed = false
+            // 取消内容就绪兜底计时；若已上报就绪则撤销（页面切换/图表重建时由新实例重新上报）
+            contentReadyToken += 1
+            if contentReadyReported {
+                contentReadyReported = false
+                onContentReady?(false)
+            }
         }
         .onChange(of: sortedData.count) { _ in
             // 数据刷新（实时K线追加/历史预取落盘等）：终止惯性——动画器闭包持有旧的
@@ -1054,11 +1071,19 @@ struct KlineChartView: View {
             scheduleAsOf(t)
             // 训练态：触发变化意味着训练日推进/配置变化 → 重建「后续 N 步」as-of 预取窗口
             refreshTrainingAsOfPrefetch()
+            evaluateChartContentReady()
         }
         .onChange(of: computation.bgCoverageEnd) { _ in
             // 训练态全历史指标算完后才启动后续训练日 as-of 预取，避免抢占启动波次
             pumpTrainingAsOfPrefetch()
+            evaluateChartContentReady()
         }
+        // 内容就绪驱动：主图/三副图提交版本 + as-of 结果应用（任一到位后重新评估）
+        .onChange(of: computation.mainCurvesRevision) { _ in evaluateChartContentReady() }
+        .onChange(of: subTop.curvesRevision) { _ in evaluateChartContentReady() }
+        .onChange(of: subBottom.curvesRevision) { _ in evaluateChartContentReady() }
+        .onChange(of: subThird.curvesRevision) { _ in evaluateChartContentReady() }
+        .onChange(of: asOfModel.appliedIndex) { _ in evaluateChartContentReady() }
         .onChange(of: suppressCrosshair) { on in
             // 「边」开启时清除可能残留的十字光标（含固定光标、联动第二光标），并同步联动/上报
             if on { clearLocalCursors() }
@@ -1117,6 +1142,59 @@ struct KlineChartView: View {
         guard drag.lastNotifiedHasCursor != has else { return }
         drag.lastNotifiedHasCursor = has
         onHasCursorChange?(has)
+    }
+
+    // MARK: - 首屏图表内容就绪（驱动悬浮按钮在内容加载完后才出现）
+
+    /// 主图内容是否就绪：裸K / 无主图指标公式 → 即就绪；否则要求主图曲线已提交且与当前数据对齐
+    private var mainContentReady: Bool {
+        if isBareK { return true }
+        let expected = mainIndicatorEntries(store: SystemIndicatorStore.shared,
+                                            customStore: customStore, config: config,
+                                            customFormula: activeCustomIndicator?.formula,
+                                            period: period)
+        if expected.isEmpty { return true }
+        guard !computation.mainCurves.isEmpty else { return false }
+        return computation.mainCurves.allSatisfy { $0.values.count == sortedData.count }
+    }
+
+    /// 副图内容是否就绪：三个槽位均已提交过归属当前数据的曲线（含合法空曲线）
+    private var subsContentReady: Bool {
+        subTop.curvesOwner == dataOwnerKey
+            && subBottom.curvesOwner == dataOwnerKey
+            && subThird.curvesOwner == dataOwnerKey
+    }
+
+    /// as-of 合成点是否就绪：训练态/大周期形成中 K 线需要当前触发对应的点值结果已应用
+    private var asOfContentReady: Bool {
+        guard let t = effectiveAsOfTrigger else { return true }
+        return asOfModel.appliedIndex == t.idx && asOfModel.currentKey == asOfKey(for: t)
+    }
+
+    private var isChartContentReady: Bool {
+        guard !sortedData.isEmpty else { return true }
+        return mainContentReady && subsContentReady && asOfContentReady
+    }
+
+    /// 内容就绪即上报一次；之后训练日推进/光标移动不再回退显示状态（由详情页锁存）
+    func evaluateChartContentReady() {
+        guard !contentReadyReported, isChartContentReady else { return }
+        contentReadyReported = true
+        contentReadyToken += 1   // 取消兜底超时
+        onContentReady?(true)
+        DebugLogger.shared.log("[Accessory] 图表内容就绪 \(period.rawValue) main=\(computation.mainCurves.count) subs=[\(subTop.curves.count),\(subBottom.curves.count),\(subThird.curves.count)] asOf=\(asOfModel.appliedIndex.map(String.init) ?? "none")")
+    }
+
+    /// 异常兜底：引擎不可用等导致指标永远不提交时，10 秒后仍允许按钮出现（正常几百毫秒内即由内容驱动）
+    private func scheduleContentReadyFallback() {
+        contentReadyToken += 1
+        let token = contentReadyToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            guard token == contentReadyToken, !contentReadyReported else { return }
+            DebugLogger.shared.log("[Accessory] 图表内容就绪等待超时（10s），兜底放行 \(period.rawValue)")
+            contentReadyReported = true
+            onContentReady?(true)
+        }
     }
 
     /// 消费悬浮按钮（新按钮）转圈命令（仅主格生效，其余格与无命令时零写入）。

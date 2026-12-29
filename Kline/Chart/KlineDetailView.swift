@@ -813,10 +813,12 @@ struct KlineDetailView: View {
     @State private var quarterlySeries: ChartSeries? = nil
     @State private var yearlySeries: ChartSeries? = nil
     @State private var isLoading = true
-    /// 首屏加载完成锁存：isDetailViewLoaded 一旦为真即置 true 且不再回退。
+    /// 首屏加载完成锁存：数据与图表内容（K线 + 指标 + as-of）全部就绪后置 true 且不再回退。
     /// 后续切周期 / 静默热刷新导致的 isLoading 波动不再影响悬浮按钮可见性（避免按钮忽隐忽现）
     @State private var didFinishInitialLoad = false
-    /// 悬浮按钮延迟出现令牌：图表出现后安排一次「1 秒后显示」，期间页面关闭 / 重进则自增作废在途任务
+    /// 当前页各图表上报的「首屏内容就绪」集合：single / tile-0 / tile-1 ...
+    @State private var contentReadyChartIDs: Set<String> = []
+    /// 悬浮按钮出现令牌：图表内容加载完毕后安排下一拍显示，期间页面关闭 / 重进则自增作废在途任务
     @State private var accessoryShowToken = 0
     /// 📌 固定光标模式开关（高亮表示已开启）。联动状态下固定光标完全禁用（只允许单光标）
     @State private var pinEnabled = false
@@ -1011,17 +1013,57 @@ struct KlineDetailView: View {
         }
     }
 
-    /// 图表出现后再等 1 秒，才让两个悬浮按钮淡入（用户要求：按钮不与图表首帧抢视线）。
-    /// 用令牌作废在途任务：页面关闭（onDisappear）会自增令牌，使尚未到点的那次延迟失效，
-    /// 否则返回列表页 1 秒后按钮会自己冒出来
+    /// 图表首屏内容（数据 + 主/副图指标 + as-of）全部就绪后，下一小拍让两个悬浮按钮淡入：
+    /// 不再用固定 1 秒延迟，而是等内容真正加载完才出现（避免指标还没算完按钮先冒出来，
+    /// 也不会在加载很快时白等 1 秒）。令牌用于作废页面关闭/重进后的在途显示任务
     private func scheduleAccessoryAppear() {
         accessoryShowToken += 1
         let token = accessoryShowToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             guard token == accessoryShowToken else { return }
             FloatingAccessoryCoordinator.shared.setDetailViewLoaded(true)
-            // 供外部读沙盒日志校验「图表出现 → 延迟 1 秒 → 按钮显示」这条链路
-            DebugLogger.shared.log("悬浮按钮：图表出现后延迟 1 秒，两个按钮恢复显示")
+            // 供外部读沙盒日志校验「图表内容加载完毕 → 按钮显示」这条链路
+            DebugLogger.shared.log("悬浮按钮：图表内容加载完毕，两个按钮显示")
+        }
+    }
+
+    /// 当前应展示的图表是否全部内容就绪（空数据页视为无图表、直接就绪）
+    private var isChartContentReady: Bool {
+        guard isDetailViewLoaded else { return false }
+        if effectiveDual {
+            let views = linkedViews
+            guard !views.isEmpty else { return false }
+            return views.allSatisfy { v in
+                let slot = linkedStore.slot(ownerMetaID: pageOwnerID, tileIndex: v.index)
+                if slot.loadedMetaID == v.metaID, slot.loadedPeriod == v.period, slot.series == nil {
+                    return true   // 该格无数据：加载已结束、显示空态，无需等 K 线图上报
+                }
+                return contentReadyChartIDs.contains("tile-\(v.index)")
+            }
+        }
+        if effectiveSeries == nil { return true }
+        return contentReadyChartIDs.contains("single")
+    }
+
+    private func reportChartContentReady(_ id: String, _ ready: Bool) {
+        if ready {
+            if !contentReadyChartIDs.contains(id) { contentReadyChartIDs.insert(id) }
+        } else if contentReadyChartIDs.contains(id) {
+            contentReadyChartIDs.remove(id)
+        }
+    }
+
+    /// 首屏完成判定：数据加载完成 + 所有可见图表内容就绪 → 一次性锁存并安排悬浮按钮出现/邻卡预挂
+    private func completeInitialLoadIfNeeded() {
+        guard isDetailViewLoaded, isChartContentReady, !didFinishInitialLoad else { return }
+        didFinishInitialLoad = true
+        // 悬浮按钮开关默认关闭：关闭时不调度按钮出现；训练态强制常驻开启，不受开关限制
+        if config.showFloatingAccessory || isTraining { scheduleAccessoryAppear() }
+        // 首屏完成后稍等再挂左右邻卡（预加载相邻标的图表，保证首次滑动就有真实卡片）
+        if !neighborPagesReady {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                if !neighborPagesReady { neighborPagesReady = true }
+            }
         }
     }
 
@@ -1225,9 +1267,10 @@ struct KlineDetailView: View {
         // onAppear 先推初始值 false（保证本轮打开必先隐藏），页面关闭复位 false 并作废在途延迟任务
         .onAppear {
             FloatingAccessoryCoordinator.shared.setDetailViewLoaded(didFinishInitialLoad)
+            DispatchQueue.main.async { completeInitialLoadIfNeeded() }
         }
         .onDisappear {
-            accessoryShowToken += 1   // 作废在途的「1 秒后显示」，否则返回列表页后按钮会自己冒出来
+            accessoryShowToken += 1   // 作废在途的延迟显示，否则返回列表页后按钮会自己冒出来
             FloatingAccessoryCoordinator.shared.setDetailViewLoaded(false)
             cardSwitch.reset()
             linkedPlayback.stop()
@@ -1272,16 +1315,11 @@ struct KlineDetailView: View {
             cardSwitch.reset()
         }
         .onChange(of: isDetailViewLoaded) { loaded in
-            guard loaded, !didFinishInitialLoad else { return }
-            didFinishInitialLoad = true
-            // 悬浮按钮开关默认关闭：关闭时不调度按钮出现；训练态强制常驻开启，不受开关限制
-            if config.showFloatingAccessory || isTraining { scheduleAccessoryAppear() }
-            // 首屏完成后稍等再挂左右邻卡（预加载相邻标的图表，保证首次滑动就有真实卡片）
-            if !neighborPagesReady {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    if !neighborPagesReady { neighborPagesReady = true }
-                }
-            }
+            guard loaded else { return }
+            completeInitialLoadIfNeeded()
+        }
+        .onChange(of: contentReadyChartIDs) { _ in
+            completeInitialLoadIfNeeded()
         }
         // 悬浮按钮开关变化：关闭时立即复位「已加载可显示」并作废在途延迟任务；
         // 开启时（图表首屏已加载完）补一次延迟出现流程，恢复显示悬浮按钮；训练态忽略关闭
@@ -2330,7 +2368,8 @@ struct KlineDetailView: View {
                               metaID: effectiveMetaID,
                               mainLegendPortal: mainLegendPortal,
                               cardSwitch: cardSwitch,
-                              cardSwitchPageWidth: pageWidth)
+                              cardSwitchPageWidth: pageWidth,
+                              onContentReady: { ready in reportChartContentReady("single", ready) })
                 }
             }
         }
@@ -2442,7 +2481,8 @@ struct KlineDetailView: View {
                             if chartHasCursor != has { chartHasCursor = has }
                         },
                         // 图钉开关交给各 tile：联动多图里由工具条的📌 按钮驱动（固定各视图现有光标）
-                        pinEnabled: $pinEnabled)
+                        pinEnabled: $pinEnabled,
+                        onContentReady: { ready in reportChartContentReady("tile-\(v.index)", ready) })
     }
 
     private var loadingView: some View {
@@ -2733,7 +2773,8 @@ struct KlineDetailView: View {
                            metaID: Int? = nil,   // nil = 用默认 item.id；钻取时传目标 metaID
                            mainLegendPortal: MainLegendPortal? = nil,
                            cardSwitch: KlineCardSwitchController? = nil,
-                           cardSwitchPageWidth: CGFloat = 0) -> some View {
+                           cardSwitchPageWidth: CGFloat = 0,
+                           onContentReady: ((Bool) -> Void)? = nil) -> some View {
         KlineChartView(series: series, chartStyle: $config.chartStyle, displaySettings: $config.displaySettings,
                        showCustomEditor: $showCustomEditor, showSystemEditor: $showSystemEditor,
                        metaId: metaID ?? item.id, period: period,
@@ -2780,7 +2821,8 @@ struct KlineDetailView: View {
                        linkSync: linked ? linkSync : nil,
                        initialVisibleCount: config.visibleCount(for: period),
                        // 单图（含钻取单图）即主格：消费悬浮按钮转圈发出的光标命令
-                       isMainTile: true)
+                       isMainTile: true,
+                       onContentReady: onContentReady)
             .id(series.sorted)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -197,6 +197,11 @@ enum FloatingAccessoryPlacement {
                 y: size.height * verticalFraction)
     }
 
+    /// 屏幕右下角默认落位点（合法范围右下极限）：仅在本次会话尚未拖动过按钮时使用
+    static func bottomRightCenter(in bounds: Bounds) -> CGPoint {
+        CGPoint(x: bounds.x.upperBound, y: bounds.y.upperBound)
+    }
+
     /// 判定一个中心点落在哪一侧。左右合法范围关于 size.width/2 对称，
     /// 故与旧按钮吸附时「比较到两侧贴边点的距离」的口径完全等价
     static func side(of center: CGPoint, in size: CGSize) -> Side {
@@ -222,21 +227,25 @@ enum FloatingAccessorySlot {
     }
 }
 
-/// 悬浮按钮落位持久化
+/// 悬浮按钮落位存储（**会话级**）：只在本次 App 运行期内存中记住拖动/吸附后的位置，
+/// 不写 UserDefaults；重启 App 即回到默认落位（屏幕右下角）。
+/// 这样既不会让历史持久化坐标把默认位置带到旧位置，也满足「会话内拖动后保持」的预期。
 enum FloatingAccessoryStore {
 
-    /// 已保存的中心点；从未拖动过返回 nil（调用点用默认落位）
+    /// 会话级内存落位：key = 槽位 keyPrefix
+    private static var sessionCenters: [String: CGPoint] = [:]
+
+    /// 本次会话已落位的中心点；尚未拖动/吸附过返回 nil（调用点用默认右下角落位）
     static func savedCenter(for slot: FloatingAccessorySlot) -> CGPoint? {
-        let d = UserDefaults.standard
-        let xKey = slot.keyPrefix + ".centerX"
-        let yKey = slot.keyPrefix + ".centerY"
-        guard d.object(forKey: xKey) != nil, d.object(forKey: yKey) != nil else { return nil }
-        return CGPoint(x: d.double(forKey: xKey), y: d.double(forKey: yKey))
+        sessionCenters[slot.keyPrefix]
     }
 
     static func save(_ p: CGPoint, for slot: FloatingAccessorySlot) {
-        let d = UserDefaults.standard
-        d.set(Double(p.x), forKey: slot.keyPrefix + ".centerX")
-        d.set(Double(p.y), forKey: slot.keyPrefix + ".centerY")
+        sessionCenters[slot.keyPrefix] = p
+    }
+
+    /// 清空会话级落位（测试/需要重置默认位置时调用）
+    static func resetSession() {
+        sessionCenters.removeAll()
     }
 }

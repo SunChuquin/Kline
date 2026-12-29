@@ -81,6 +81,9 @@ struct LinkedKlineTile: View {
     let onCursorChange: (Bool) -> Void
     /// 📌 固定光标开关：联动多图里由详情页工具条传入真实绑定（固定各视图现有光标）
     var pinEnabled: Binding<Bool> = .constant(false)
+    /// 图表内容（K线数据 + 主/副图指标 + as-of 合成点）是否已加载完：上抛详情页用于延迟悬浮按钮出现。
+    /// 邻卡预渲染不传（nil），避免干扰当前页的首屏就绪判定
+    var onContentReady: ((Bool) -> Void)? = nil
 
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var linkedStore = LinkedViewStore.shared
@@ -391,7 +394,8 @@ struct LinkedKlineTile: View {
                        isMainTile: view.index == 0,
                        // 多周期联动范围框：模式开关 + 是否最右侧基准视图
                        rangeLinkEnabled: rangeLinkEnabled,
-                       isRangeBaseTile: isRangeBaseTile)
+                       isRangeBaseTile: isRangeBaseTile,
+                       onContentReady: onContentReady)
             .overlay {
                 // 副图二 🔍 覆盖式搜索栏：顶部锚定，正好落在本视图主图指标数值栏
                 // （KlineChartView 第一行 mainLegendRow）；overlay 默认居中会落在副图一指标栏区域

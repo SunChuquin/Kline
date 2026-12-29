@@ -409,24 +409,13 @@ struct FloatingAccessoryWheel: View {
 
     // MARK: - 落位
 
-    /// 落位解析：新按钮始终落在旧按钮所在侧的**对侧**
-    /// - 旧按钮从未被拖动过 → 它按默认落位停在右侧，故新按钮落在左侧
-    /// - 旧按钮已持久化 → 取其当前侧的对侧
-    /// - 自身已保存的落位若恰在目标侧则沿用（只做夹取），否则强制移到目标侧边缘：
-    ///   这就是「启动时发现两按钮同侧则矫正」的实现（矫正结果不写回 UserDefaults，
-    ///   下次启动按同样规则重算，不污染新按钮的既有落位）
+    /// 落位解析：会话级落位（仅本次 App 运行期内存记忆，不持久化到磁盘）
+    /// - 本次会话已拖动/吸附过 → 沿用并夹回可视范围
+    /// - 否则默认落在屏幕右下角（用户要求：会话级默认位置放右下角）
     private func resolvedCenter(in size: CGSize, bounds: FloatingAccessoryPlacement.Bounds) -> CGPoint {
-        let oldSide: FloatingAccessoryPlacement.Side
-        if let oldCenter = FloatingAccessoryStore.savedCenter(for: .primary) {
-            oldSide = FloatingAccessoryPlacement.side(of: oldCenter, in: size)
-        } else {
-            oldSide = .right
-        }
-        let desiredSide = oldSide.opposite
-        if let saved = FloatingAccessoryStore.savedCenter(for: .secondary),
-           FloatingAccessoryPlacement.side(of: saved, in: size) == desiredSide {
+        if let saved = FloatingAccessoryStore.savedCenter(for: .secondary) {
             return FloatingAccessoryPlacement.clamped(saved, in: bounds)
         }
-        return FloatingAccessoryPlacement.edgeCenter(on: desiredSide, in: size, bounds: bounds)
+        return FloatingAccessoryPlacement.bottomRightCenter(in: bounds)
     }
 }

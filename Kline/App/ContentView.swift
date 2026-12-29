@@ -212,7 +212,9 @@ struct ContentView: View {
                 if (detailItem != nil || trainingMeta != nil), isAccessoryEnabled {
                     // 新按钮（转圈驱动光标）：点击 B' 让被驱动那一格的窗口朝更新方向平移一根（内部走协调对象命令，
                     // 不需要外层注入 action）；面板呈现期间同样隐藏，否则它会压在面板的全屏遮罩之上
-                    FloatingAccessoryWheel(bottomClearance: bottomBarHeight)
+                    // 详情页/训练页为全屏覆盖（已盖住底部导航栏），不再避让底栏；
+                    // 默认落位才能是真·屏幕右下角
+                    FloatingAccessoryWheel(bottomClearance: 0)
                         .opacity(isButtonVisible ? 1 : 0)
                         .allowsHitTesting(isButtonVisible)
                         .hidesDuringCursorAutoMove()
