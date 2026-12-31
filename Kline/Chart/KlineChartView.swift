@@ -1064,7 +1064,7 @@ struct KlineChartView: View {
             recomputeMainCurves(force: true)
         }
         .onChange(of: config.indicatorConfigRevision) { _ in
-            // 指标试算取消回退 / 提交后：把覆盖状态与曲线重新对齐到当前配置对应的缓存条目
+            // 指标配置/系统模板变更后：把覆盖状态与曲线重新对齐到当前配置对应的缓存条目
             reloadCurvesFromCacheOnConfigRestore()
         }
         .onChange(of: config.mainMirrored) { _ in

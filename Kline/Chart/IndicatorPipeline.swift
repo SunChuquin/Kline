@@ -301,13 +301,6 @@ final class MainIndicatorCache {
     var units: [String: UnitSet] = [:]
     /// 主图自定义指标的固定缓存 key（区别于 .tdx 系统指标）
     static let customKey = "__custom__"
-
-    /// 草稿模式深复制：units 是值类型字典/结构体数组，赋值即独立副本，避免污染全量缓存
-    func copyForDraft() -> MainIndicatorCache {
-        let c = MainIndicatorCache()
-        c.units = units
-        return c
-    }
 }
 
 

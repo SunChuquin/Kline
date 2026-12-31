@@ -61,49 +61,15 @@ final class ChartCacheStore {
         let period: KlinePeriod
     }
 
-    /// 深度复制条目：草稿模式持有独立副本，不污染全量内存缓存（尤其 mainCache 是 class 引用）
-    func deepCopyEntry(_ src: Entry) -> Entry {
-        let e = Entry()
-        e.mainCurves = src.mainCurves
-        e.mainCache = src.mainCache.copyForDraft()
-        e.subCurves = src.subCurves
-        e.coverageStart = src.coverageStart
-        e.coverageEnd = src.coverageEnd
-        e.bgCoverageEnd = src.bgCoverageEnd
-        e.prefetchDone = src.prefetchDone
-        e.isPrefetching = false
-        e.configFingerprint = src.configFingerprint
-        e.mainFingerprint = src.mainFingerprint
-        e.subFingerprints = src.subFingerprints
-        e.mainReady = src.mainReady
-        e.subReady = src.subReady
-        return e
-    }
-
     private var entries: [CacheKey: Entry] = [:]
     /// 标的 LRU 顺序（最近使用的在末尾）
     private var metaOrder: [Int] = []
     /// 内存 LRU 上限：全量结果落盘后按需读盘，内存只保留少量最近使用的标的
     private let maxMetaCount = 12
 
-    /// 草稿模式（指标试算）隔离缓存：只保存当前锁定标的的副本，绝不写全量缓存/磁盘
-    private var draftEntries: [CacheKey: Entry] = [:]
-    private var draftMetaID: Int? = nil
-    var isDraftScoped: Bool { draftMetaID != nil }
-
     /// 获取 (标的, 周期) 的缓存条目（不存在则先尝试沙盒磁盘缓存，再创建空条目），并更新标的 LRU
     func entry(for metaId: Int, period: KlinePeriod) -> Entry {
         let key = CacheKey(metaId: metaId, period: period)
-        if let draftMetaID {
-            if metaId == draftMetaID {
-                if let e = draftEntries[key] { return e }
-                let e = Entry()
-                draftEntries[key] = e
-                return e
-            }
-            // 草稿模式锁定当前标的：其他标的（理论上不会出现）返回不落库的临时条目，避免污染全量缓存
-            return Entry()
-        }
         let e: Entry
         if let existing = entries[key] {
             e = existing
@@ -122,38 +88,9 @@ final class ChartCacheStore {
 
     /// 预取某标的各周期指标缓存到内存 LRU（供相邻标的点击切换时首帧直接命中）
     func prewarm(metaId: Int, periods: [KlinePeriod]) {
-        guard draftMetaID == nil else { return }
         for p in periods {
             _ = entry(for: metaId, period: p)
         }
-    }
-
-    // MARK: - 草稿模式（指标试算）隔离
-
-    /// 进入草稿：复制当前标的各周期的一份缓存副本（优先内存，其次磁盘），全量缓存保持不动
-    func beginDraftCopy(metaId: Int, periods: [KlinePeriod]) {
-        draftEntries.removeAll()
-        draftMetaID = metaId
-        for p in periods {
-            let key = CacheKey(metaId: metaId, period: p)
-            let parts = KlineChartView.currentConfigParts(period: p)
-            let src: Entry?
-            if let existing = entries[key] {
-                src = existing
-            } else if let disk = IndicatorDiskCache.shared.loadEntry(metaId: metaId, period: p,
-                                                                     currentParts: parts) {
-                src = disk
-            } else {
-                src = nil
-            }
-            draftEntries[key] = src.map { deepCopyEntry($0) } ?? Entry()
-        }
-    }
-
-    /// 结束草稿：丢弃所有副本缓存（全量缓存与磁盘从未被草稿写入）
-    func endDraft() {
-        draftEntries.removeAll()
-        draftMetaID = nil
     }
 
     /// 提交后丢弃指定周期的内存条目（下次访问按新配置重新从新磁盘缓存读取）
@@ -184,13 +121,7 @@ final class ChartCacheStore {
     func invalidateChangedParts(metaId: Int, period: KlinePeriod,
                                 currentParts: IndicatorConfigParts) -> IndicatorChangedParts {
         let key = CacheKey(metaId: metaId, period: period)
-        let target: Entry?
-        if let draftMetaID {
-            target = metaId == draftMetaID ? draftEntries[key] : nil
-        } else {
-            target = entries[key]
-        }
-        guard let e = target else { return IndicatorChangedParts() }
+        guard let e = entries[key] else { return IndicatorChangedParts() }
         var changed = IndicatorChangedParts()
         if e.mainReady && e.mainFingerprint != currentParts.main {
             e.mainCurves = []
@@ -244,8 +175,6 @@ final class ChartCacheStore {
     func clearMemoryOnly() {
         entries.removeAll()
         metaOrder.removeAll()
-        draftEntries.removeAll()
-        draftMetaID = nil
     }
 
     /// 外部替换磁盘缓存（CNB 下载）后：清内存 LRU（不删磁盘）并让 IndicatorDiskCache 重新加载。
@@ -253,8 +182,6 @@ final class ChartCacheStore {
     func reloadFromDiskAfterExternalReplace() -> Bool {
         entries.removeAll()
         metaOrder.removeAll()
-        draftEntries.removeAll()
-        draftMetaID = nil
         return IndicatorDiskCache.shared.reloadAfterExternalReplace()
     }
 }

@@ -374,7 +374,7 @@ struct BottomBarHeightKey: PreferenceKey {
 // MARK: - 训练结束提示
 
 /// 训练推进到最新 K 线（达到该标的最新库日期）时的结束提示（居中卡片 + 半透明遮罩）。
-/// 用自定义覆盖层而非系统 alert：避免与详情页既有的试算/草稿 alert 互相抢占。
+/// 用自定义覆盖层而非系统 alert：避免未来叠加系统弹窗时互相抢占。
 /// 双盲训练同样只展示中性文案与统计，不暴露标的名称、代码与具体日期。
 private struct TrainingFinishedOverlay: View {
     let onDismiss: () -> Void

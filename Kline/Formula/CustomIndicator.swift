@@ -102,7 +102,6 @@ final class CustomIndicatorStore: ObservableObject {
 
     func add(_ indicator: CustomIndicator) {
         indicators.append(indicator)
-        guard !IndicatorDraftGate.suppressPersistence else { return }
         materializeTDX(indicator)
         save()
     }
@@ -110,44 +109,17 @@ final class CustomIndicatorStore: ObservableObject {
     func update(_ indicator: CustomIndicator) {
         guard let idx = indicators.firstIndex(where: { $0.id == indicator.id }) else { return }
         let old = indicators[idx]
-        if !IndicatorDraftGate.suppressPersistence {
-            // 名称可能变了：先移除旧名称在所有周期的 USER_*.tdx，再按新适用范围落地
-            dematerializeTDX(old)
-        }
+        // 名称可能变了：先移除旧名称在所有周期的 USER_*.tdx，再按新适用范围落地
+        dematerializeTDX(old)
         indicators[idx] = indicator
-        guard !IndicatorDraftGate.suppressPersistence else { return }
         materializeTDX(indicator)
         save()
     }
 
     func delete(_ id: UUID) {
         guard let ind = indicators.first(where: { $0.id == id }) else { return }
-        if !IndicatorDraftGate.suppressPersistence {
-            dematerializeTDX(ind)
-        }
+        dematerializeTDX(ind)
         indicators.removeAll { $0.id == id }
-        guard !IndicatorDraftGate.suppressPersistence else { return }
-        save()
-        SystemIndicatorStore.shared.reloadAllPeriods()
-    }
-
-    // MARK: - 指标试算草稿：回退 / 提交落地
-
-    /// 取消草稿：恢复进入草稿前的自定义指标列表（草稿期间未写盘）
-    func restoreFromDraft(_ snapshot: [CustomIndicator]) {
-        indicators = snapshot
-    }
-
-    /// 提交草稿：清理旧沙盒 USER_*.tdx 后按当前列表重新落地（单份文件）并重载系统指标定义
-    func commitDraftChanges() {
-        let fm = FileManager.default
-        let dir = SystemIndicatorStore.writableDir
-        if let files = try? fm.contentsOfDirectory(atPath: dir) {
-            for f in files where f.hasPrefix("USER_") && f.hasSuffix(".tdx") {
-                try? fm.removeItem(atPath: dir + "/" + f)
-            }
-        }
-        for ind in indicators { writeMaterializedFile(ind) }
         save()
         SystemIndicatorStore.shared.reloadAllPeriods()
     }
