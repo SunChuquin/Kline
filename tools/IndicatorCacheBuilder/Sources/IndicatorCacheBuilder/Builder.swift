@@ -28,8 +28,15 @@ struct PeriodEntry {
     let meta: EntryMeta
 }
 
+struct StepPeriodEntry {
+    let periodIndex: Int
+    let blob: Data
+    let meta: StepEntryMeta
+}
+
 struct MetaResult {
     let entries: [PeriodEntry]
+    let stepEntries: [StepPeriodEntry]
 }
 
 struct WorkerSlot {
@@ -270,11 +277,20 @@ func buildEntry(bars: [KlineItem], worker: TDXWorker, mainEntries: [MainIndicato
 }
 
 func buildOneMeta(metaId: Int, slot: WorkerSlot, mainEntries: [MainIndicatorEntry],
-                  subs: [SubRequest], fingerprint: String, template: IndicatorTemplate) throws -> MetaResult {
+                  subs: [SubRequest], fingerprint: String,
+                  template: IndicatorTemplate, stepLayout: StepTemplateLayout) throws -> MetaResult {
+    var barsByPeriod: [String: [KlineItem]] = [:]
+    for p in allPeriods {
+        barsByPeriod[p.raw] = slot.db.fetchBars(metaId: metaId, table: p.table)
+    }
+    let weeklyBars = barsByPeriod["周线"] ?? []
+    let monthlyBars = barsByPeriod["月线"] ?? []
+    let quarterlyBars = barsByPeriod["季线"] ?? []
     var out: [PeriodEntry] = []
     out.reserveCapacity(allPeriods.count)
+    var steps: [StepPeriodEntry] = []
     for (pi, p) in allPeriods.enumerated() {
-        let bars = slot.db.fetchBars(metaId: metaId, table: p.table)
+        let bars = barsByPeriod[p.raw] ?? []
         let entry = buildEntry(bars: bars, worker: slot.worker, mainEntries: mainEntries,
                                subs: subs, fingerprint: fingerprint, periodRaw: p.raw)
         let blob = try EntryDiskCodec.encode(entry, template: template)
@@ -284,8 +300,16 @@ func buildOneMeta(metaId: Int, slot: WorkerSlot, mainEntries: [MainIndicatorEntr
                              bgCoverageEnd: entry.bgCoverageEnd,
                              prefetchDone: entry.prefetchDone)
         out.append(PeriodEntry(periodIndex: pi, blob: blob, meta: meta))
+        if let target = StepTargetPeriod(rawValue: p.raw), !bars.isEmpty,
+           let step = try buildStepSnapshotBlock(target: target, weeklyBars: weeklyBars,
+                                                monthlyBars: monthlyBars, quarterlyBars: quarterlyBars,
+                                                targetBars: bars, entry: entry,
+                                                template: template, layout: stepLayout) {
+            let stepMeta = StepEntryMeta(metaId: metaId, period: p.raw, offset: 0, length: step.blob.count)
+            steps.append(StepPeriodEntry(periodIndex: pi, blob: step.blob, meta: stepMeta))
+        }
     }
-    return MetaResult(entries: out)
+    return MetaResult(entries: out, stepEntries: steps)
 }
 
 /// 用最长历史标的的周线求值一次，得到全配置的完整输出线元数据（含全 NaN 线），
@@ -362,7 +386,9 @@ func removeOldCacheFiles(_ dir: String) {
     let fm = FileManager.default
     guard let files = try? fm.contentsOfDirectory(atPath: dir) else { return }
     for f in files {
-        if f == "manifest.json" || (f.hasPrefix("pack_") && f.hasSuffix(".bin")) {
+        if f == "manifest.json"
+            || (f.hasPrefix("pack_") && f.hasSuffix(".bin"))
+            || (f.hasPrefix("step_") && f.hasSuffix(".bin")) {
             try? fm.removeItem(atPath: dir + "/" + f)
         }
     }
@@ -413,6 +439,23 @@ func runBuild(_ options: BuildOptions) throws {
         for h in packHandles { try? h.close() }
     }
 
+    // 月/季/年步进快照：每目标周期一个 step pack 文件
+    var stepPackNames: [String: String] = [:]
+    var stepPackHandles: [String: FileHandle] = [:]
+    for target in StepTargetPeriod.allCases {
+        let name = "step_\(target.folder)_\(UUID().uuidString).bin"
+        let path = options.outDir + "/" + name
+        guard fm.createFile(atPath: path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: path)) else {
+            throw CLIError("无法创建 step pack 文件：\(path)")
+        }
+        stepPackNames[target.rawValue] = name
+        stepPackHandles[target.rawValue] = handle
+    }
+    defer {
+        for (_, h) in stepPackHandles { try? h.close() }
+    }
+
     let workerCount = max(1, options.workers)
     var slots: [WorkerSlot] = []
     for _ in 0..<workerCount {
@@ -430,12 +473,16 @@ func runBuild(_ options: BuildOptions) throws {
     }
 
     let template = try makeSharedTemplate(mainEntries: mainEntries, subs: subs, slot: slots[0])
+    let stepLayout = try validateStepTemplate(template)
     log("共享指标线模板：主图 \(template.main.count) 线，副图 \(template.subs.map { "\($0.slot):\($0.lines.count)" }.joined(separator: "/")) 线")
     log("开始构建分片 \(options.shardIndex)/\(options.shardCount)：\(metas.count)/\(allMetaIds.count) 只 × \(allPeriods.count) 周期；workers=\(workerCount)；dataset=\(datasetFP)")
 
     var packOffsets = [Int64](repeating: 0, count: allPeriods.count)
     var allEntryMetas: [EntryMeta] = []
     allEntryMetas.reserveCapacity(metas.count * allPeriods.count)
+    var stepOffsets: [String: Int64] = [:]
+    var allStepMetas: [StepEntryMeta] = []
+    allStepMetas.reserveCapacity(metas.count * 3)
 
     let startAt = Date()
     let total = metas.count
@@ -451,7 +498,8 @@ func runBuild(_ options: BuildOptions) throws {
             batch[0] = Result(catching: {
                 try buildOneMeta(metaId: metas[processed], slot: slots[0],
                                  mainEntries: mainEntries, subs: subs,
-                                 fingerprint: fingerprint, template: template)
+                                 fingerprint: fingerprint, template: template,
+                                 stepLayout: stepLayout)
             })
         } else {
             let lock = NSLock()
@@ -459,7 +507,8 @@ func runBuild(_ options: BuildOptions) throws {
                 let r = Result(catching: {
                     try buildOneMeta(metaId: metas[processed + j], slot: slots[j],
                                      mainEntries: mainEntries, subs: subs,
-                                     fingerprint: fingerprint, template: template)
+                                     fingerprint: fingerprint, template: template,
+                                     stepLayout: stepLayout)
                 })
                 lock.lock()
                 batch[j] = r
@@ -480,6 +529,15 @@ func runBuild(_ options: BuildOptions) throws {
                 allEntryMetas.append(em)
                 if !em.prefetchDone { failures += 1 }
             }
+            for se in metaResult.stepEntries {
+                guard let handle = stepPackHandles[se.meta.period] else { continue }
+                try handle.write(contentsOf: se.blob)
+                var sm = se.meta
+                sm.offset = stepOffsets[se.meta.period] ?? 0
+                sm.length = se.blob.count
+                stepOffsets[se.meta.period] = sm.offset + Int64(sm.length)
+                allStepMetas.append(sm)
+            }
         }
         processed = end
         if processed % 50 == 0 || processed == total {
@@ -491,8 +549,13 @@ func runBuild(_ options: BuildOptions) throws {
     }
 
     for h in packHandles { try? h.synchronize() }
+    for (_, h) in stepPackHandles { try? h.synchronize() }
 
     let periodEntries = allEntryMetas.sorted { a, b in
+        if a.metaId != b.metaId { return a.metaId < b.metaId }
+        return (periodOrder[a.period] ?? 99) < (periodOrder[b.period] ?? 99)
+    }
+    let stepEntries = allStepMetas.sorted { a, b in
         if a.metaId != b.metaId { return a.metaId < b.metaId }
         return (periodOrder[a.period] ?? 99) < (periodOrder[b.period] ?? 99)
     }
@@ -503,6 +566,7 @@ func runBuild(_ options: BuildOptions) throws {
     let configFPs = Dictionary(uniqueKeysWithValues: allPeriods.map { ($0.raw, fingerprint) })
     let partFPs = Dictionary(uniqueKeysWithValues: allPeriods.map { ($0.raw, parts) })
     let totalBytes = periodEntries.reduce(Int64(0)) { $0 + Int64($1.length) }
+    let stepBytes = stepEntries.reduce(Int64(0)) { $0 + Int64($1.length) }
     let manifest = Manifest(
         schemaVersion: 4,
         datasetFingerprint: datasetFP,
@@ -510,6 +574,8 @@ func runBuild(_ options: BuildOptions) throws {
         partFingerprints: partFPs,
         template: template,
         packFiles: packFiles,
+        stepPackFiles: stepPackNames,
+        stepEntries: stepEntries,
         entries: periodEntries,
         createdAt: Date().timeIntervalSince1970,
         totalBytes: totalBytes
@@ -520,8 +586,10 @@ func runBuild(_ options: BuildOptions) throws {
     try manifestData.write(to: URL(fileURLWithPath: options.outDir + "/manifest.json"), options: .atomic)
 
     let elapsed = Date().timeIntervalSince(startAt)
-    log(String(format: "分片 %d/%d 完成：%d 条 · %d B · 用时 %.1fs · 未完成 %d",
-               options.shardIndex, options.shardCount, periodEntries.count, totalBytes, elapsed, failures))
+    log(String(format: "分片 %d/%d 完成：%d 条 · 完整曲线 %.1fMB · 步进快照 %d 块/%.1fMB · 用时 %.1fs · 未完成 %d",
+               options.shardIndex, options.shardCount, periodEntries.count,
+               Double(totalBytes) / 1048576.0, stepEntries.count, Double(stepBytes) / 1048576.0,
+               elapsed, failures))
 
     let summary: [String: Any] = [
         "status": "ok",
@@ -667,6 +735,69 @@ func runMerge(shardDirs: [String], outDir: String) throws {
         if a.metaId != b.metaId { return a.metaId < b.metaId }
         return (periodOrder[a.period] ?? 99) < (periodOrder[b.period] ?? 99)
     }
+
+    // 合并步进快照 pack（月/季/年）
+    var newStepPackFiles: [String: String] = [:]
+    var allStepEntries: [StepEntryMeta] = []
+    for p in allPeriods where StepTargetPeriod(rawValue: p.raw) != nil {
+        var items: [(metaId: Int, entry: StepEntryMeta, shardIndex: Int)] = []
+        for (si, item) in manifests.enumerated() {
+            for e in item.manifest.stepEntries ?? [] where e.period == p.raw {
+                items.append((e.metaId, e, si))
+            }
+        }
+        items.sort { $0.metaId < $1.metaId }
+        if items.count > 1 {
+            for i in 1..<items.count where items[i].metaId == items[i - 1].metaId {
+                throw CLIError("分片合并存在重复步进条目：meta=\(items[i].metaId) period=\(p.raw)")
+            }
+        }
+        guard !items.isEmpty else { continue }
+        let newName = "step_\(p.folder)_\(UUID().uuidString).bin"
+        let outPath = outDir + "/" + newName
+        guard fm.createFile(atPath: outPath, contents: nil),
+              let dst = try? FileHandle(forWritingTo: URL(fileURLWithPath: outPath)) else {
+            throw CLIError("无法创建 step pack 文件：\(outPath)")
+        }
+        var offset: Int64 = 0
+        do {
+            for it in items {
+                let m = manifests[it.shardIndex].manifest
+                guard let pf = m.stepPackFiles?[p.raw] else {
+                    throw CLIError("分片缺少 stepPackFiles[\(p.raw)]：\(manifests[it.shardIndex].dir)")
+                }
+                let srcPath = manifests[it.shardIndex].dir + "/" + pf
+                let key = "step|\(it.shardIndex)|\(pf)"
+                let src: FileHandle
+                if let existing = sourceHandles[key] {
+                    src = existing
+                } else {
+                    guard let h = try? FileHandle(forReadingFrom: URL(fileURLWithPath: srcPath)) else {
+                        throw CLIError("无法打开分片 step pack：\(srcPath)")
+                    }
+                    sourceHandles[key] = h
+                    src = h
+                }
+                let blob = try readExact(src, offset: it.entry.offset, length: it.entry.length)
+                try dst.write(contentsOf: blob)
+                var ne = it.entry
+                ne.offset = offset
+                ne.length = blob.count
+                allStepEntries.append(ne)
+                offset += Int64(blob.count)
+            }
+            try dst.close()
+        } catch {
+            try? dst.close()
+            throw error
+        }
+        newStepPackFiles[p.raw] = newName
+        log("合并步进 \(p.raw)：\(items.count) 块 → \(newName)（\(offset) B）")
+    }
+    allStepEntries.sort { a, b in
+        if a.metaId != b.metaId { return a.metaId < b.metaId }
+        return (periodOrder[a.period] ?? 99) < (periodOrder[b.period] ?? 99)
+    }
     let outManifest = Manifest(
         schemaVersion: 4,
         datasetFingerprint: base.datasetFingerprint,
@@ -674,6 +805,8 @@ func runMerge(shardDirs: [String], outDir: String) throws {
         partFingerprints: base.partFingerprints,
         template: base.template,
         packFiles: newPackFiles,
+        stepPackFiles: newStepPackFiles,
+        stepEntries: allStepEntries,
         entries: allEntries,
         createdAt: Date().timeIntervalSince1970,
         totalBytes: totalBytes
@@ -683,12 +816,15 @@ func runMerge(shardDirs: [String], outDir: String) throws {
     let data = try encoder.encode(outManifest)
     try data.write(to: URL(fileURLWithPath: outDir + "/manifest.json"), options: .atomic)
 
-    log("合并完成：\(allEntries.count) 条 · \(totalBytes) B")
+    let stepBytes = allStepEntries.reduce(Int64(0)) { $0 + Int64($1.length) }
+    log("合并完成：\(allEntries.count) 条 · \(totalBytes) B · 步进 \(allStepEntries.count) 块 / \(stepBytes) B")
     let summary: [String: Any] = [
         "status": "ok",
         "mode": "merge",
         "entryCount": allEntries.count,
         "totalBytes": totalBytes,
+        "stepEntryCount": allStepEntries.count,
+        "stepTotalBytes": stepBytes,
         "outDir": outDir
     ]
     printSummary(summary)

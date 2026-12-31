@@ -1330,6 +1330,17 @@ nonisolated enum CnbIndicatorCacheSync {
                   let length = (e["length"] as? NSNumber)?.int64Value ?? (e["l"] as? NSNumber)?.int64Value else { continue }
             out[file] = max(out[file] ?? 0, offset + length)
         }
+        // 步进快照 pack（月/季/年）：同样记录最大 offset+length，供下载解压后校验
+        if let stepFiles = obj["stepPackFiles"] as? [String: String],
+           let stepEntries = obj["stepEntries"] as? [[String: Any]] {
+            for e in stepEntries {
+                guard let period = (e["period"] as? String) ?? (e["p"] as? String),
+                      let file = stepFiles[period],
+                      let offset = (e["offset"] as? NSNumber)?.int64Value ?? (e["o"] as? NSNumber)?.int64Value,
+                      let length = (e["length"] as? NSNumber)?.int64Value ?? (e["l"] as? NSNumber)?.int64Value else { continue }
+                out[file] = max(out[file] ?? 0, offset + length)
+            }
+        }
         return (out, fp)
     }
 

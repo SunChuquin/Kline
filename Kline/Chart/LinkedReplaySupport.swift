@@ -134,12 +134,13 @@ enum TrainingAsOfSeries {
             if weekStart >= periodStart { start = mid; hi = mid - 1 } else { lo = mid + 1 }
         }
         guard start < weekly.count else { return nil }
+        // 统一周线聚合口径：右界只纳入「周线最后交易日 <= asOf」的完整周线；
+        // 训练日与周线日期对齐时与原 weekStart 比较等价；月/季光标日期落在周中时不会偷看该周未来几天。
         var end = -1
         lo = start; hi = weekly.count - 1
         while lo <= hi {
             let mid = (lo + hi) / 2
-            let weekStart = KlinePeriod.periodDateRange(.weekly, date: weekly[mid].date).0
-            if weekStart <= trainingDate { end = mid; lo = mid + 1 } else { hi = mid - 1 }
+            if weekly[mid].date <= trainingDate { end = mid; lo = mid + 1 } else { hi = mid - 1 }
         }
         guard end >= start else { return nil }   // 区间内无周线（停牌/无数据）→ 回退真实 K 线
         var high = -Double.greatestFiniteMagnitude
@@ -240,6 +241,8 @@ final class ReplayAsOfModel: ObservableObject {
     var prefetchInFlightKey: AsOfKey?
     /// 是否允许启动预取（需等训练态全历史指标算完，且无交互求值在途，避免抢引擎队列）
     var prefetchAllowed = false
+    /// 是否已记录过一次「命中预计算步进快照」诊断日志（每视图仅一次，避免拖动刷屏）
+    var stepSnapshotLogged = false
 
     /// 一次性应用 as-of 结果并只发一次对象变更通知（避免 main/subs/appliedIndex 三次重绘）
     func apply(main: [Int: Double], subs: [[Int: Double]], appliedIndex: Int) {
@@ -420,8 +423,9 @@ extension KlineChartView {
               idx >= 0, idx < sortedData.count else { return nil }
         var synth: KlineItem?
         if self.period.granularityRank > linkSync.sourcePeriod.granularityRank, let meta = linkedMetaID {
+            // 统一周线聚合口径：无论来源光标在周/月/季，目标大周期一律按本标的周线聚合到光标日期
             synth = synthesizeBar(targetIndex: idx, asOf: date,
-                                  source: linkSourceBars(for: meta, period: linkSync.sourcePeriod))
+                                  source: linkSourceBars(for: meta, period: .weekly))
         }
         return LinkReplay(idx: idx, synthetic: synth)
     }
@@ -454,7 +458,8 @@ extension KlineChartView {
         guard cursorLinkEnabled, linkReplayEnabled, linkSync.cursorDate != nil,
               self.period.granularityRank > linkSync.sourcePeriod.granularityRank,
               let meta = linkedMetaID else { return }
-        linkSourceCache.request(metaID: meta, period: linkSync.sourcePeriod)
+        // 统一周线聚合口径：所有大周期复盘都取本标的周线
+        linkSourceCache.request(metaID: meta, period: .weekly)
     }
 
     /// 用来源周期K线合成目标大周期光标所在那根"形成中K线"。
@@ -463,30 +468,13 @@ extension KlineChartView {
     /// 来源周期 K 线日期按通达信口径为周期末（周线=周内最后交易日），
     /// 左端按来源周期起始日比较以保持原有分组口径。
     /// source 为空（未加载/无数据）或区间内无K线时返回 nil。
+    /// 统一周线聚合口径：与训练态 `TrainingAsOfSeries.formingBar` 完全复用同一实现，
+    /// 无论光标来源周期是周/月/季，目标大周期都按本标的周线聚合到 asOf。
     func synthesizeBar(targetIndex idx: Int, asOf date: Int, source src: [KlineItem]) -> KlineItem? {
         guard !src.isEmpty, idx >= 0, idx < sortedData.count else { return nil }
         let target = sortedData[idx]
-        let (periodStart, _) = KlinePeriod.periodDateRange(self.period, date: target.date)
-        let srcPeriod = linkSync.sourcePeriod
-        guard let lo = firstSourceIndexStartingAtOrAfter(periodStart, in: src, period: srcPeriod),
-              let hi = lastIndexNotAfter(src, date), hi >= lo else { return nil }
-        var open = 0.0
-        var close = 0.0
-        var high = -Double.greatestFiniteMagnitude
-        var low = Double.greatestFiniteMagnitude
-        var volume = 0.0
-        var turnover = 0.0
-        for k in lo...hi {
-            let it = src[k]
-            if k == lo { open = it.open }
-            close = it.close
-            if it.high > high { high = it.high }
-            if it.low < low { low = it.low }
-            volume += it.volume
-            turnover += it.turnover
-        }
-        return KlineItem(date: target.date, open: open, high: high, low: low,
-                         close: close, volume: volume, turnover: turnover)
+        return TrainingAsOfSeries.formingBar(targetDate: target.date, period: self.period,
+                                             trainingDate: date, weekly: src)
     }
 
     /// 升序来源 K 线中第一个「所属周期起始日 >= target」的下标（无则 nil）。
@@ -610,7 +598,7 @@ extension KlineChartView {
     var asOfTrigger: AsOfTrigger? {
         guard let r = linkReplayState, let s = r.synthetic else { return nil }
         return AsOfTrigger(date: linkSync.cursorDate ?? s.date, idx: r.idx,
-                           sourcePeriod: linkSync.sourcePeriod,
+                           sourcePeriod: .weekly,
                            open: s.open, high: s.high, low: s.low, close: s.close,
                            volume: s.volume, turnover: s.turnover,
                            fingerprint: Self.currentConfigFingerprint(period: period),
@@ -674,6 +662,30 @@ extension KlineChartView {
                            mainFormulas: entries.map(\.formula), subs: subs)
     }
 
+    /// 预计算步进快照直读：命中时直接得到与当前曲线下标对齐的 as-of 结果（零 Python 重算）。
+    /// 当前曲线已加载时额外校验线数一致；配置不匹配/快照缺失/曲线线数不符 → nil 回退原 Python 路径。
+    func stepSnapshotAsOfResult(for t: AsOfTrigger) -> AsOfResult? {
+        guard period != .weekly, let meta = linkedMetaID ?? metaId else { return nil }
+        let parts = Self.currentConfigParts(period: period)
+        guard IndicatorDiskCache.shared.stepCacheMatches(period: period, currentParts: parts) else { return nil }
+        guard let snap = IndicatorDiskCache.shared.stepSnapshot(metaId: meta, period: period, date: t.date) else {
+            return nil
+        }
+        if !computation.mainCurves.isEmpty && computation.mainCurves.count != snap.main.count { return nil }
+        let models = [subTop, subBottom, subThird]
+        for slot in 0..<3 {
+            guard let vals = snap.subs[slot] else { return nil }
+            if !models[slot].curves.isEmpty && models[slot].curves.count != vals.count { return nil }
+        }
+        var result = AsOfResult()
+        for (i, v) in snap.main.enumerated() { result.main[i] = v }
+        for slot in 0..<3 {
+            guard let vals = snap.subs[slot] else { continue }
+            for (i, v) in vals.enumerated() { result.subs[slot][i] = v }
+        }
+        return result
+    }
+
     /// 按 trigger 调度 as-of 重算（缓存命中即时应用；否则后台求值、序号防过期）。
     /// trigger 为 nil 时清空所有 override（同周期/范围框/无光标/退联动）。
     /// 合并策略：同一视图同一时刻只允许一条交互 as-of 求值在途；在途期间到来的新触发只保留最新一个，
@@ -693,6 +705,17 @@ extension KlineChartView {
         if let cached = AsOfValueCache.shared.get(key) {
             asOfModel.pendingTrigger = nil
             asOfModel.apply(main: cached.main, subs: cached.subs, appliedIndex: t.idx)
+            return
+        }
+        if let stepResult = stepSnapshotAsOfResult(for: t) {
+            asOfModel.pendingTrigger = nil
+            asOfModel.prefetchQueue = []
+            asOfModel.prefetchAllowed = false
+            if !asOfModel.stepSnapshotLogged {
+                asOfModel.stepSnapshotLogged = true
+                DebugLogger.shared.log("[AsOfSnapshot] 命中预计算步进快照 meta=\(linkedMetaID ?? metaId ?? 0) period=\(period.rawValue) date=\(t.date) main=\(stepResult.main.count) subs=\(stepResult.subs.map { $0.count })")
+            }
+            asOfModel.apply(main: stepResult.main, subs: stepResult.subs, appliedIndex: t.idx)
             return
         }
         guard let req = makeAsOfRequest(for: t, key: key) else { return }
@@ -736,6 +759,15 @@ extension KlineChartView {
             return
         }
         let fp = Self.currentConfigFingerprint(period: period)
+        // 步进快照已覆盖当前标的/周期：后续训练日也是 O(1) 直读，无需再排队 Python 预取
+        if let meta = linkedMetaID ?? metaId,
+           IndicatorDiskCache.shared.stepCacheMatches(period: period,
+                                                       currentParts: Self.currentConfigParts(period: period)),
+           IndicatorDiskCache.shared.hasStepCache(metaId: meta, period: period) {
+            asOfModel.prefetchQueue = []
+            asOfModel.prefetchAllowed = false
+            return
+        }
         let dates = TrainingSessionController.shared.futureTrainingDates(
             after: currentDate, limit: trainingAsOfPrefetchSteps)
         var items: [TrainingAsOfPrefetchItem] = []

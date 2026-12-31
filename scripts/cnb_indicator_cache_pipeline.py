@@ -320,6 +320,31 @@ def validate_merged(cache_dir, m, expect_main_fp, expect_entry_count=None):
         size = os.path.getsize(p)
         if size < need:
             die(f"pack 不完整：{name} size={size} < {need}")
+    # 步进快照索引（周步 + 月/季日期快照）
+    step_packs = m.get("stepPackFiles") or {}
+    step_entries = m.get("stepEntries") or []
+    if not step_packs or not step_entries:
+        die("schema 4 manifest 缺少步进快照 stepPackFiles/stepEntries")
+    step_keys = set()
+    step_max_end = {}
+    for e in step_entries:
+        k = (int(ef(e, "m", "metaId")), ef(e, "p", "period"))
+        if k in step_keys:
+            die(f"合并后存在重复步进条目：{k}")
+        step_keys.add(k)
+        name = step_packs.get(k[1])
+        if not name:
+            die(f"步进快照缺少 pack 映射：{k}")
+        step_max_end[name] = max(step_max_end.get(name, 0),
+                                 int(ef(e, "o", "offset")) + int(ef(e, "l", "length")))
+    for name, need in step_max_end.items():
+        p = os.path.join(cache_dir, name)
+        if not os.path.exists(p):
+            die(f"缺少步进 pack 文件 {name}")
+        size = os.path.getsize(p)
+        if size < need:
+            die(f"步进 pack 不完整：{name} size={size} < {need}")
+    log(f"步进快照校验通过：blocks={len(step_entries)} packs={sorted(step_packs.values())}")
     return len(entries), done
 
 
@@ -329,9 +354,10 @@ def push_cache_to_cnb(cache_dir, manifest_path, m, tdx_manifest, main_fp, token)
         shutil.copy2(manifest_path, os.path.join(work, "manifest.json"))
         gz_dir = os.path.join(work, "gz")
         os.makedirs(gz_dir)
-        packs = m.get("packFiles", {})
+        packs = dict(m.get("packFiles", {}))
+        packs.update(m.get("stepPackFiles") or {})
         pack_paths = {name: os.path.join(cache_dir, name) for name in packs.values()}
-        log("gzip 压缩 pack（-n -6，4 路并行）…")
+        log(f"gzip 压缩 pack（-n -6，{len(pack_paths)} 个文件 / 4 路并行）…")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
             futs = [ex.submit(run, ["sh", "-c", f"gzip -n -6 -c '{p}' > '{os.path.join(gz_dir, name + '.gz')}'"], False, None)
                     for name, p in pack_paths.items()]
@@ -377,7 +403,7 @@ def push_cache_to_cnb(cache_dir, manifest_path, m, tdx_manifest, main_fp, token)
         createdAt = float(m.get("createdAt", time.time()))
         index = {
             "schema": 1,
-            "description": "Kline IndicatorDiskCache v4 全市场全周期缓存（共享指标线模板，按周期 4 个 pack + manifest）",
+            "description": "Kline IndicatorDiskCache v4 全市场全周期缓存（共享指标线模板 + 周步/月季日期快照，按周期 4 个 pack + 3 个 step pack + manifest）",
             "generatedFrom": f"IndicatorCacheBuilder CLI ({len(m.get('entries', []))} entries, dataset={m.get('datasetFingerprint')})",
             "datasetFingerprint": m.get("datasetFingerprint"),
             "entryCount": len(m.get("entries", [])),

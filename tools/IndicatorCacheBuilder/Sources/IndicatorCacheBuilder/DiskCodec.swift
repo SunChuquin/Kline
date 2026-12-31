@@ -123,6 +123,11 @@ struct ByteWriter {
         withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
     }
 
+    mutating func writeUInt32(_ v: UInt32) {
+        var x = v.littleEndian
+        withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
+    }
+
     mutating func writeFloat(_ v: Float) {
         var bits = v.bitPattern.littleEndian
         withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
@@ -285,6 +290,21 @@ struct EntryMeta: Codable {
     }
 }
 
+/// 步进快照块索引：每个 (metaId, 目标周期) 一个连续块，块内按日期升序保存 27 线末值。
+struct StepEntryMeta: Codable {
+    var metaId: Int
+    var period: String
+    var offset: Int64
+    var length: Int
+
+    enum CodingKeys: String, CodingKey {
+        case metaId = "m"
+        case period = "p"
+        case offset = "o"
+        case length = "l"
+    }
+}
+
 struct Manifest: Codable {
     var schemaVersion: Int
     var datasetFingerprint: String
@@ -292,6 +312,8 @@ struct Manifest: Codable {
     var partFingerprints: [String: IndicatorConfigParts]?
     var template: IndicatorTemplate
     var packFiles: [String: String]?
+    var stepPackFiles: [String: String]? = nil
+    var stepEntries: [StepEntryMeta]? = nil
     var entries: [EntryMeta]
     var createdAt: Double
     var totalBytes: Int64

@@ -38,6 +38,11 @@ private struct ByteWriter {
         withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
     }
 
+    mutating func writeUInt32(_ v: UInt32) {
+        var x = v.littleEndian
+        withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
+    }
+
     mutating func writeInt64(_ v: Int64) {
         var x = v.littleEndian
         withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
@@ -107,6 +112,15 @@ private struct ByteReader {
         }
         offset += 4
         return Int32(littleEndian: v)
+    }
+
+    mutating func readUInt32() -> UInt32? {
+        guard offset + 4 <= data.count else { return nil }
+        let v: UInt32 = data.withUnsafeBytes { raw in
+            raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+        }
+        offset += 4
+        return UInt32(littleEndian: v)
     }
 
     mutating func readFloat() -> Float? {
@@ -325,6 +339,12 @@ private struct IndicatorTemplateSub: Codable, Equatable {
 private struct IndicatorTemplate: Codable, Equatable {
     var main: [IndicatorTemplateLine]
     var subs: [IndicatorTemplateSub]
+}
+
+/// 预计算的步进快照：仅含当前形成中目标周期 bar 的指标末值（顺序与正式缓存条目曲线一致）。
+struct StepSnapshot {
+    let main: [Double]
+    let subs: [Int: [Double]]
 }
 
 private enum EntryDiskCodecError: Error {
@@ -664,6 +684,20 @@ final class IndicatorDiskCache {
         }
     }
 
+    struct StepEntryMeta: Codable {
+        var metaId: Int
+        var period: String
+        var offset: Int64
+        var length: Int
+
+        enum CodingKeys: String, CodingKey {
+            case metaId = "m"
+            case period = "p"
+            case offset = "o"
+            case length = "l"
+        }
+    }
+
     private struct Manifest: Codable {
         var schemaVersion: Int
         var datasetFingerprint: String
@@ -674,6 +708,9 @@ final class IndicatorDiskCache {
         var template: IndicatorTemplate
         /// 周期 rawValue → 该周期 pack 文件名（旧 schema 2 无此字段，单文件 pack.bin）
         var packFiles: [String: String]? = nil
+        /// 月/季/年周步（及月/季日期）快照 pack（可选：老 v4 缓存无此字段时自动回退实时求值）
+        var stepPackFiles: [String: String]? = nil
+        var stepEntries: [StepEntryMeta]? = nil
         var entries: [EntryMeta]
         var createdAt: Double
         var totalBytes: Int64
@@ -722,6 +759,26 @@ final class IndicatorDiskCache {
     private var packValidPeriods: Set<KlinePeriod> = []
     private var prepared = false
     private var cacheValid = false
+
+    // MARK: 步进快照（周步 + 月/季日期）索引与块缓存
+
+    private var stepIndex: [ChartCacheStore.CacheKey: StepEntryMeta] = [:]
+    private var stepValidPeriods: Set<KlinePeriod> = []
+    private var stepPackFiles: [String: String] = [:]
+    private var stepPackBytes: Int64 = 0
+    private struct StepBlockKey: Hashable {
+        let metaId: Int
+        let periodRaw: String
+    }
+    private struct StepBlock {
+        let dates: [Int]
+        let masks: [UInt32]
+        let values: [Double]
+        let lineCount: Int
+    }
+    private var stepBlockCache: [StepBlockKey: StepBlock] = [:]
+    private var stepBlockOrder: [StepBlockKey] = []
+    private let stepBlockLimit = 16
 
     private static let manifestEncoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -1130,6 +1187,40 @@ final class IndicatorDiskCache {
         packValidPeriods = validPeriods
         manifest = m
         cacheValid = !validPeriods.isEmpty
+
+        // 步进快照索引（可选；缺失/损坏只禁用步进缓存，不影响完整曲线缓存）
+        var newStepIndex: [ChartCacheStore.CacheKey: StepEntryMeta] = [:]
+        var newStepValid: Set<KlinePeriod> = []
+        var newStepFiles: [String: String] = [:]
+        var newStepBytes: Int64 = 0
+        stepBlockCache.removeAll()
+        stepBlockOrder.removeAll()
+        if let stepFiles = m.stepPackFiles, let stepEntries = m.stepEntries,
+           !stepFiles.isEmpty, !stepEntries.isEmpty {
+            var maxStepEnd: [KlinePeriod: Int64] = [:]
+            newStepIndex.reserveCapacity(stepEntries.count)
+            for se in stepEntries {
+                guard let p = KlinePeriod(rawValue: se.period), p != .weekly else { continue }
+                newStepIndex[ChartCacheStore.CacheKey(metaId: se.metaId, period: p)] = se
+                maxStepEnd[p] = max(maxStepEnd[p] ?? 0, se.offset + Int64(se.length))
+            }
+            for p in KlinePeriod.allCases where p != .weekly {
+                guard let name = stepFiles[p.rawValue] else { continue }
+                let url = dirURL.appendingPathComponent(name)
+                guard let size = ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value,
+                      size >= (maxStepEnd[p] ?? 0) else {
+                    DebugLogger.shared.log("[IndicatorDiskCache] 步进 pack 缺失或不完整：\(p.rawValue)，该周期 as-of 回退实时求值")
+                    continue
+                }
+                newStepValid.insert(p)
+                newStepFiles[p.rawValue] = name
+                newStepBytes += size
+            }
+        }
+        stepIndex = newStepIndex.filter { newStepValid.contains($0.key.period) }
+        stepValidPeriods = newStepValid
+        stepPackFiles = newStepFiles
+        stepPackBytes = newStepBytes
         let msg = String(
             format: "[IndicatorDiskCache] 命中沙盒磁盘缓存：%d 条 · pack=%.1fMB · manifest=%.2fMB · 周期=%@ · dataset=%@",
             index.count, Double(packBytes) / 1024.0 / 1024.0, Double(manifestBytes) / 1024.0 / 1024.0,
@@ -1137,6 +1228,36 @@ final class IndicatorDiskCache {
             datasetFP)
         DebugLogger.shared.log(msg)
         Self.appendMetrics(msg)
+        if newStepValid.isEmpty {
+            let stepMsg = "[IndicatorDiskCache] 步进快照不可用（旧缓存或缺失），as-of 将回退实时求值"
+            DebugLogger.shared.log(stepMsg)
+            Self.appendMetrics(stepMsg)
+        } else {
+            let stepMsg = String(
+                format: "[IndicatorDiskCache] 步进快照就绪：%d 块 · pack=%.1fMB · 周期=%@",
+                stepIndex.count, Double(newStepBytes) / 1024.0 / 1024.0,
+                KlinePeriod.allCases.filter { newStepValid.contains($0) }.map(\.rawValue).joined(separator: "/"))
+            DebugLogger.shared.log(stepMsg)
+            Self.appendMetrics(stepMsg)
+            // 抽样解码一个步进块，校验格式/文件未损坏；失败只禁用步进缓存，不影响完整曲线缓存
+            if let sample = stepIndex.values.first,
+               let p = KlinePeriod(rawValue: sample.period),
+               let name = newStepFiles[p.rawValue],
+               let slice = readSlice(fileName: name, offset: sample.offset, length: sample.length),
+               let block = decodeStepBlock(slice, template: m.template) {
+                let okMsg = "[IndicatorDiskCache] 步进快照抽样解码通过：meta=\(sample.metaId) period=\(p.rawValue) 快照=\(block.dates.count) 线数=\(block.lineCount)"
+                DebugLogger.shared.log(okMsg)
+                Self.appendMetrics(okMsg)
+            } else {
+                stepIndex = [:]
+                stepValidPeriods = []
+                stepPackFiles = [:]
+                stepPackBytes = 0
+                let badMsg = "[IndicatorDiskCache] 步进快照抽样解码失败，禁用步进缓存（as-of 回退实时求值）"
+                DebugLogger.shared.log(badMsg)
+                Self.appendMetrics(badMsg)
+            }
+        }
 
         // 抽样解码验证（任取一条可读条目，校验编码版本/文件未损坏）
         if let sample = index.values.first,
@@ -1246,6 +1367,114 @@ final class IndicatorDiskCache {
         return entry
     }
 
+    // MARK: 步进快照读取（月/季/年周步 + 月/季日期）
+
+    /// 当前缓存内步进快照是否对应当前指标配置（part 级一致）
+    func stepCacheMatches(period: KlinePeriod, currentParts: IndicatorConfigParts) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard ensurePrepared(), cacheValid, stepValidPeriods.contains(period) else { return false }
+        if let parts = manifest?.partFingerprints?[period.rawValue], parts.subs.count == 3 {
+            return parts == currentParts
+        }
+        return manifest?.configFingerprints[period.rawValue] == currentParts.fullFingerprint
+    }
+
+    /// 某标的该目标周期是否存在可用步进快照块（用于跳过训练态后续日期的 Python 预取）
+    func hasStepCache(metaId: Int, period: KlinePeriod) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard ensurePrepared(), cacheValid, stepValidPeriods.contains(period) else { return false }
+        return stepIndex[ChartCacheStore.CacheKey(metaId: metaId, period: period)] != nil
+    }
+
+    /// 读取某标的某目标周期在指定日期（精确匹配）的步进快照；缺失返回 nil（调用方回退实时求值）。
+    func stepSnapshot(metaId: Int, period: KlinePeriod, date: Int) -> StepSnapshot? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard ensurePrepared(), cacheValid, stepValidPeriods.contains(period) else { return nil }
+        let key = ChartCacheStore.CacheKey(metaId: metaId, period: period)
+        guard let meta = stepIndex[key], let template = manifest?.template else { return nil }
+        let bkey = StepBlockKey(metaId: metaId, periodRaw: period.rawValue)
+        if let block = stepBlockCache[bkey] {
+            return makeStepSnapshot(block, date: date, template: template)
+        }
+        guard let fileName = stepPackFiles[period.rawValue],
+              let slice = readSlice(fileName: fileName, offset: meta.offset, length: meta.length),
+              let block = decodeStepBlock(slice, template: template) else { return nil }
+        if stepBlockCache[bkey] == nil {
+            stepBlockOrder.append(bkey)
+            while stepBlockOrder.count > stepBlockLimit, let old = stepBlockOrder.first {
+                stepBlockOrder.removeFirst()
+                stepBlockCache[old] = nil
+            }
+        }
+        stepBlockCache[bkey] = block
+        return makeStepSnapshot(block, date: date, template: template)
+    }
+
+    private func decodeStepBlock(_ data: Data, template: IndicatorTemplate) -> StepBlock? {
+        var r = ByteReader(data: data)
+        guard let ver = r.readInt32(), ver == 1,
+              let count32 = r.readInt32(), count32 > 0 else { return nil }
+        let count = Int(count32)
+        guard count <= data.count / 4 else { return nil }
+        var masks: [UInt32] = []
+        masks.reserveCapacity(4)
+        for _ in 0..<4 {
+            guard let m = r.readUInt32() else { return nil }
+            masks.append(m)
+        }
+        let subs = template.subs.sorted { $0.slot < $1.slot }
+        guard subs.count == 3 else { return nil }
+        let limits = [template.main.count, subs[0].lines.count, subs[1].lines.count, subs[2].lines.count]
+        var lineCount = 0
+        for i in 0..<4 {
+            let limit = limits[i]
+            let validMask: UInt32 = limit >= 32 ? UInt32.max : (limit <= 0 ? 0 : ((UInt32(1) << UInt32(limit)) - 1))
+            guard (masks[i] & ~validMask) == 0 else { return nil }
+            lineCount += masks[i].nonzeroBitCount
+        }
+        guard lineCount > 0 else { return nil }
+        var dates: [Int] = []
+        dates.reserveCapacity(count)
+        for _ in 0..<count {
+            guard let d = r.readInt32() else { return nil }
+            dates.append(Int(d))
+        }
+        guard let values = r.readRawDoubles(count: count * lineCount), r.offset == data.count else {
+            return nil
+        }
+        return StepBlock(dates: dates, masks: masks, values: values, lineCount: lineCount)
+    }
+
+    private func makeStepSnapshot(_ block: StepBlock, date: Int, template: IndicatorTemplate) -> StepSnapshot? {
+        var lo = 0
+        var hi = block.dates.count - 1
+        var found: Int? = nil
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            let d = block.dates[mid]
+            if d == date { found = mid; break }
+            if d < date { lo = mid + 1 } else { hi = mid - 1 }
+        }
+        guard let idx = found else { return nil }
+        let subs = template.subs.sorted { $0.slot < $1.slot }
+        var off = idx * block.lineCount
+        let mainCount = block.masks[0].nonzeroBitCount
+        guard off + mainCount <= block.values.count else { return nil }
+        let main = Array(block.values[off..<(off + mainCount)])
+        off += mainCount
+        var subMap: [Int: [Double]] = [:]
+        for (gi, sub) in subs.enumerated() {
+            let c = block.masks[gi + 1].nonzeroBitCount
+            guard off + c <= block.values.count else { return nil }
+            subMap[sub.slot] = Array(block.values[off..<(off + c)])
+            off += c
+        }
+        return StepSnapshot(main: main, subs: subMap)
+    }
+
     private func readSlice(fileName: String, offset: Int64, length: Int) -> Data? {
         guard length > 0 else { return nil }
         let url = dirURL.appendingPathComponent(fileName)
@@ -1271,6 +1500,12 @@ final class IndicatorDiskCache {
         packValidPeriods = []
         cacheValid = false
         prepared = false
+        stepIndex = [:]
+        stepValidPeriods = []
+        stepPackFiles = [:]
+        stepPackBytes = 0
+        stepBlockCache.removeAll()
+        stepBlockOrder.removeAll()
         try? fm.removeItem(at: manifestURL)
         if let files = try? fm.contentsOfDirectory(atPath: dirURL.path) {
             for f in files where f.hasSuffix(".bin") {
@@ -1320,6 +1555,12 @@ final class IndicatorDiskCache {
         index = [:]
         manifest = nil
         packValidPeriods = []
+        stepIndex = [:]
+        stepValidPeriods = []
+        stepPackFiles = [:]
+        stepPackBytes = 0
+        stepBlockCache.removeAll()
+        stepBlockOrder.removeAll()
         return ensurePrepared()
     }
 
