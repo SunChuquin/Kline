@@ -130,7 +130,7 @@ final class TrainingSessionController: ObservableObject {
     /// 训练持仓数量
     var positionQty: Int { positionQtyValue }
 
-    /// 本标的的交收规则（沪深主板 / 沪深京指数 = T+1；扩展行情指数 = T+0）
+    /// 本标的的交收规则（训练统一 T+1）
     var settlementRule: TrainSettlementRule { TrainSettlementRule.resolve(for: meta) }
 
     /// 买入可用资金：百分比账户用名义本金（不做不足校验），仓位金额账户用实际可用资金
@@ -138,13 +138,11 @@ final class TrainingSessionController: ObservableObject {
         accountType == .percent ? TrainAccountRule.notionalCapital : cash
     }
 
-    /// 可卖数量：T+1 标的要扣掉「当根买入尚不可卖」的锁定量；T+0 标的全部可卖
-    var sellableQty: Int {
-        settlementRule.allowsSameDaySell ? positionQtyValue : max(0, positionQtyValue - lockedQtyValue)
-    }
+    /// 可卖数量：扣掉「当根买入尚不可卖」的 T+1 锁定量
+    var sellableQty: Int { max(0, positionQtyValue - lockedQtyValue) }
 
-    /// 当根买入锁定量（T+1 标的；T+0 恒为 0，仅用于展示）
-    var lockedQty: Int { settlementRule.allowsSameDaySell ? 0 : lockedQtyValue }
+    /// 当根买入锁定量（T+1；仅用于展示）
+    var lockedQty: Int { lockedQtyValue }
 
     /// 训练持仓均价（无持仓 0）
     var avgCost: Double { avgCostValue }
@@ -657,7 +655,6 @@ final class TrainingSessionController: ObservableObject {
         ]
 
         let accountTypeStr = accountType == .fixedAmount ? "fixedAmount" : "percent"
-        let allowSameDaySell = settlementRule.allowsSameDaySell
 
         do {
             let result = try await SimRulesBridge.trainingExecuteTrade(
@@ -667,8 +664,7 @@ final class TrainingSessionController: ObservableObject {
                 tradePrice: price,
                 tradeDate: date,
                 tradeNote: note,
-                accountType: accountTypeStr,
-                allowSameDaySell: allowSameDaySell
+                accountType: accountTypeStr
             )
             guard isActive, !sessionID.isEmpty else { return "当前无进行中的训练" }
 

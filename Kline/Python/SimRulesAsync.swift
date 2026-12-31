@@ -565,8 +565,7 @@ extension SimRulesBridge {
                                      tradePrice: Double,
                                      tradeDate: Int,
                                      tradeNote: String,
-                                     accountType: String,
-                                     allowSameDaySell: Bool = false) async throws -> TrainingExecuteTradeResult {
+                                     accountType: String) async throws -> TrainingExecuteTradeResult {
         let input: [String: Any] = [
             "sessionState": sessionState,
             "trade": ["direction": tradeDirection.rawValue,
@@ -574,9 +573,7 @@ extension SimRulesBridge {
                       "price": tradePrice,
                       "date": tradeDate,
                       "note": tradeNote],
-            "accountType": accountType,
-            // T+0 标的（扩展行情指数）当根买入可当根卖：不参与 T+1 锁定扣减
-            "allowSameDaySell": allowSameDaySell
+            "accountType": accountType
         ]
         let out = try await payloadAsync(op: "training_execute_trade", input: input)
         guard let result = out["result"] as? [String: Any] else {

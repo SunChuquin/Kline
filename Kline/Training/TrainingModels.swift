@@ -52,26 +52,15 @@ enum TrainTradeTrigger: String {
 
 // MARK: - 交易规则（按标的类别）
 
-/// 交收规则：T+1 = 当根买入的份额下一根才可卖；T+0 = 当根买入当根即可卖。
-/// 口径按 `MetaItem.type` 分类（工程内 meta.type 仅三种取值，见 src/data/universe.txt）：
-///   - 沪深主板     → T+1
-///   - 沪深京指数   → T+1（沪深交易所的 ETF / 指数）
-///   - 扩展行情指数 → T+0（非大陆品种：港股通 / 恒生系列等）
+/// 交收规则：训练统一按 T+1 处理 —— 当根买入的份额下一训练根才可卖（不区分标的类别）。
 enum TrainSettlementRule: String {
     case tPlus1 = "T+1"
-    case tPlus0 = "T+0"
 
     var title: String { rawValue }
 
-    /// 当根买入是否当根可卖
-    var allowsSameDaySell: Bool { self == .tPlus0 }
-
-    /// 由标的类别判定交收规则；未知类别按沪深规则（T+1）兜底
+    /// 由标的类别判定交收规则；训练一律 T+1（不再支持 T+0）
     static func resolve(for meta: MetaItem?) -> TrainSettlementRule {
-        switch meta?.type {
-        case "扩展行情指数": return .tPlus0
-        default:            return .tPlus1
-        }
+        .tPlus1
     }
 }
 

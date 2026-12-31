@@ -1748,9 +1748,20 @@ def _op_training_sweep(inp):
                 })
                 order["triggeredCount"] = int(order.get("triggeredCount", 0) or 0) + 1
                 fired += 1
-                order["status"] = "triggered"
-                order["triggeredAt"] = now_str
-                order["runtime"]["lastMessage"] = alert_message
+                if kind in ("grid", "batch"):
+                    # 多触发类型（网格/分批）仅提醒：与普通触发一致推进档位/批次并保持监控
+                    order["runtime"] = _advance_repeatable(order, at)
+                    if _repeatable_finished(order):
+                        order["status"] = "completed"
+                        order["runtime"]["lastMessage"] = (
+                            "已完成全部档位" if kind == "grid" else "已完成全部批次")
+                        completed += 1
+                    else:
+                        order["runtime"]["lastMessage"] = alert_message
+                else:
+                    order["status"] = "triggered"
+                    order["triggeredAt"] = now_str
+                    order["runtime"]["lastMessage"] = alert_message
                 updated_orders.append(order)
                 continue
 
@@ -1953,7 +1964,6 @@ def _op_training_execute_trade(inp):
     session_state = inp.get("sessionState") or {}
     trade = inp.get("trade") or {}
     account_type = inp.get("accountType", "percent")
-    allow_same_day_sell = bool(inp.get("allowSameDaySell", False))
 
     cash = float(session_state.get("cash", 0) or 0)
     position_qty = int(session_state.get("positionQty", 0) or 0)
@@ -1983,8 +1993,8 @@ def _op_training_execute_trade(inp):
             "rejection": {"code": "emptyQty", "message": "卖出数量必须大于 0"}
         }}
 
-    # 可卖上限：T+1 扣当根买入锁定、T+0 全可卖
-    sellable = position_qty if allow_same_day_sell else position_qty - locked_qty
+    # 可卖上限：训练统一 T+1，扣减当根买入锁定
+    sellable = position_qty - locked_qty
     if direction == "sell" and qty > sellable:
         return {"result": {
             "trade": None,
@@ -2042,14 +2052,13 @@ def _op_training_execute_trade(inp):
         "condKind": None
     }
 
-    # 持仓 / 均价推进
+    # 持仓 / 均价推进（训练统一 T+1：当根买入份额当根不可卖）
     if direction == "buy":
         q0 = position_qty
         q = q0 + qty
         new_avg_cost = (q0 * avg_cost + amount) / q if q > 0 else 0
         new_position_qty = q
-        # 当根买入份额在 T+1 标的当根不可卖；T+0 标的（允许当根卖）不锁定
-        new_locked_qty = 0 if allow_same_day_sell else locked_qty + qty
+        new_locked_qty = locked_qty + qty
     else:
         new_position_qty = position_qty - qty
         if new_position_qty <= 0:
@@ -2058,7 +2067,7 @@ def _op_training_execute_trade(inp):
             new_locked_qty = 0
         else:
             new_avg_cost = avg_cost
-            new_locked_qty = 0 if allow_same_day_sell else min(locked_qty, new_position_qty)
+            new_locked_qty = min(locked_qty, new_position_qty)
 
     # 资金推进（仓位金额账户）
     new_cash = cash

@@ -67,6 +67,9 @@ final class TrainingStore: ObservableObject {
         queue.async { [weak self] in
             guard let self = self else { return }
             _ = self._ensureWritableOpenLocked()
+            // 训练会话只存在于当前进程内存中：进程重启后库里残留的 running 会话
+            // 是上次异常退出/强杀留下的孤儿，启动时统一收尾为已完成，避免记录页永久显示「进行中」
+            self._finalizeAbandonedRunningSessionsLocked()
             let list = self._loadSessionsLocked()
             DispatchQueue.main.async { self.sessions = list }
         }
@@ -561,6 +564,32 @@ final class TrainingStore: ObservableObject {
             names.insert(_text(statement, 1))
         }
         return names
+    }
+
+    /// 启动收尾上次异常退出的进行中会话：status='finished'，end_date 取最后一笔成交日
+    /// （无成交时取 start_date），保证训练记录列表与明细不再永久显示「进行中」。
+    private func _finalizeAbandonedRunningSessionsLocked() {
+        guard let handle = db else { return }
+        let now = Date().timeIntervalSince1970
+        let sql = "UPDATE train_session SET status = 'finished',"
+            + " end_date = COALESCE((SELECT MAX(t.trade_date) FROM train_trade t"
+            + " WHERE t.session_id = train_session.id), start_date), updated_at = ?"
+            + " WHERE status = 'running' OR end_date IS NULL;"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
+            DebugLogger.shared.log("[Training] 孤儿会话收尾准备失败：\(String(cString: sqlite3_errmsg(handle)))")
+            return
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, now)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            DebugLogger.shared.log("[Training] 孤儿会话收尾失败：\(String(cString: sqlite3_errmsg(handle)))")
+            return
+        }
+        let changed = sqlite3_changes(handle)
+        if changed > 0 {
+            DebugLogger.shared.log("[Training] 启动收尾上次异常退出的进行中会话 \(changed) 条")
+        }
     }
 
     /// 读全部会话（createdAt 倒序）

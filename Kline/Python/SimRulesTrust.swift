@@ -47,7 +47,7 @@ final class SimRulesTrust: ObservableObject {
 
     /// sim_rules.py 的 sha256（sha256sum 全小写十六进制）
     /// nonisolated：编译期常量，需在非隔离上下文（信任链纯判定 / 测试注入）读取。
-    nonisolated static let expectedScriptSHA256 = "d3f379f41a2d19b3fb9b2ae8635a171e08290dff86450931f5015ac618fc71c1"
+    nonisolated static let expectedScriptSHA256 = "9c1dea0572bd21077c318329c2c37d69b7c0c255ed379d877242687f4f283948"
     /// sim_rules.py 的 SIM_RULES_SCRIPT_VERSION
     nonisolated static let scriptVersion = 1
     /// sim_rules.py 的 SIM_RULES_REQUIRED_API_VERSION（与 manifest.apiVersion 配对）

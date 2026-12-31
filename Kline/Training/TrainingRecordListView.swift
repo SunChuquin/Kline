@@ -17,8 +17,9 @@ struct TrainingRecordListView: View {
     let onClose: () -> Void
 
     @ObservedObject private var store = TrainingStore.shared
-    /// 当前查看的会话（nil = 会话列表；非 nil = 交易明细）
-    @State private var detailSession: TrainSessionRecord? = nil
+    /// 当前查看的会话 id（nil = 会话列表；非 nil = 交易明细）。只存 id，明细页每次取 store 的最新记录，
+    /// 避免进入明细后会话摘要（结束日期 / 交易笔数 / 状态）停留在进入时的旧快照
+    @State private var detailSessionID: String? = nil
     /// 待删除的单条会话（非 nil 触发二次确认）
     @State private var deleteTarget: TrainSessionRecord? = nil
     /// 「清空全部」二次确认
@@ -38,9 +39,9 @@ struct TrainingRecordListView: View {
 
     var body: some View {
         ZStack {
-            if let session = detailSession {
+            if let id = detailSessionID, let session = store.sessions.first(where: { $0.id == id }) {
                 TrainingTradeDetailView(session: session) {
-                    withAnimation(.easeInOut(duration: 0.18)) { detailSession = nil }
+                    withAnimation(.easeInOut(duration: 0.18)) { detailSessionID = nil }
                 }
                 .transition(.opacity)
             } else {
@@ -172,7 +173,7 @@ struct TrainingRecordListView: View {
     /// 进入交易明细（命中区 44×44）
     private func detailButton(_ session: TrainSessionRecord, index: Int) -> some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.18)) { detailSession = session }
+            withAnimation(.easeInOut(duration: 0.18)) { detailSessionID = session.id }
         } label: {
             Image(systemName: "chevron.right")
                 .font(.system(size: 15))
@@ -344,7 +345,8 @@ private struct TrainingTradeDetailView: View {
     // MARK: 会话摘要行
 
     private var summaryRow: some View {
-        Text("\(session.name) \(session.code) · 起始 \(session.startDateText) ~ \(session.endDateText) · 共 \(session.tradeCount) 笔")
+        let endText = session.endDate == nil ? "进行中" : session.endDateText
+        return Text("\(session.name) \(session.code) · 起始 \(session.startDateText) ~ \(endText) · 共 \(session.tradeCount) 笔 · \(session.status.title)")
             .font(.system(size: 12))
             .foregroundColor(AppColors.textSecondary)
             .lineLimit(1)
