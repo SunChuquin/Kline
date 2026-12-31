@@ -565,7 +565,8 @@ extension SimRulesBridge {
                                      tradePrice: Double,
                                      tradeDate: Int,
                                      tradeNote: String,
-                                     accountType: String) async throws -> TrainingExecuteTradeResult {
+                                     accountType: String,
+                                     allowSameDaySell: Bool = false) async throws -> TrainingExecuteTradeResult {
         let input: [String: Any] = [
             "sessionState": sessionState,
             "trade": ["direction": tradeDirection.rawValue,
@@ -573,7 +574,9 @@ extension SimRulesBridge {
                       "price": tradePrice,
                       "date": tradeDate,
                       "note": tradeNote],
-            "accountType": accountType
+            "accountType": accountType,
+            // T+0 标的（扩展行情指数）当根买入可当根卖：不参与 T+1 锁定扣减
+            "allowSameDaySell": allowSameDaySell
         ]
         let out = try await payloadAsync(op: "training_execute_trade", input: input)
         guard let result = out["result"] as? [String: Any] else {
@@ -600,6 +603,7 @@ extension SimRulesBridge {
     @MainActor
     static func trainingSweep(orders: [SimCondOrder],
                               snapshots: [UUID: SimCondSnapshot],
+                              createdDates: [String: Int] = [:],
                               trainingDate: Int,
                               tzOffsetSeconds: Int) async throws -> TrainingSweepResult {
         let ordersJSON = orders.compactMap { SimRulesCodec.condOrderJSON($0) }
@@ -610,6 +614,7 @@ extension SimRulesBridge {
         let input: [String: Any] = [
             "orders": ordersJSON,
             "snapshots": snapshotsJSON,
+            "createdDates": createdDates,
             "now": SimRulesCodec.isoString(Date()),
             "trainingDate": trainingDate,
             "tzOffsetSeconds": tzOffsetSeconds

@@ -963,8 +963,11 @@ struct KlineChartView: View {
         // ⚠️ 这里**不重载任何数据**：训练日的推进只等价于「窗口右移一根」，右缘那根的「形成中」形态
         // 由 trainingFormingBar 单点合成 + as-of 指标点重算跟随（与非训练态手拖主图同一条廉价路径），
         // 因此不会出现"整屏白屏转圈 / 图表重建"的闪烁。
+        // ⚠️ 必须用 newValue 显式算新上界与当前右缘：onChange 闭包在 iOS16 上可能仍持有旧视图快照，
+        // 读 self.trainingMaxDate / maxEndIndexUpperBound 会拿到上一训练日 → 右缘判定 false →
+        // 窗口慢一拍（表现为点一下没左移出新 K 线、再点一下才补上，双盲隐藏日期时尤其明显）。
         .onChange(of: trainingMaxDate) { newValue in
-            guard newValue != nil else {
+            guard let newValue else {
                 // 隐藏未来 / 自动播放结束（显示未来）/ 训练结束：恢复显示完整数据；
                 // 光标联动仍有光标时以光标日期为中心重新定位（保持播放进度位置），否则回到最新
                 if cursorLinkEnabled, let date = linkSync.cursorDate {
@@ -975,7 +978,17 @@ struct KlineChartView: View {
                 return
             }
             ensureTrainingSourceBars()
-            if maxEndIndexUpperBound > endIndex { endOffset = maxEndOffset }
+            let maxEnd: Int = sortedData.count - 1
+            guard maxEnd >= 0 else { return }
+            let newBound: Int = containingIndex(to: newValue) ?? maxEnd
+            let minEnd: Int = max(0, count - 1)
+            // 当前右缘按「新上界 + 现有 endOffset」算（不依赖 self.trainingMaxDate）
+            let floorEnd: Int = max(minEnd, maxEnd - endOffset)
+            let currentEnd: Int = min(newBound, floorEnd)
+            if newBound > currentEnd {
+                let targetOffset: Int = max(0, maxEnd - newBound)
+                endOffset = targetOffset
+            }
         }
         .onChange(of: selectedIndex) { newIdx in
             klineDebug("[KlineDebug] 光标变化(selectedIndex) -> new:\(String(describing: newIdx)) | 变化后副图:[\(subTop.kind):\(subTop.curves.count), \(subBottom.kind):\(subBottom.curves.count), \(subThird.kind):\(subThird.curves.count)] pinned:\(String(describing: pinnedIndex))")

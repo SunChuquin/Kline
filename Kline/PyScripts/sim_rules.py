@@ -84,6 +84,11 @@ def _local_date(dt, tz_offset_seconds):
     return dt.astimezone(off).date()
 
 
+def _ymd(d):
+    """datetime.date → YYYYMMDD 整数（与训练日训练日期同口径）。"""
+    return d.year * 10000 + d.month * 100 + d.day
+
+
 # --- SimFormat 复刻 ----------------------------------------------------------
 
 def _group(intpart):
@@ -1574,8 +1579,11 @@ def _op_training_sweep(inp):
     orders_in = inp.get("orders") or []
     snapshots = inp.get("snapshots") or {}
     now_str = inp.get("now") or datetime.now(timezone.utc).isoformat()
-    training_date = inp.get("trainingDate", 0)
+    training_date = int(inp.get("trainingDate", 0) or 0)
+    created_dates = inp.get("createdDates") or {}
     tz_offset = int(inp.get("tzOffsetSeconds", 0) or 0)
+    # 局部导入遮蔽模块末尾同名的 `_uuid(str)` 辅助函数，否则这里 `_uuid.uuid4()` 会抛 AttributeError
+    import uuid as _uuid
 
     now_dt = _iso(now_str)
 
@@ -1598,18 +1606,30 @@ def _op_training_sweep(inp):
 
         evaluated += 1
 
-        # 1) 有效期（训练态按训练日判定）
+        # 1) 有效期（训练态按训练日判定：YYYYMMDD 整数比较）
         validity = order.get("validity", "longTerm")
         expired_reason = None
         if validity == "longTerm":
             expired_reason = None
         elif validity == "day":
-            created = _iso(order.get("createdAt"))
-            if created is not None and _local_date(created, tz_offset) > training_date:
+            # 创建训练日优先用 Swift 传来的训练日（真实 createdAt 是当前墙钟时间，
+            # 拿它和训练日比较会导致训练条件单新建即失效）
+            created_ymd = None
+            raw_created = created_dates.get(order_id)
+            if raw_created is not None:
+                try:
+                    created_ymd = int(raw_created)
+                except (TypeError, ValueError):
+                    created_ymd = None
+            if created_ymd is None:
+                created = _iso(order.get("createdAt"))
+                if created is not None:
+                    created_ymd = _ymd(_local_date(created, tz_offset))
+            if created_ymd is not None and training_date > created_ymd:
                 expired_reason = "当日有效条件单已跨训练日失效"
         elif validity == "untilDate":
             expires = _iso(order.get("expiresAt"))
-            if expires is not None and _local_date(expires, tz_offset) > training_date:
+            if expires is not None and training_date > _ymd(_local_date(expires, tz_offset)):
                 expired_reason = "已超过指定有效期"
 
         if expired_reason is not None:
@@ -1646,7 +1666,7 @@ def _op_training_sweep(inp):
                 decision = _decision_abort("触发时间缺失")
             else:
                 fire_date = _iso(fire_date_str)
-                if fire_date is None or training_date < _local_date(fire_date, tz_offset):
+                if fire_date is None or training_date < _ymd(_local_date(fire_date, tz_offset)):
                     decision = _decision_hold(order.get("runtime", {}))
                 else:
                     last_price = snapshot.get("last")
@@ -1715,6 +1735,7 @@ def _op_training_sweep(inp):
 
             # 「仅提醒」条件单：不下单，只记预警
             if directive.get("alertOnly"):
+                alert_message = _alert_message(order, at)
                 alert_records.append({
                     "id": str(_uuid.uuid4()),
                     "condID": order_id,
@@ -1722,22 +1743,27 @@ def _op_training_sweep(inp):
                     "code": order.get("code"),
                     "name": order.get("name"),
                     "price": at,
-                    "message": "预警：现价 %.2f 触发价格条件" % at,
+                    "message": alert_message,
                     "occurredAt": now_str,
                 })
                 order["triggeredCount"] = int(order.get("triggeredCount", 0) or 0) + 1
                 fired += 1
                 order["status"] = "triggered"
                 order["triggeredAt"] = now_str
-                order["runtime"]["lastMessage"] = "预警触发"
+                order["runtime"]["lastMessage"] = alert_message
                 updated_orders.append(order)
                 continue
 
+            # 训练态条件单以「训练日收盘价」成交（判定口径即训练日收盘价），
+            # 不能用触发价（价格/止盈止损条件的阈值在跳空穿越时会偏离收盘价口径）
+            fill_price = snapshot.get("last")
+            if fill_price is None or fill_price <= 0:
+                fill_price = at
             trade_intent = {
                 "condID": order_id,
                 "direction": direction,
                 "qty": qty,
-                "price": at,
+                "price": float(fill_price),
                 "date": training_date,
                 "note": "条件单：%s" % order.get("kind", ""),
                 "kind": kind,
@@ -1927,6 +1953,7 @@ def _op_training_execute_trade(inp):
     session_state = inp.get("sessionState") or {}
     trade = inp.get("trade") or {}
     account_type = inp.get("accountType", "percent")
+    allow_same_day_sell = bool(inp.get("allowSameDaySell", False))
 
     cash = float(session_state.get("cash", 0) or 0)
     position_qty = int(session_state.get("positionQty", 0) or 0)
@@ -1957,7 +1984,7 @@ def _op_training_execute_trade(inp):
         }}
 
     # 可卖上限：T+1 扣当根买入锁定、T+0 全可卖
-    sellable = position_qty - locked_qty
+    sellable = position_qty if allow_same_day_sell else position_qty - locked_qty
     if direction == "sell" and qty > sellable:
         return {"result": {
             "trade": None,
@@ -2021,7 +2048,8 @@ def _op_training_execute_trade(inp):
         q = q0 + qty
         new_avg_cost = (q0 * avg_cost + amount) / q if q > 0 else 0
         new_position_qty = q
-        new_locked_qty = locked_qty + qty  # 当根买入份额在 T+1 标的当根不可卖
+        # 当根买入份额在 T+1 标的当根不可卖；T+0 标的（允许当根卖）不锁定
+        new_locked_qty = 0 if allow_same_day_sell else locked_qty + qty
     else:
         new_position_qty = position_qty - qty
         if new_position_qty <= 0:
@@ -2030,7 +2058,7 @@ def _op_training_execute_trade(inp):
             new_locked_qty = 0
         else:
             new_avg_cost = avg_cost
-            new_locked_qty = min(locked_qty, new_position_qty)
+            new_locked_qty = 0 if allow_same_day_sell else min(locked_qty, new_position_qty)
 
     # 资金推进（仓位金额账户）
     new_cash = cash

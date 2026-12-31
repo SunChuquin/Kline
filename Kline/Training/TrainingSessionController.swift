@@ -387,7 +387,20 @@ final class TrainingSessionController: ObservableObject {
     /// 推进后先结算下一根委托（仅对新一步有效），再结算条件单 / 预警，最后判是否到最新一根。
     /// 下一根委托的成交日 = 推进后的新一根日期（永远等于「当前根」，不会出现未来日期的成交）
     func advanceOneBar() async {
+        await acquireTrainOp()
+        defer { releaseTrainOp() }
+        await advanceOneBarLocked()
+    }
+
+    /// 推进训练步本体（调用方已持有串行令牌）
+    private func advanceOneBarLocked() async {
         guard isActive, !isFinished else { return }
+        // 已到最新库日期（含月/季双盲边界对齐后正好落在最后一根）：直接收尾
+        if trainingDate >= latestDate {
+            TrainingStore.shared.finishSession(id: sessionID, endDate: latestDate)
+            isFinished = true
+            return
+        }
         guard let i = bars.firstIndex(where: { $0.date == trainingDate }) else { return }
         let next: Int?
         if let p = blindPeriod, p == .monthly || p == .quarterly {
@@ -395,18 +408,54 @@ final class TrainingSessionController: ObservableObject {
         } else {
             next = i + 1 < bars.count ? i + 1 : nil
         }
-        guard let next, next > i else { return }
+        guard let next, next > i else {
+            // 月/季双盲在最后一个周期内没有下一周期可推进：若已在最后一根则收尾
+            if trainingDate >= latestDate {
+                TrainingStore.shared.finishSession(id: sessionID, endDate: latestDate)
+                isFinished = true
+            }
+            return
+        }
         trainingDate = bars[next].date
         // 进入新训练日：T+1 标的上一根买入的份额当根解锁
         lockedQtyValue = 0
 
         await settlePendingOrders()
+        guard isActive else { return }
 
-        await sweepConditions(reason: "ADVANCE")
+        await sweepConditionsLocked(reason: "ADVANCE")
+        guard isActive else { return }
 
         if trainingDate == latestDate {
             TrainingStore.shared.finishSession(id: sessionID, endDate: latestDate)
             isFinished = true
+        }
+    }
+
+    // MARK: - 交易 / 推进串行化
+
+    /// 交易 / 推进 / 条件单结算的统一串行门（MainActor 上 FIFO）：
+    /// 避免引擎 await 期间重入导致 `trades.count + 1` 序号重复、后写用旧持仓/资金覆盖前写、
+    /// 或 `trainingDate` 被下一次推进改写后结算记到错误日期。连续点击排队逐笔执行，不丢点击。
+    private var trainOpBusy = false
+    private var trainOpWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireTrainOp() async {
+        if !trainOpBusy {
+            trainOpBusy = true
+            return
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            trainOpWaiters.append(cont)
+        }
+    }
+
+    private func releaseTrainOp() {
+        if trainOpWaiters.isEmpty {
+            trainOpBusy = false
+        } else {
+            let next = trainOpWaiters.removeFirst()
+            next.resume()
         }
     }
 
@@ -449,13 +498,15 @@ final class TrainingSessionController: ObservableObject {
         guard !pendingOrders.isEmpty else { return }
         let queued = pendingOrders
         pendingOrders = []
-        guard let bar = bars.first(where: { $0.date == trainingDate }), bar.close > 0, bar.low > 0 else {
-            pendingRejectText = "训练日 \(TrainSessionRecord.dateText(trainingDate)) 无可用行情，下一根委托已作废"
+        let date = trainingDate
+        guard let bar = bars.first(where: { $0.date == date }), bar.close > 0, bar.low > 0 else {
+            pendingRejectText = "训练日 \(TrainSessionRecord.dateText(date)) 无可用行情，下一根委托已作废"
             return
         }
-        let dateText = TrainSessionRecord.dateText(trainingDate)
+        let dateText = TrainSessionRecord.dateText(date)
         var notices: [String] = []
         for order in queued {
+            guard isActive else { return }
             // 买入：当根最低价跌到委托价及以下即视为成交；卖出：当根最高价涨到委托价及以上即视为成交
             let touched = order.direction == .buy ? bar.low <= order.price : bar.high >= order.price
             guard touched else {
@@ -465,10 +516,11 @@ final class TrainingSessionController: ObservableObject {
             }
             if let rejection = await settleTrade(direction: order.direction, qty: order.qty, note: order.note,
                                                  trigger: .manual, condKind: nil,
-                                                 price: order.price, date: trainingDate) {
+                                                 price: order.price, date: date) {
                 notices.append("下一根委托未成交（\(dateText)）：\(rejection)")
             }
         }
+        guard isActive else { return }
         pendingRejectText = notices.isEmpty ? nil : notices.joined(separator: "\n")
     }
 
@@ -516,7 +568,9 @@ final class TrainingSessionController: ObservableObject {
     func placeTrade(direction: SimOrderDirection, qty: Int, note: String,
                     limitPrice: Double? = nil,
                     trigger: TrainTradeTrigger = .manual, condKind: String? = nil) async -> String? {
-        guard isActive else { return "当前无进行中的训练" }
+        await acquireTrainOp()
+        defer { releaseTrainOp() }
+        guard isActive, !sessionID.isEmpty else { return "当前无进行中的训练" }
         guard let close = currentClose, close > 0 else { return "当前训练日无可用行情" }
 
         let lot = SimTradeRuleConstants.lotSize
@@ -545,15 +599,30 @@ final class TrainingSessionController: ObservableObject {
                     DebugLogger.shared.log("[Training] placeTrade：引擎不可用（挂单校验）\(error)")
                     return Self.engineUnavailableText
                 }
-                if amount + fee > cash {
+                guard isActive, !sessionID.isEmpty else { return "当前无进行中的训练" }
+                // 同一训练日的多笔待成交买单会一起在下一根结算：占用的资金需累计复核，
+                // 否则每笔单独校验都能通过，结算时后面的单被拒（委托列表/提示与预期不符）
+                var queuedBuyOutlay = 0.0
+                for queued in pendingOrders where queued.direction == .buy {
+                    let qa = queued.price * Double(queued.qty)
+                    if let qf = try? await SimRulesBridge.tradeFee(amount: qa, direction: .buy) {
+                        queuedBuyOutlay += qa + qf
+                    } else {
+                        queuedBuyOutlay += qa
+                    }
+                }
+                guard isActive, !sessionID.isEmpty else { return "当前无进行中的训练" }
+                let freeCash = max(0, cash - queuedBuyOutlay)
+                if amount + fee > freeCash {
                     let affordable: Int
                     do {
-                        affordable = try await SimRulesBridge.tradeAffordableQty(cash: cash, price: price)
+                        affordable = try await SimRulesBridge.tradeAffordableQty(cash: freeCash, price: price)
                     } catch {
                         DebugLogger.shared.log("[Training] placeTrade：引擎不可用（可买复核）\(error)")
                         return Self.engineUnavailableText
                     }
-                    return "可用资金不足，可买 \(affordable) 股（可用 \(SimFormat.amount(cash))）"
+                    guard isActive, !sessionID.isEmpty else { return "当前无进行中的训练" }
+                    return "可用资金不足，可买 \(affordable) 股（可用 \(SimFormat.amount(freeCash))）"
                 }
             }
             pendingOrders.append(TrainPendingOrder(direction: direction, qty: qty, price: price,
@@ -568,14 +637,6 @@ final class TrainingSessionController: ObservableObject {
                                  trigger: trigger, condKind: condKind, price: close, date: trainingDate)
     }
 
-    /// 可卖上限拒绝文案（T+1 标的区分「当根买入锁定」与「持仓不足」）
-    private func sellRejectionText(qty: Int) -> String {
-        if settlementRule == .tPlus1, lockedQtyValue > 0 {
-            return "\(settlementRule.title) 标的当根买入不可卖：当前可卖 \(sellableQty) 股（当根买入 \(lockedQtyValue) 股锁定中）"
-        }
-        return "训练持仓不足：当前可卖 \(sellableQty) 股"
-    }
-
     /// 真正成交一笔：以 price 在训练日 date 落库并维护持仓 / 资金 / 盈亏统计。
     ///
     /// 阶段 C：成交业务逻辑全部下沉到 Python 引擎（`training_execute_trade` op）。
@@ -584,6 +645,7 @@ final class TrainingSessionController: ObservableObject {
     private func settleTrade(direction: SimOrderDirection, qty: Int, note: String,
                              trigger: TrainTradeTrigger, condKind: String?,
                              price: Double, date: Int) async -> String? {
+        guard isActive, !sessionID.isEmpty else { return "当前无进行中的训练" }
         // 构造会话状态快照（交给 Python 引擎计算）
         let sessionState: [String: Any] = [
             "cash": cash,
@@ -595,6 +657,7 @@ final class TrainingSessionController: ObservableObject {
         ]
 
         let accountTypeStr = accountType == .fixedAmount ? "fixedAmount" : "percent"
+        let allowSameDaySell = settlementRule.allowsSameDaySell
 
         do {
             let result = try await SimRulesBridge.trainingExecuteTrade(
@@ -604,8 +667,10 @@ final class TrainingSessionController: ObservableObject {
                 tradePrice: price,
                 tradeDate: date,
                 tradeNote: note,
-                accountType: accountTypeStr
+                accountType: accountTypeStr,
+                allowSameDaySell: allowSameDaySell
             )
+            guard isActive, !sessionID.isEmpty else { return "当前无进行中的训练" }
 
             // 拒绝 → 不落库
             if let rejection = result.rejection {
@@ -616,26 +681,14 @@ final class TrainingSessionController: ObservableObject {
                 return Self.engineUnavailableText
             }
 
-            // 应用更新后的状态（引擎返回的 state 必为字典，无需条件解包）
+            // 先解析引擎返回的新状态（暂不写入内存，落库成功后再一次性提交，避免落库失败状态已变）
             let state = result.state
-            if let newCash = state["cash"] as? Double {
-                cash = newCash
-            }
-            if let newPositionQty = state["positionQty"] as? Int {
-                positionQtyValue = newPositionQty
-            }
-            if let newAvgCost = state["avgCost"] as? Double {
-                avgCostValue = newAvgCost
-            }
-            if let newLockedQty = state["lockedQty"] as? Int {
-                lockedQtyValue = newLockedQty
-            }
-            if let newRealizedPnl = state["realizedPnl"] as? Double {
-                realizedPnlValue = newRealizedPnl
-            }
-            if let newInvestedCost = state["investedCost"] as? Double {
-                investedCostValue = newInvestedCost
-            }
+            let newCash = state["cash"] as? Double ?? cash
+            let newPositionQty = state["positionQty"] as? Int ?? positionQtyValue
+            let newAvgCost = state["avgCost"] as? Double ?? avgCostValue
+            let newLockedQty = state["lockedQty"] as? Int ?? lockedQtyValue
+            let newRealizedPnl = state["realizedPnl"] as? Double ?? realizedPnlValue
+            let newInvestedCost = state["investedCost"] as? Double ?? investedCostValue
 
             // 落库交易记录
             let tradeDict = result.trade ?? [:]
@@ -659,9 +712,17 @@ final class TrainingSessionController: ObservableObject {
                                                       condKind: condKind)
             guard ok else { return "训练交易落库失败" }
 
+            // 落库成功后再应用状态（与库内记录严格同源）
+            cash = newCash
+            positionQtyValue = newPositionQty
+            avgCostValue = newAvgCost
+            lockedQtyValue = newLockedQty
+            realizedPnlValue = newRealizedPnl
+            investedCostValue = newInvestedCost
+
             trades = TrainingStore.shared.trades(sessionID: sessionID)
-            DebugLogger.shared.log("[Training] 成交 \(direction == .buy ? "买" : "卖") \(qty) 股"
-                                   + " 训练日=\(trainingDate) 成交日=\(date) 价=\(price)")
+            DebugLogger.shared.log("[Training] 成交 \(direction == .buy ? "买" : "卖") \(tradeQty) 股"
+                                   + " 训练日=\(trainingDate) 成交日=\(date) 价=\(tradePrice)")
             return nil
         } catch {
             DebugLogger.shared.log("[Training] settleTrade：Python 引擎异常 \(error)")
@@ -711,11 +772,14 @@ final class TrainingSessionController: ObservableObject {
 
     /// 新建 / 修改一条训练条件单（创建训练日 = 当前训练日），随后立即结算一次
     func upsertCondition(_ order: SimCondOrder) async {
+        await acquireTrainOp()
+        defer { releaseTrainOp() }
         guard isActive, !sessionID.isEmpty else { return }
+        let created = trainingDate
         _ = TrainingStore.shared.upsertCondition(sessionID: sessionID, order: order,
-                                                 createdDate: trainingDate)
+                                                 createdDate: created)
         reloadConditions()
-        await sweepConditions(reason: "CREATE")
+        await sweepConditionsLocked(reason: "CREATE")
     }
 
     /// 删除一条训练条件单
@@ -739,10 +803,16 @@ final class TrainingSessionController: ObservableObject {
     /// 结算全部监控中的训练条件单：
     /// 有效期（按训练日）→ 取训练日快照 → 引擎判定 → 命中写训练库
     ///
-    /// A5-4（Training 路径）：非时间条件的判定走引擎（`.swift` 模式同步直通现状）；
     /// 引擎未就绪 / 异常 → 本轮不结算（条件单保持 monitoring，§9.10 fail-closed，
-    /// 对齐 `SimCondEngine.sweepConditions`）。时间条件仍按训练日本地判定（引擎不适用）。
+    /// 对齐 `SimCondEngine.sweepConditions`）。
     func sweepConditions(reason: String) async {
+        await acquireTrainOp()
+        defer { releaseTrainOp() }
+        await sweepConditionsLocked(reason: reason)
+    }
+
+    /// 结算本体（调用方已持有串行令牌）
+    private func sweepConditionsLocked(reason: String) async {
         guard isActive, !sessionID.isEmpty, !conditions.isEmpty else { return }
         guard SimRulesBridge.judgmentAvailable else {
             DebugLogger.shared.log("[Training] 条件单结算(\(reason))：引擎未就绪，本轮不结算")
@@ -756,6 +826,13 @@ final class TrainingSessionController: ObservableObject {
         condSweepInFlight = true
         defer { condSweepInFlight = false }
 
+        let sweepDate = trainingDate
+        let sweepClose = bars.first(where: { $0.date == sweepDate })?.close
+        let before = Dictionary(uniqueKeysWithValues: conditions.map { ($0.order.id, $0) })
+        let createdDates = Dictionary(uniqueKeysWithValues: conditions.map {
+            ($0.order.id.uuidString, $0.createdDate)
+        })
+
         // 构造输入参数
         var snapshots: [UUID: SimCondSnapshot] = [:]
         for record in conditions {
@@ -766,40 +843,91 @@ final class TrainingSessionController: ObservableObject {
             let sweepResult = try await SimRulesBridge.trainingSweep(
                 orders: conditions.map { $0.order },
                 snapshots: snapshots,
-                trainingDate: trainingDate,
+                createdDates: createdDates,
+                trainingDate: sweepDate,
                 tzOffsetSeconds: TimeZone.current.secondsFromGMT()
             )
+            guard isActive, !sessionID.isEmpty else { return }
 
-            // 应用更新后的条件单（保留原始 createdDate）
-            var updatedConditions: [TrainCondRecord] = []
-            for order in sweepResult.orders {
-                if let existing = conditions.first(where: { $0.order.id == order.id }) {
-                    updatedConditions.append(TrainCondRecord(order: order, createdDate: existing.createdDate))
-                } else {
-                    updatedConditions.append(TrainCondRecord(order: order, createdDate: TrainingSessionController.dateInt(Date())))
-                }
+            // 以当前条件单列表为基准合并引擎返回的新状态（保留 createdDate；
+            // 若结算期间某条被删除，不会把它复活）
+            let returnedByID = Dictionary(uniqueKeysWithValues: sweepResult.orders.map { ($0.id, $0) })
+            var updatedConditions = conditions
+            for i in updatedConditions.indices {
+                let id = updatedConditions[i].order.id
+                guard let newOrder = returnedByID[id] else { continue }
+                let created = before[id]?.createdDate ?? updatedConditions[i].createdDate
+                updatedConditions[i] = TrainCondRecord(order: newOrder, createdDate: created)
             }
-            conditions = updatedConditions
 
-            // 处理交易意图
+            // 处理交易意图：成交价统一取训练日收盘价（判定口径即收盘价）、触发来源文案用中文类型名
             var fired = false
+            var rejectedByCond: [UUID: String] = [:]
             for intent in sweepResult.tradeIntents {
-                guard let direction = SimOrderDirection(rawValue: intent["direction"] as? String ?? "") else { continue }
+                guard let condIDStr = intent["condID"] as? String,
+                      let condID = UUID(uuidString: condIDStr),
+                      let idx = updatedConditions.firstIndex(where: { $0.order.id == condID }),
+                      let direction = SimOrderDirection(rawValue: intent["direction"] as? String ?? "")
+                else { continue }
                 let qty = intent["qty"] as? Int ?? 0
-                let price = intent["price"] as? Double
-                let date = intent["date"] as? Int ?? trainingDate
+                let date = intent["date"] as? Int ?? sweepDate
                 let note = intent["note"] as? String ?? ""
-                let kind = SimCondKind(rawValue: intent["kind"] as? String ?? "") ?? .price
-
-                let rejection = await settleTrade(direction: direction, qty: qty, note: note,
-                                                  trigger: .cond, condKind: kind.rawValue,
-                                                  price: price ?? 0, date: date)
-                if rejection == nil {
+                let kindTitle = updatedConditions[idx].order.kind.title
+                let fillPrice = sweepClose ?? (intent["price"] as? Double ?? 0)
+                let rejection: String?
+                if fillPrice > 0 {
+                    rejection = await settleTrade(direction: direction, qty: qty, note: note,
+                                                  trigger: .cond, condKind: kindTitle,
+                                                  price: fillPrice, date: date)
+                } else {
+                    rejection = "当前训练日无可用行情"
+                }
+                guard isActive, !sessionID.isEmpty else { return }
+                if let rejection {
+                    rejectedByCond[condID] = rejection
+                } else {
                     fired = true
                 }
             }
 
-                // 应用预警记录
+            // 被拒的触发意图：回滚该条件单到本轮结算前的状态并标记拒绝（单次触发不再监控；
+            // 网格/分批保持监控、档位/批次不推进），避免“引擎已推进档位但成交被拒”的数据错位
+            for (condID, rejection) in rejectedByCond {
+                guard let idx = updatedConditions.firstIndex(where: { $0.order.id == condID }) else { continue }
+                let now = Date()
+                if var prev = before[condID] {
+                    prev.order.runtime.lastEvaluatedAt = now
+                    prev.order.runtime.lastMessage = rejection
+                    if !prev.order.kind.repeatable {
+                        prev.order.status = .rejected
+                        prev.order.triggeredAt = now
+                    }
+                    prev.order.updatedAt = now
+                    updatedConditions[idx] = prev
+                } else {
+                    var order = updatedConditions[idx].order
+                    order.runtime.lastMessage = rejection
+                    if !order.kind.repeatable { order.status = .rejected }
+                    updatedConditions[idx] = TrainCondRecord(order: order,
+                                                             createdDate: updatedConditions[idx].createdDate)
+                }
+                DebugLogger.shared.log("[Training] 条件单触发被拒 \(updatedConditions[idx].order.name)：\(rejection)")
+            }
+
+            // 条件单状态 / 运行时 / 触发计数 / 档位推进结果写回训练库（旧实现只改内存，
+            // 导致重进条件单页后状态回滚为监控中并重复触发）
+            for record in updatedConditions {
+                let old = before[record.order.id]?.order
+                if old == nil || old != record.order {
+                    _ = TrainingStore.shared.upsertCondition(sessionID: sessionID,
+                                                             order: record.order,
+                                                             createdDate: record.createdDate)
+                }
+            }
+            conditions = updatedConditions
+
+            // 预警记录：既写内存也落库（旧实现 append 后立刻 reloadAlerts 从库覆盖 → 预警丢失）
+            var appendedAlerts = 0
             for alertDict in sweepResult.alertRecords {
                 if let id = alertDict["id"] as? String,
                    let condID = alertDict["condID"] as? String,
@@ -807,145 +935,21 @@ final class TrainingSessionController: ObservableObject {
                    let message = alertDict["message"] as? String,
                    let occurredAt = alertDict["occurredAt"] as? Date {
                     let record = TrainAlertRecord(id: id, sessionID: sessionID, condID: condID,
-                                                  tradeDate: trainingDate, price: price,
+                                                  tradeDate: sweepDate, price: price,
                                                   message: message, occurredAt: occurredAt)
-                    alerts.append(record)
+                    if TrainingStore.shared.appendAlert(record) {
+                        alerts.append(record)
+                        appendedAlerts += 1
+                    }
                 }
             }
-            if !sweepResult.alertRecords.isEmpty {
-                reloadAlerts()
-            }
+            if appendedAlerts > 0 { reloadAlerts() }
 
             trades = TrainingStore.shared.trades(sessionID: sessionID)
             DebugLogger.shared.log("[Training] 条件单结算(\(reason))：\(conditions.count) 条，\(fired ? "有" : "无")触发")
         } catch {
             DebugLogger.shared.log("[Training] 条件单结算(\(reason))：Python 引擎异常 \(error)")
         }
-    }
-
-    // MARK: - 结算辅助
-
-    /// 「仅提醒」不下单；普通条件单以训练日收盘价写入一笔训练成交
-    ///
-    /// A5-5：触发分支全走引擎（B 组 `cond_alert_message` / `cond_fire_direction` / `cond_advance` /
-    /// `cond_repeatable_finished`）；**引擎异常 → 跳过本单**（不改状态、不下单），与
-    /// `SimCondEngine.fireAlertOnly` / `fire` 同口径。
-    private func fireCondition(_ record: TrainCondRecord, qty: Int, at triggerPrice: Double,
-                               snapshot: SimCondSnapshot, now: Date) async -> TrainCondRecord {
-        var target = record
-        let order = target.order
-
-        if order.directive.isAlertOnly {
-            // 预警文案（B 组）；引擎异常 → 跳过本单（不记预警、不改状态）
-            let message: String
-            do {
-                message = try await SimRulesBridge.condAlertMessage(order: order,
-                                                                   triggerPrice: triggerPrice)
-            } catch {
-                DebugLogger.shared.log("[Training] 条件单预警：引擎异常，跳过 \(order.name) \(error)")
-                return record
-            }
-            target.order.runtime.lastEvaluatedAt = now
-            target.order.runtime.lastPrice = snapshot.last ?? order.runtime.lastPrice
-            target.order.runtime.lastTriggerPrice = triggerPrice
-            target.order.triggeredCount += 1
-            target.order.updatedAt = now
-            _ = TrainingStore.shared.appendAlert(TrainAlertRecord(
-                id: UUID().uuidString, sessionID: sessionID, condID: order.id.uuidString,
-                tradeDate: trainingDate, price: triggerPrice, message: message, occurredAt: now))
-            await advanceRepeatable(&target.order, pendingMessage: message)
-            if !order.kind.repeatable {
-                target.order.status = .triggered
-                target.order.triggeredAt = now
-                target.order.runtime.lastMessage = message
-            }
-            return target
-        }
-
-        // 触发方向（B 组）：引擎裁决；异常 / 出参非法 → 跳过本单（不改状态、不下单）
-        let direction: SimOrderDirection
-        do {
-            guard let dir = try await SimRulesBridge.condFireDirection(order: order,
-                                                                      triggerPrice: triggerPrice) else {
-                DebugLogger.shared.log("[Training] 条件单触发：方向输出非法，跳过 \(order.name)")
-                return record
-            }
-            direction = dir
-        } catch {
-            DebugLogger.shared.log("[Training] 条件单触发：引擎异常，跳过 \(order.name) \(error)")
-            return record
-        }
-
-        target.order.runtime.lastEvaluatedAt = now
-        target.order.runtime.lastPrice = snapshot.last ?? order.runtime.lastPrice
-        target.order.runtime.lastTriggerPrice = triggerPrice
-        target.order.updatedAt = now
-
-        let rejection = await placeTrade(direction: direction, qty: qty,
-                                         note: "条件单：\(order.kind.title)",
-                                         trigger: .cond, condKind: order.kind.title)
-        if rejection == nil {
-            target.order.triggeredCount += 1
-            if order.kind.repeatable {
-                await advanceRepeatable(&target.order)
-            } else {
-                target.order.status = .triggered
-                target.order.triggeredAt = now
-                target.order.runtime.lastMessage = "已触发并写入训练成交"
-            }
-            DebugLogger.shared.log("[Training] 条件单触发 \(order.name) · \(order.kind.title)"
-                                   + " 数量=\(qty) 训练日=\(trainingDate)")
-        } else {
-            // 单次类型触发后被拒 → 不重试；多触发类型保持监控继续下一档
-            target.order.runtime.lastMessage = rejection ?? ""
-            if !order.kind.repeatable { target.order.status = .rejected }
-            DebugLogger.shared.log("[Training] 条件单触发被拒 \(order.name)：\(rejection ?? "")")
-        }
-        return target
-    }
-
-    /// 多触发类型（网格 / 分批）的档位 / 批次推进（B 组：推进与完成判定都走引擎）。
-    /// 引擎异常 → 保持 monitoring 不推进（不抛出、不中断本轮结算，对齐 `SimCondEngine.fire`）。
-    /// - Parameter pendingMessage: 未走完时写入 `lastMessage` 的文案（nil = 「已成交第 N 档 / 批」默认文案）
-    private func advanceRepeatable(_ order: inout SimCondOrder, pendingMessage: String? = nil) async {
-        guard order.kind.repeatable else { return }
-        do {
-            order.runtime = try await SimRulesBridge.condAdvance(order: order,
-                                                                triggerPrice: order.runtime.lastTriggerPrice ?? 0)
-            if try await SimRulesBridge.condRepeatableFinished(order: order) {
-                order.status = .completed
-                order.runtime.lastMessage = order.kind == .grid ? "已完成全部档位" : "已完成全部批次"
-            } else if let pendingMessage {
-                order.runtime.lastMessage = pendingMessage
-            } else {
-                order.runtime.lastMessage = order.kind == .grid
-                    ? "已成交第 \(order.runtime.gridLevel ?? 0) 档"
-                    : "已成交第 \(order.runtime.batchDone) 批"
-            }
-        } catch {
-            DebugLogger.shared.log("[Training] 条件单档位推进：引擎异常 \(error)")
-        }
-    }
-
-    /// 训练态有效期：`.day` = 仅创建时所在的训练日有效；`.untilDate` 按训练日比较
-    private func trainingExpiredReason(_ record: TrainCondRecord) -> String? {
-        switch record.order.validity {
-        case .longTerm:
-            return nil
-        case .day:
-            return trainingDate > record.createdDate ? "当日有效条件单已跨训练日失效" : nil
-        case .untilDate:
-            guard let expiresAt = record.order.expiresAt else { return nil }
-            return trainingDate > Self.dateInt(expiresAt) ? "已超过指定有效期" : nil
-        }
-    }
-
-    /// 时间条件在训练态下按训练日比较（`SimCondRule.evaluate` 用的是真实 `Date()`，训练不适用）
-    private func trainingTimeDecision(order: SimCondOrder, snapshot: SimCondSnapshot) -> SimCondDecision {
-        guard let fireDate = order.params.fireDate else { return .abort("触发时间缺失") }
-        guard trainingDate >= Self.dateInt(fireDate) else { return .hold(order.runtime) }
-        guard let at = snapshot.last, at > 0 else { return .hold(order.runtime) }
-        return .fire(qty: order.directive.qty, at: at)
     }
 
     /// 训练日所在下标起的 period 根周线简单均线（不足周期返回 nil）
@@ -955,13 +959,5 @@ final class TrainingSessionController: ObservableObject {
         var sum = 0.0
         for k in (index - period + 1)...index { sum += bars[k].close }
         return sum / Double(period)
-    }
-
-    /// Date → Int(YYYYMMDD)（公历 + 当前时区，与回测 / 策略生成同口径）
-    private static func dateInt(_ date: Date) -> Int {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone.current
-        let components = calendar.dateComponents([.year, .month, .day], from: date)
-        return (components.year ?? 0) * 10000 + (components.month ?? 0) * 100 + (components.day ?? 0)
     }
 }

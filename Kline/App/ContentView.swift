@@ -28,6 +28,10 @@ struct ContentView: View {
     /// 会把根视图整树重算（含悬浮按钮），训练态悬浮按钮响应会变慢。
     /// 这里只订阅低频的 `$meta` 变化，训练日推进不再触发根视图重绘。
     @State private var trainingMeta: MetaItem? = nil
+    /// 训练是否已完成（低频：只在推进到最新 K 线 / 关闭时发布）
+    @State private var trainingFinished = false
+    /// 本次训练结束提示是否已被用户关闭（继续查看）
+    @State private var trainingFinishedDismissed = false
     /// 训练设置窗（自绘居中浮层，要盖住底部导航栏，故由根层承载）
     @ObservedObject private var trainingSetupRouter = TrainingSetupRouter.shared
     /// 训练条件单 / 预警记录页（训练态浮层，同样盖住底部导航栏）
@@ -157,6 +161,14 @@ struct ContentView: View {
                                 onClose: { TrainingSessionController.shared.close() })
                     .transition(.opacity)
             }
+
+            // 训练推进到最新 K 线：居中卡片提示「训练结束」（双盲同样提示，不暴露标的与日期）
+            if trainingMeta != nil, trainingFinished, !trainingFinishedDismissed {
+                TrainingFinishedOverlay {
+                    trainingFinishedDismissed = true
+                }
+                .transition(.opacity)
+            }
         }
         .onAppear {
             // 训练态若在根视图出现前已建立（如从后台恢复/快速点击），补一次初始同步，避免漏收 $meta 首值
@@ -179,10 +191,15 @@ struct ContentView: View {
         // 训练激活即清掉普通详情页，避免两个全屏页叠加
         .onChange(of: trainingMeta) { newValue in
             if newValue != nil { DetailRouter.shared.close() }
+            trainingFinishedDismissed = false
         }
         // 只订阅低频的「训练标的」和悬浮按钮可见性标志；高频发布（训练日推进 / 转圈命令 /
         // 手势占用等）不会触发根视图重算，训练态悬浮按钮操作响应保持跟手
         .onReceive(TrainingSessionController.shared.$meta) { trainingMeta = $0 }
+        .onReceive(TrainingSessionController.shared.$isFinished) { finished in
+            trainingFinished = finished
+            if !finished { trainingFinishedDismissed = false }
+        }
         .onReceive(FloatingAccessoryCoordinator.shared.$isDetailViewPopupActive) { accessoryPopupActive = $0 }
         .onReceive(FloatingAccessoryCoordinator.shared.$isDetailViewLoaded) { accessoryDetailLoaded = $0 }
         // 全局禁用键盘避让：键盘弹出/缩小/收起全程不参与本页布局，
@@ -350,6 +367,89 @@ struct BottomBarHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
+    }
+}
+
+// MARK: - 训练结束提示
+
+/// 训练推进到最新 K 线（达到该标的最新库日期）时的结束提示（居中卡片 + 半透明遮罩）。
+/// 用自定义覆盖层而非系统 alert：避免与详情页既有的试算/草稿 alert 互相抢占。
+/// 双盲训练同样只展示中性文案与统计，不暴露标的名称、代码与具体日期。
+private struct TrainingFinishedOverlay: View {
+    let onDismiss: () -> Void
+
+    @ObservedObject private var training = TrainingSessionController.shared
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { onDismiss() }
+
+                VStack(spacing: 12) {
+                    Image(systemName: "flag.checkered")
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundColor(AppColors.accent)
+                    Text("训练结束")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(AppColors.textPrimary)
+                    Text(training.isBlind
+                         ? "\(training.blindTitle)已推进到最新 K 线，本次训练完成"
+                         : "已推进到最新 K 线，本次训练完成")
+                        .font(.system(size: 13))
+                        .foregroundColor(AppColors.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    let stats = training.rangeStats
+                    HStack(spacing: 12) {
+                        statItem("成交", "\(stats.trades) 笔")
+                        statItem("区间涨跌", String(format: "%+.2f%%", stats.change))
+                        statItem("持仓收益", String(format: "%+.2f%%", stats.pnl))
+                    }
+                    .padding(.top, 2)
+
+                    Button {
+                        onDismiss()
+                    } label: {
+                        Text("继续查看")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(AppColors.accent))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("training.finished.dismiss")
+                    .padding(.top, 4)
+                }
+                .padding(20)
+                .frame(maxWidth: 320)
+                .background(AppColors.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: Color.black.opacity(0.25), radius: 24, y: 8)
+                .padding(.horizontal, 24)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private func statItem(_ title: String, _ value: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(AppColors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundColor(AppColors.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
