@@ -743,9 +743,34 @@ extension KlineChartView {
 
     // MARK: - 后台预计算其它周期（写入全局缓存，不触碰可见视图）
 
+    /// 当前指标配置 parts/fingerprint 缓存：
+    /// 联动复盘每次光标移动都会通过 asOfTrigger / stepSnapshot / refreshCurves 反复查询；
+    /// 若每次重新拼公式串（约 1KB + 遍历副图公式）会白白消耗主线程 CPU。
+    private static let configPartsCacheLock = NSRecursiveLock()
+    private static var configPartsCache: [KlinePeriod: (signature: String, parts: IndicatorConfigParts, full: String)] = [:]
+
+    /// 只由“轻量配置状态”组成的缓存签名：不含公式拼接，变化时自动 miss。
+    private static func configPartsSignature(period: KlinePeriod) -> String {
+        let config = ChartConfigStore.shared
+        let customStore = CustomIndicatorStore.shared
+        let system = SystemIndicatorStore.shared
+        let mainIDs = config.mainIndicators(for: period).sorted().joined(separator: ",")
+        let active = config.activeCustomIndicatorID(for: period)?.uuidString ?? ""
+        let subs = config.subSelections(for: period)
+            .map { "\($0.kind)#\($0.customID?.uuidString ?? "")" }
+            .joined(separator: "|")
+        return "\(period.rawValue)|\(config.indicatorConfigRevision)|\(system.defsRevision)|\(customStore.indicatorsRevision)|\(config.showBareK)|\(mainIDs)|\(active)|\(subs)"
+    }
+
     /// 当前指标配置指纹：主图开关/参数 + 三个副图指标与参数（含自定义指标公式）。
     /// 用于判断某 (标的, 周期) 的缓存是否仍与当前配置一致：配置变了 → 缓存视为无效、重算。
     static func currentConfigParts(period: KlinePeriod) -> IndicatorConfigParts {
+        let signature = configPartsSignature(period: period)
+        configPartsCacheLock.lock()
+        defer { configPartsCacheLock.unlock() }
+        if let cached = configPartsCache[period], cached.signature == signature {
+            return cached.parts
+        }
         let config = ChartConfigStore.shared
         let customStore = CustomIndicatorStore.shared
         let store = SystemIndicatorStore.shared
@@ -769,11 +794,25 @@ extension KlineChartView {
             }
             subParts.append(s)
         }
-        return IndicatorConfigParts(main: mainPart, subs: subParts)
+        let parts = IndicatorConfigParts(main: mainPart, subs: subParts)
+        configPartsCache[period] = (signature, parts, parts.fullFingerprint)
+        return parts
     }
 
     static func currentConfigFingerprint(period: KlinePeriod) -> String {
-        currentConfigParts(period: period).fullFingerprint
+        let signature = configPartsSignature(period: period)
+        configPartsCacheLock.lock()
+        if let cached = configPartsCache[period], cached.signature == signature {
+            let full = cached.full
+            configPartsCacheLock.unlock()
+            return full
+        }
+        configPartsCacheLock.unlock()
+        _ = currentConfigParts(period: period)
+        configPartsCacheLock.lock()
+        let full = configPartsCache[period]?.full ?? ""
+        configPartsCacheLock.unlock()
+        return full
     }
 
     /// 后台预计算指定 (标的, 周期) 的完整指标并写入缓存。

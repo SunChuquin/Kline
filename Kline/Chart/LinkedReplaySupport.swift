@@ -462,6 +462,16 @@ extension KlineChartView {
         linkSourceCache.request(metaID: meta, period: .weekly)
     }
 
+    /// 进入联动复盘前预热当前标的周线与本格步进快照块：
+    /// 避免第一次拖动光标时才发起 DB 查询、并在主线程同步读步进块造成首步卡顿。
+    func prewarmLinkReplayCaches() {
+        guard cursorLinkEnabled, linkReplayEnabled,
+              period.granularityRank > KlinePeriod.weekly.granularityRank,
+              let meta = linkedMetaID ?? metaId else { return }
+        linkSourceCache.request(metaID: meta, period: .weekly)
+        IndicatorDiskCache.shared.preloadStepBlock(metaId: meta, period: period)
+    }
+
     /// 用来源周期K线合成目标大周期光标所在那根"形成中K线"。
     /// 聚合区间 = [本目标K线所属大周期的起始边界 …… ≤asOf 的最后一根来源K线]：
     /// 开=首根开、收=末根收、高/低=包络、量/额=累加；合成K线日期沿用目标周期K线日期。
@@ -1083,13 +1093,45 @@ extension KlineChartView {
         if let index, index < sortedData.count { date = sortedData[index].date } else { date = nil }
         // 记录来源周期与范围：更小周期的联动视图据此用双竖轴框出来源K线覆盖的时间范围
         linkSync.sourcePeriod = self.period
-        // 来源视图的完整日期序列：自动播放按光标所在视图的周期逐根推进
-        linkSync.sourceDates = date == nil ? [] : sortedData.map(\.date)
+        // 来源视图的完整日期序列：仅当来源视图或数据身份变化时才写入（光标移动不再每次 map 分配）
+        if date == nil {
+            if !linkSync.sourceDates.isEmpty { linkSync.sourceDates = [] }
+            publishedSourceDatesToken = ""
+        } else if linkSync.sourceID != selfIndex || publishedSourceDatesToken != "\(selfIndex)|\(dataOwnerKey)" {
+            linkSync.sourceDates = sortedDates
+            publishedSourceDatesToken = "\(selfIndex)|\(dataOwnerKey)"
+        }
         linkSync.sourceRange = date.map { KlinePeriod.periodDateRange(self.period, date: $0) }
         // 记录来源视图身份：非来源小周期视图据此放置本地第二光标、大周期/同周期视图据此忽略手势；
         // 来源视图「再点一下」发布 nil（取消整组联动）时同步清空
         linkSync.sourceID = date == nil ? nil : selfIndex
         if linkSync.cursorDate != date { linkSync.cursorDate = date }
+    }
+
+    /// 联动窗口只发生“平移居中”时，指标曲线是否已经完整就绪且无需重建：
+    /// 曲线是全长数组，与可见窗口无关；若缓存已全覆盖当前数据/配置，只需更新 endOffset 重绘即可，
+    /// 不必再走 refreshCurves/startPrefetch 的缓存校验与潜在 Python 管线检查。
+    private var curvesReadyForLinkViewportChange: Bool {
+        guard !isTrainingMode, metaId != nil, !sortedData.isEmpty else { return false }
+        let parts = Self.currentConfigParts(period: period)
+        guard computation.prefetchDoneFingerprint == parts.fullFingerprint,
+              computation.bgCoverageEnd >= sortedData.count - 1 else { return false }
+        if !isBareK && !mainFullscreen,
+           !computation.mainCurves.allSatisfy({ $0.values.count == sortedData.count }) {
+            return false
+        }
+        if mainFullscreen { return true }
+        for m in [subTop, subBottom, subThird] {
+            guard m.curvesOwner == dataOwnerKey,
+                  m.curves.allSatisfy({ $0.values.count == sortedData.count }) else { return false }
+        }
+        return true
+    }
+
+    private func refreshCurvesAfterLinkViewportChange() {
+        if curvesReadyForLinkViewportChange { return }
+        refreshCurves()
+        startPrefetch()
     }
 
     /// 应用另一视图发布的联动光标：把本视图光标移动到对应日期最近的 K 线。
@@ -1144,8 +1186,7 @@ extension KlineChartView {
         let newOffset = max(minPanEndOffset, max(0, (sortedData.count - 1) - targetEnd))
         if newOffset != endOffset {
             endOffset = newOffset
-            refreshCurves()
-            startPrefetch()
+            refreshCurvesAfterLinkViewportChange()
         }
         linkCursorActive = true
         notifyHasCursor()
@@ -1170,8 +1211,7 @@ extension KlineChartView {
         if Int(visibleCount.rounded()) != need || newOffset != endOffset {
             visibleCount = CGFloat(need)
             endOffset = newOffset
-            refreshCurves()
-            startPrefetch()
+            refreshCurvesAfterLinkViewportChange()
         }
     }
 

@@ -72,7 +72,12 @@ extension CustomIndicator {
 final class CustomIndicatorStore: ObservableObject {
     static let shared = CustomIndicatorStore()
 
-    @Published var indicators: [CustomIndicator] = []
+    /// 自定义指标版本：增删改（含草稿回退/提交）后自增，供 currentConfigParts 缓存失效
+    private(set) var indicatorsRevision: Int = 0
+
+    @Published var indicators: [CustomIndicator] = [] {
+        didSet { indicatorsRevision &+= 1 }
+    }
 
     private let storageKey = "custom_indicators_v1"
 

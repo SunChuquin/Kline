@@ -164,36 +164,25 @@ enum KlinePeriod: String, CaseIterable, Identifiable, Codable {
     /// 返回 (start, end) 也是 YYYYMMDD 整数，含首尾当天：
     /// 周线=周一~周日；月/季/年=对应整月/整季/整年。
     /// 用于联动光标在更小周期视图上用两根竖轴框出来源K线范围内的所有K线。
+    ///
+    /// 性能：原实现每次调用都新建 Gregorian Calendar 并做日期/DateComponents 换算，
+    /// 联动复盘二分、合成 K 线、范围框每帧会调用数十次；改为纯整数公历算法（UTC 口径一致）。
     static func periodDateRange(_ period: KlinePeriod, date: Int) -> (Int, Int) {
         let (y, m, d) = toYMD(date)
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
         switch period {
         case .weekly:
-            // 周线：显式固定「周一为一周起点」，不依赖用户地区的 firstWeekday 配置。
-            cal.firstWeekday = 2
-            var comps = DateComponents(); comps.year = y; comps.month = m; comps.day = d
-            guard let cur = cal.date(from: comps) else { return (date, date) }
-            let wd = cal.component(.weekday, from: cur) // 1=周日 ... 7=周六，周一=2
-            let back = (wd - 2 + 7) % 7
-            guard let monday = cal.date(byAdding: .day, value: -back, to: cur),
-                  let sunday = cal.date(byAdding: .day, value: 6, to: monday) else { return (date, date) }
-            return (fromComps(cal.dateComponents([.year, .month, .day], from: monday)),
-                    fromComps(cal.dateComponents([.year, .month, .day], from: sunday)))
+            // 固定周一为一周起点；1970-01-01 为周四 → 周一偏移 3 天
+            let days = daysFromCivil(y, m, d)
+            let mondayOffset = ((days + 3) % 7 + 7) % 7
+            let monday = civilFromDays(days - mondayOffset)
+            let sunday = civilFromDays(days - mondayOffset + 6)
+            return (fromYMD(monday.y, monday.m, monday.d), fromYMD(sunday.y, sunday.m, sunday.d))
         case .monthly:
-            let start = fromYMD(y, m, 1)
-            var ecomps = DateComponents(); ecomps.year = y; ecomps.month = m; ecomps.day = 1
-            let days = cal.range(of: .day, in: .month, for: cal.date(from: ecomps) ?? Date()).map { $0.count - 1 } ?? d
-            return (start, fromYMD(y, m, days))
+            return (fromYMD(y, m, 1), fromYMD(y, m, daysInMonth(y, m)))
         case .quarterly:
-            let qm = ((m - 1) / 3) * 3 + 1               // 季度首月
-            let start = fromYMD(y, qm, 1)
-            let qEnd = qm + 2                             // 季度末月
-            let ey = (qEnd > 12) ? y + 1 : y
-            let em = (qEnd > 12) ? qEnd - 12 : qEnd
-            var ecomps = DateComponents(); ecomps.year = ey; ecomps.month = em; ecomps.day = 1
-            let days = cal.range(of: .day, in: .month, for: cal.date(from: ecomps) ?? Date()).map { $0.count - 1 } ?? d
-            return (start, fromYMD(ey, em, days))
+            let qm = ((m - 1) / 3) * 3 + 1
+            let em = qm + 2
+            return (fromYMD(y, qm, 1), fromYMD(y, em, daysInMonth(y, em)))
         case .yearly:
             return (fromYMD(y, 1, 1), fromYMD(y, 12, 31))
         }
@@ -207,8 +196,40 @@ enum KlinePeriod: String, CaseIterable, Identifiable, Codable {
         y * 10000 + m * 100 + d
     }
 
-    private static func fromComps(_ c: DateComponents) -> Int {
-        fromYMD(c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    private static func daysInMonth(_ y: Int, _ m: Int) -> Int {
+        switch m {
+        case 2:
+            let leap = (y % 4 == 0) && (y % 100 != 0 || y % 400 == 0)
+            return leap ? 29 : 28
+        case 4, 6, 9, 11:
+            return 30
+        default:
+            return 31
+        }
+    }
+
+    /// 公历 YYYYMMDD → 自 1970-01-01 起的天数（Howard Hinnant civil/days 算法，纯整数）
+    private static func daysFromCivil(_ y0: Int, _ m: Int, _ d: Int) -> Int {
+        let y = m <= 2 ? y0 - 1 : y0
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+
+    /// 自 1970-01-01 起的天数 → (年, 月, 日)
+    private static func civilFromDays(_ z0: Int) -> (y: Int, m: Int, d: Int) {
+        let z = z0 + 719468
+        let era = (z >= 0 ? z : z - 146096) / 146097
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = mp + (mp < 10 ? 3 : -9)
+        return (y: m <= 2 ? y + 1 : y, m: m, d: d)
     }
 
     /// 沙盒指示器目录中的周期文件夹名（与数据库周期表英文名一致）。

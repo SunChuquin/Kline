@@ -206,7 +206,10 @@ struct KlineChartView: View {
 
     // 基础序列一次性缓存（供指标按需计算复用，避免拖拽/重算时反复整表 map）
     private let sortedAll: [KlineItem]
+    let sortedDates: [Int]
     private let baseCloses, baseHighs, baseLows, baseOpens, baseVolumes, baseTurnovers: [Double]
+    /// 已写入 linkSync.sourceDates 的身份 token（来源视图+数据身份）：光标移动时不再每次重建日期数组
+    @State var publishedSourceDatesToken = ""
 
     init(series: ChartSeries, chartStyle: Binding<ChartStyle>,
          displaySettings: Binding<ChartDisplaySettings> = .constant(ChartDisplaySettings()),
@@ -293,6 +296,7 @@ struct KlineChartView: View {
         self._showSystemEditor = showSystemEditor
         let all = series.sorted
         self.sortedAll = all
+        self.sortedDates = all.map(\.date)
         self.baseCloses = series.closes
         self.baseHighs = series.highs
         self.baseLows = series.lows
@@ -846,8 +850,10 @@ struct KlineChartView: View {
                 if linkSync.sourceID == selfIndex {
                     linkSync.sourcePeriod = period
                     linkSync.sourceRange = KlinePeriod.periodDateRange(period, date: date)
-                    let dates = sortedData.map(\.date)
-                    if linkSync.sourceDates != dates { linkSync.sourceDates = dates }
+                    if linkSync.sourceDates != sortedDates {
+                        linkSync.sourceDates = sortedDates
+                        publishedSourceDatesToken = "\(selfIndex)|\(dataOwnerKey)"
+                    }
                 }
                 applyLinkCursor(date)
             }
@@ -862,6 +868,8 @@ struct KlineChartView: View {
             // 联动复盘：切周期/标的导致 .id 重建后，若联动光标仍在（cursorDate 未变、
             // 不会再收到 onChange），立即补一次来源数据加载请求，命中缓存则当帧即可合成
             ensureLinkSourceBars()
+            // 联动复盘预热：提前拉当前标的周线并后台加载本格步进块，避免第一次拖动时才同步读盘
+            prewarmLinkReplayCaches()
             // 训练态：确保「形成中K线」所需的（本标的, 周线）数据已请求；到达后经 revision 触发重绘
             ensureTrainingSourceBars()
             // as-of 同理：重建后若合成态成立，直接按缓存恢复/调度指标点重算；
@@ -882,6 +890,8 @@ struct KlineChartView: View {
             scheduleContentReadyFallback()
             DispatchQueue.main.async { evaluateChartContentReady() }
         }
+        .onChange(of: cursorLinkEnabled) { _ in prewarmLinkReplayCaches() }
+        .onChange(of: linkReplayEnabled) { _ in prewarmLinkReplayCaches() }
         .onChange(of: rangeLinkEnabled) { on in
             if on {
                 publishInitialLinkedRangeIfNeeded()
@@ -1034,9 +1044,6 @@ struct KlineChartView: View {
         .onChange(of: pinnedIndex) { newIdx in
             klineDebug("[KlineDebug] 光标变化(pinnedIndex) -> new:\(String(describing: newIdx)) | 变化后副图:[\(subTop.kind):\(subTop.curves.count), \(subBottom.kind):\(subBottom.curves.count), \(subThird.kind):\(subThird.curves.count)] selected:\(String(describing: selectedIndex))")
             notifyHasCursor()
-        }
-        .onChange(of: linkSync.cursorDate) { date in
-            applyLinkCursor(date)
         }
         .onChange(of: config.showBareK) { _ in
             // 顶部栏裸K按钮切换后立即重算（隐藏/恢复主图指标）

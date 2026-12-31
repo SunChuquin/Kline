@@ -1388,6 +1388,50 @@ final class IndicatorDiskCache {
         return stepIndex[ChartCacheStore.CacheKey(metaId: metaId, period: period)] != nil
     }
 
+    /// 后台预热单个 `(标的, 目标周期)` 的步进快照块：避免第一次光标联动时在主线程同步读盘/解码。
+    /// 读盘与解码在锁外完成，仅索引/模板快照和最终入 LRU 时短暂加锁。
+    func preloadStepBlock(metaId: Int, period: KlinePeriod) {
+        guard period != .weekly else { return }
+        let bkey = StepBlockKey(metaId: metaId, periodRaw: period.rawValue)
+        let key = ChartCacheStore.CacheKey(metaId: metaId, period: period)
+        stateLock.lock()
+        if stepBlockCache[bkey] != nil {
+            stateLock.unlock()
+            return
+        }
+        stateLock.unlock()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            if self.stepBlockCache[bkey] != nil {
+                self.stateLock.unlock()
+                return
+            }
+            guard self.ensurePrepared(), self.cacheValid, self.stepValidPeriods.contains(period),
+                  let meta = self.stepIndex[key], let template = self.manifest?.template,
+                  let fileName = self.stepPackFiles[period.rawValue] else {
+                self.stateLock.unlock()
+                return
+            }
+            let offset = meta.offset
+            let length = meta.length
+            self.stateLock.unlock()
+            guard let slice = self.readSlice(fileName: fileName, offset: offset, length: length),
+                  let block = self.decodeStepBlock(slice, template: template) else { return }
+            self.stateLock.lock()
+            defer { self.stateLock.unlock() }
+            guard self.cacheValid, self.stepValidPeriods.contains(period), self.stepIndex[key] != nil else { return }
+            if self.stepBlockCache[bkey] == nil {
+                self.stepBlockOrder.append(bkey)
+                while self.stepBlockOrder.count > self.stepBlockLimit, let old = self.stepBlockOrder.first {
+                    self.stepBlockOrder.removeFirst()
+                    self.stepBlockCache[old] = nil
+                }
+            }
+            self.stepBlockCache[bkey] = block
+        }
+    }
+
     /// 读取某标的某目标周期在指定日期（精确匹配）的步进快照；缺失返回 nil（调用方回退实时求值）。
     func stepSnapshot(metaId: Int, period: KlinePeriod, date: Int) -> StepSnapshot? {
         stateLock.lock()

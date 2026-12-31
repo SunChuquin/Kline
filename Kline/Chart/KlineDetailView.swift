@@ -701,7 +701,9 @@ final class DualLinkSync: ObservableObject {
     /// 来源视图的完整日期序列（升序，YYYYMMDD）：自动播放据此按「光标所在视图的周期」逐根推进。
     /// 由来源视图 publishLinkCursor 时写入；非 @Published（避免每次光标移动触发整页重绘）。
     var sourceDates: [Int] = []
-    @Published var sourceRange: (Int, Int)? = nil
+    /// 来源K线覆盖范围：与 cursorDate 同步变化，但不再单独 @Published——
+    /// 否则一次光标移动会连续发两次 objectWillChange，所有联动 tile 都要多失效一轮。
+    var sourceRange: (Int, Int)? = nil
     /// 当前联动光标会话的来源视图下标（= 发起视图的 KlineChartView.selfIndex）。
     /// 只有来源视图「再点一下」能取消整组联动光标；非来源小周期视图据此放置纯本地
     /// 「第二个十字光标」（不发布、不联动），非来源大周期/同周期视图据此忽略点击与拖动。

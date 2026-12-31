@@ -36,8 +36,13 @@ final class SystemIndicatorStore: ObservableObject {
     /// 主图指标展示顺序（内置，用于选择页排序；是否为主图由 .tdx 的 SCOPE= 决定）
     static let mainOrder: [String] = ["MA", "EMA", "BOLL", "CMK", "SAR"]
 
+    /// 定义版本：供 currentConfigParts 缓存判定公式是否变化（重载/保存模板后自增）
+    private(set) var defsRevision: Int = 0
+
     /// 已加载的定义：key = 周期目录名（weekly...），value = 该周期的 {指标 id: 定义}
-    @Published var defs: [String: [String: SystemIndicatorDef]] = [:]
+    @Published var defs: [String: [String: SystemIndicatorDef]] = [:] {
+        didSet { defsRevision &+= 1 }
+    }
 
     /// Documents 下可写指标目录（单目录，四周期共用同一份模板）
     static var writableDir: String {
