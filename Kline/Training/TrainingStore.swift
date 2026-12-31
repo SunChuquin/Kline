@@ -72,6 +72,8 @@ final class TrainingStore: ObservableObject {
             // 训练会话只存在于当前进程内存中：进程重启后库里残留的 running 会话
             // 是上次异常退出/强杀留下的孤儿，启动时统一收尾为已完成，避免记录页永久显示「进行中」
             self._finalizeAbandonedRunningSessionsLocked()
+            // 0 成交的训练不保留记录：清理历史遗留的空会话及其条件单/预警
+            self._purgeEmptySessionsLocked()
             let list = self._loadSessionsLocked()
             DispatchQueue.main.async { self.sessions = list }
         }
@@ -330,20 +332,135 @@ final class TrainingStore: ObservableObject {
         return sqlite3_step(statement) == SQLITE_DONE
     }
 
-    /// 结束会话：写 end_date + status='finished' + updated_at
+    /// 结束会话：写 end_date + status='finished' + updated_at。
+    /// 0 成交的会话不保留记录：直接连同条件单/预警一起删除（训练记录页不出现空记录）。
     func finishSession(id: String, endDate: Int) {
         let now = Date()
         let ok = queue.sync { () -> Bool in
             guard _ensureWritableOpenLocked(), let handle = db else { return false }
+            guard sqlite3_exec(handle, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK else { return false }
+            var success = true
             let sql = "UPDATE train_session SET end_date = ?, status = ?, updated_at = ? WHERE id = ?;"
             var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else { return false }
-            defer { sqlite3_finalize(statement) }
-            sqlite3_bind_int64(statement, 1, Int64(endDate))
-            sqlite3_bind_text(statement, 2, TrainSessionStatus.finished.rawValue, -1, SQLITE_TRANSIENT)
-            sqlite3_bind_double(statement, 3, now.timeIntervalSince1970)
-            sqlite3_bind_text(statement, 4, id, -1, SQLITE_TRANSIENT)
-            return sqlite3_step(statement) == SQLITE_DONE
+            if sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK {
+                sqlite3_bind_int64(statement, 1, Int64(endDate))
+                sqlite3_bind_text(statement, 2, TrainSessionStatus.finished.rawValue, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_double(statement, 3, now.timeIntervalSince1970)
+                sqlite3_bind_text(statement, 4, id, -1, SQLITE_TRANSIENT)
+                success = sqlite3_step(statement) == SQLITE_DONE
+                sqlite3_finalize(statement)
+            } else {
+                success = false
+            }
+            if success {
+                success = _deleteSessionIfNoTradesLocked(handle, id: id)
+            }
+            if success {
+                sqlite3_exec(handle, "COMMIT;", nil, nil, nil)
+            } else {
+                DebugLogger.shared.log("[Training] 结束会话失败 id=\(id)：\(String(cString: sqlite3_errmsg(handle)))")
+                sqlite3_exec(handle, "ROLLBACK;", nil, nil, nil)
+            }
+            return success
+        }
+        if ok { refresh() }
+    }
+
+    /// 会话内若没有任何成交记录 → 删除会话及其条件单/预警（须已在事务内）。
+    /// 返回 false 仅表示删除 SQL 执行失败（无成交删除成功或无需删除均返回 true）。
+    private func _deleteSessionIfNoTradesLocked(_ handle: OpaquePointer, id: String) -> Bool {
+        var countStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM train_trade WHERE session_id = ?;",
+                                 -1, &countStmt, nil) == SQLITE_OK else { return false }
+        sqlite3_bind_text(countStmt, 1, id, -1, SQLITE_TRANSIENT)
+        var tradeCount = 0
+        if sqlite3_step(countStmt) == SQLITE_ROW {
+            tradeCount = Int(sqlite3_column_int64(countStmt, 0))
+        }
+        sqlite3_finalize(countStmt)
+        guard tradeCount == 0 else { return true }
+        for sql in ["DELETE FROM train_cond WHERE session_id = ?;",
+                    "DELETE FROM train_alert WHERE session_id = ?;",
+                    "DELETE FROM train_session WHERE id = ?;"] {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+            sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+            let done = sqlite3_step(stmt) == SQLITE_DONE
+            sqlite3_finalize(stmt)
+            if !done { return false }
+        }
+        DebugLogger.shared.log("[Training] 会话无成交，不保留记录 id=\(id)")
+        return true
+    }
+
+    /// 启动清理历史遗留的 0 成交会话（连同其条件单/预警）
+    private func _purgeEmptySessionsLocked() {
+        guard let handle = db else { return }
+        let idsSQL = "SELECT id FROM train_session s"
+            + " WHERE NOT EXISTS (SELECT 1 FROM train_trade t WHERE t.session_id = s.id);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, idsSQL, -1, &stmt, nil) == SQLITE_OK else { return }
+        var ids: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 0) { ids.append(String(cString: c)) }
+        }
+        sqlite3_finalize(stmt)
+        guard !ids.isEmpty else { return }
+        guard sqlite3_exec(handle, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK else { return }
+        var success = true
+        for id in ids {
+            for sql in ["DELETE FROM train_trade WHERE session_id = ?;",
+                        "DELETE FROM train_cond WHERE session_id = ?;",
+                        "DELETE FROM train_alert WHERE session_id = ?;",
+                        "DELETE FROM train_session WHERE id = ?;"] {
+                var del: OpaquePointer?
+                guard sqlite3_prepare_v2(handle, sql, -1, &del, nil) == SQLITE_OK else { success = false; break }
+                sqlite3_bind_text(del, 1, id, -1, SQLITE_TRANSIENT)
+                if sqlite3_step(del) != SQLITE_DONE { success = false }
+                sqlite3_finalize(del)
+                if !success { break }
+            }
+            if !success { break }
+        }
+        if success {
+            sqlite3_exec(handle, "COMMIT;", nil, nil, nil)
+            DebugLogger.shared.log("[Training] 启动清理 0 成交训练记录 \(ids.count) 条")
+        } else {
+            sqlite3_exec(handle, "ROLLBACK;", nil, nil, nil)
+        }
+    }
+
+    /// 批量删除会话（多选删除）：单事务删除所选会话及其成交/条件单/预警
+    func deleteSessions(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let ok = queue.sync { () -> Bool in
+            guard _ensureWritableOpenLocked(), let handle = db else { return false }
+            guard sqlite3_exec(handle, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK else { return false }
+            var success = true
+            for id in ids {
+                for sql in ["DELETE FROM train_trade WHERE session_id = ?;",
+                            "DELETE FROM train_cond WHERE session_id = ?;",
+                            "DELETE FROM train_alert WHERE session_id = ?;",
+                            "DELETE FROM train_session WHERE id = ?;"] {
+                    var statement: OpaquePointer?
+                    guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
+                        success = false
+                        break
+                    }
+                    sqlite3_bind_text(statement, 1, id, -1, SQLITE_TRANSIENT)
+                    if sqlite3_step(statement) != SQLITE_DONE { success = false }
+                    sqlite3_finalize(statement)
+                    if !success { break }
+                }
+                if !success { break }
+            }
+            if success {
+                sqlite3_exec(handle, "COMMIT;", nil, nil, nil)
+            } else {
+                DebugLogger.shared.log("[Training] 批量删除会话失败：\(String(cString: sqlite3_errmsg(handle)))")
+                sqlite3_exec(handle, "ROLLBACK;", nil, nil, nil)
+            }
+            return success
         }
         if ok { refresh() }
     }
@@ -647,7 +764,9 @@ final class TrainingStore: ObservableObject {
             + "   ELSE -t.fee END), 0) FROM train_trade t WHERE t.session_id = s.id),"
             + " (SELECT COUNT(*) FROM train_cond c WHERE c.session_id = s.id),"
             + " (SELECT COUNT(*) FROM train_alert a WHERE a.session_id = s.id)"
-            + " FROM train_session s ORDER BY s.created_at DESC;"
+            + " FROM train_session s"
+            + " WHERE EXISTS (SELECT 1 FROM train_trade t0 WHERE t0.session_id = s.id)"
+            + " ORDER BY s.created_at DESC;"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }

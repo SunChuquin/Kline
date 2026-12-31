@@ -31,6 +31,12 @@ struct TrainingRecordListView: View {
     @State private var deleteTarget: TrainSessionRecord? = nil
     /// 「清空全部」二次确认
     @State private var showClearConfirm = false
+    /// 多选模式（支持勾选多条记录批量删除）
+    @State private var isSelecting = false
+    /// 多选模式下已勾选的会话 id
+    @State private var selectedSessionIDs: Set<String> = []
+    /// 批量删除二次确认
+    @State private var showBatchDeleteConfirm = false
 
     // 显式 init：本视图含 private 存储属性（与同目录 AlertRecordView 同惯例）
     init(onClose: @escaping () -> Void) {
@@ -62,6 +68,41 @@ struct TrainingRecordListView: View {
             Button("清空全部", role: .destructive) { store.deleteAll() }
             Button("取消", role: .cancel) { }
         }
+        .confirmationDialog("删除选中的 \(selectedSessionIDs.count) 条训练记录？",
+                            isPresented: $showBatchDeleteConfirm,
+                            titleVisibility: .visible) {
+            Button("删除所选", role: .destructive) {
+                store.deleteSessions(ids: Array(selectedSessionIDs))
+                selectedSessionIDs.removeAll()
+                withAnimation(.easeInOut(duration: 0.18)) { isSelecting = false }
+            }
+            Button("取消", role: .cancel) { }
+        }
+        .onChange(of: store.sessions.map(\.id)) { ids in
+            // 记录被删/刷新后同步勾选集，避免残留已不存在的 id 或空列表仍停在多选态
+            selectedSessionIDs.formIntersection(Set(ids))
+            if ids.isEmpty && isSelecting { isSelecting = false }
+        }
+        .onChange(of: detailSessionID) { id in
+            if id != nil && isSelecting { exitSelecting() }
+        }
+    }
+
+    private var isAllSelected: Bool {
+        !store.sessions.isEmpty && selectedSessionIDs.count == store.sessions.count
+    }
+
+    private func exitSelecting() {
+        isSelecting = false
+        selectedSessionIDs.removeAll()
+    }
+
+    private func toggleSelection(_ id: String) {
+        if selectedSessionIDs.contains(id) {
+            selectedSessionIDs.remove(id)
+        } else {
+            selectedSessionIDs.insert(id)
+        }
     }
 
     /// 「删除单条」二次确认的显隐桥接（目标置 nil 即关闭）
@@ -79,39 +120,118 @@ struct TrainingRecordListView: View {
                 emptyState
             } else {
                 sessionList
+                if isSelecting { selectionBottomBar }
             }
         }
     }
 
     private var listNavBar: some View {
         HStack(spacing: 8) {
-            ToolbarIconButton(icon: "chevron.left",
-                              label: "返回",
-                              accessibilityIdentifier: "trainingRecord.back") {
-                onClose()
+            if isSelecting {
+                Button("取消") {
+                    withAnimation(.easeInOut(duration: 0.18)) { exitSelecting() }
+                }
+                .font(.system(size: 14))
+                .foregroundColor(AppColors.accent)
+                .frame(height: 44)
+                .accessibilityIdentifier("trainingRecord.selectCancel")
+            } else {
+                ToolbarIconButton(icon: "chevron.left",
+                                  label: "返回",
+                                  accessibilityIdentifier: "trainingRecord.back") {
+                    onClose()
+                }
             }
 
             Spacer(minLength: 8)
 
-            // 清空：列表为空时置灰（避免无反应点击）
-            ToolbarIconButton(icon: "trash",
-                              label: "清空",
-                              style: .destructive,
-                              accessibilityIdentifier: "trainingRecord.clearAll") {
-                showClearConfirm = true
+            if isSelecting {
+                Button(isAllSelected ? "取消全选" : "全选") {
+                    if isAllSelected {
+                        selectedSessionIDs.removeAll()
+                    } else {
+                        selectedSessionIDs = Set(store.sessions.map(\.id))
+                    }
+                }
+                .font(.system(size: 14))
+                .foregroundColor(AppColors.accent)
+                .frame(height: 44)
+                .accessibilityIdentifier("trainingRecord.selectAll")
+            } else {
+                Button("选择") {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isSelecting = true
+                        selectedSessionIDs.removeAll()
+                    }
+                }
+                .font(.system(size: 14))
+                .foregroundColor(store.sessions.isEmpty ? AppColors.textTertiary : AppColors.accent)
+                .frame(height: 44)
+                .disabled(store.sessions.isEmpty)
+                .accessibilityIdentifier("trainingRecord.select")
+
+                // 清空：列表为空时置灰（避免无反应点击）
+                ToolbarIconButton(icon: "trash",
+                                  label: "清空",
+                                  style: .destructive,
+                                  accessibilityIdentifier: "trainingRecord.clearAll") {
+                    showClearConfirm = true
+                }
+                .disabled(store.sessions.isEmpty)
             }
-            .disabled(store.sessions.isEmpty)
         }
         .padding(.horizontal, 16)
         .frame(height: 44)
         .frame(maxWidth: .infinity)
         .overlay {
-            Text("训练记录")
+            Text(isSelecting ? "已选 \(selectedSessionIDs.count) 条" : "训练记录")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(AppColors.textPrimary)
+                .allowsHitTesting(false)
         }
         .background(AppColors.pageBackground)
         .overlay(alignment: .bottom) {
+            Rectangle().fill(AppColors.separator).frame(height: 0.5)
+        }
+    }
+
+    /// 多选模式底部操作条：全选 / 删除所选
+    private var selectionBottomBar: some View {
+        HStack(spacing: 12) {
+            Button(isAllSelected ? "取消全选" : "全选") {
+                if isAllSelected {
+                    selectedSessionIDs.removeAll()
+                } else {
+                    selectedSessionIDs = Set(store.sessions.map(\.id))
+                }
+            }
+            .font(.system(size: 14))
+            .foregroundColor(AppColors.accent)
+            .frame(height: 40)
+
+            Spacer()
+
+            Button {
+                showBatchDeleteConfirm = true
+            } label: {
+                Text("删除所选（\(selectedSessionIDs.count)）")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(selectedSessionIDs.isEmpty ? AppColors.textTertiary : Color.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 38)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(selectedSessionIDs.isEmpty ? AppColors.cardHoverBackground : Color.red)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedSessionIDs.isEmpty)
+            .accessibilityIdentifier("trainingRecord.deleteSelected")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(AppColors.pageBackground)
+        .overlay(alignment: .top) {
             Rectangle().fill(AppColors.separator).frame(height: 0.5)
         }
     }
@@ -131,7 +251,14 @@ struct TrainingRecordListView: View {
 
     /// 单条会话：名称代码+标签 / 起止·状态·创建时间 / 买卖笔数·胜率·条件单·预警 / 盈亏·手续费·成交额 + 进入·删除
     private func sessionRow(_ session: TrainSessionRecord, index: Int) -> some View {
-        HStack(spacing: 8) {
+        let isSelected = selectedSessionIDs.contains(session.id)
+        return HStack(spacing: 8) {
+            if isSelecting {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20))
+                    .foregroundColor(isSelected ? AppColors.accent : AppColors.textTertiary)
+                    .frame(width: 28, height: 44)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Text(session.name)
@@ -171,13 +298,21 @@ struct TrainingRecordListView: View {
 
             Spacer(minLength: 4)
 
-            detailButton(session, index: index)
-            deleteButton(session, index: index)
+            if !isSelecting {
+                detailButton(session, index: index)
+                deleteButton(session, index: index)
+            }
         }
         .padding(.leading, 12)
+        .padding(.trailing, isSelecting ? 12 : 0)
         .frame(height: 96)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelecting && isSelected ? AppColors.selectedBackground.opacity(0.6) : Color.clear)
         .contentShape(Rectangle())
+        .onTapGesture {
+            guard isSelecting else { return }
+            withAnimation(.easeInOut(duration: 0.12)) { toggleSelection(session.id) }
+        }
     }
 
     /// 小标签胶囊（双盲 / 账户 / 交易模式）

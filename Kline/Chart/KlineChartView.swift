@@ -687,13 +687,14 @@ struct KlineChartView: View {
             .gesture(chartDragGesture(width: width, candleSpacing: candleSpacing, mainTop: mainTop, mainBottom: mainBottom,
                                       s1Top: s1Top, s1Bottom: s1Bottom, s2Top: s2Top, s2Bottom: s2Bottom,
                                       s3Top: s3Top, s3Bottom: s3Bottom))
-            // 训练态不挂副图轻点手势（含手动手势识别开销），避免副图点击信号影响训练态交互
+            // 副图轻点手势：训练态的禁用放在 `subAreaTapGesture` 内部（`!isTrainingMode` 守卫）。
+            // ⚠️ 不能用 `including: isTrainingMode ? .none : .all`：GestureMask.none 会连同
+            // 同层已挂的 chartDragGesture 一起屏蔽，导致训练态十字光标点击与主图左右平移全部无响应。
             .simultaneousGesture(subAreaTapGesture(
                 chartOriginY: geometry.frame(in: .named(KlineCardSwitchController.coordinateName)).minY,
                 s1Top: s1Top, s1Bottom: s1Bottom,
                 s2Top: s2Top, s2Bottom: s2Bottom,
-                s3Top: s3Top, s3Bottom: s3Bottom),
-                including: isTrainingMode ? GestureMask.none : .all)
+                s3Top: s3Top, s3Bottom: s3Bottom))
             .overlay {
                 // 本层全部是纯装饰覆盖（范围框蓝轴/底纹、十字光标横竖线与标签、联动第二光标），
                 // 不含任何可点击控件；整体禁用命中测试，避免大面积 Rectangle（尤其范围框底纹）
