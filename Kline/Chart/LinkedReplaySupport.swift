@@ -519,6 +519,12 @@ extension KlineChartView {
 
     // MARK: - 训练态「形成中大周期K线」（与联动复盘同一套单点合成机制，**不重载数据**）
 
+    /// 是否按本图周期步进的单周期双盲：训练日落在完整周期 K 线上，右缘不是「形成中」形态，
+    /// 因此跳过合成 K 线与 as-of 单点重算（与周线双盲同一条纯内存 + Canvas 路径）
+    var isPeriodSteppedTraining: Bool {
+        isTrainingMode && trainingStepPeriod != nil && trainingStepPeriod == period
+    }
+
     /// 训练日所在的本周期 K 线全局索引（= 右缘上界；非训练态 / 训练日早于本周期第一根 → nil）
     var trainingFormingIndex: Int? { trainingMaxDate == nil ? nil : trainingEndIndex }
 
@@ -530,7 +536,7 @@ extension KlineChartView {
     /// 否则首帧异步缓存未就绪时，本函数返回 nil → 该格先画库内那根完整大周期K线（含训练日之后的数据），
     /// 表现为"先闪一根未来数据、过一会才变成训练日聚合"（用户实证）。非训练标的（多图里别的标的）才回退异步缓存。
     var trainingFormingBar: KlineItem? {
-        guard let maxDate = trainingMaxDate, period != .weekly,
+        guard let maxDate = trainingMaxDate, period != .weekly, !isPeriodSteppedTraining,
               let idx = trainingEndIndex, idx >= 0, idx < sortedData.count,
               let meta = linkedMetaID ?? metaId else { return nil }
         let target = sortedData[idx]
@@ -551,7 +557,8 @@ extension KlineChartView {
     /// 确保形成中K线所需的（本标的, 周线）数据已发起加载（命中缓存 / 已在途 → 零开销）。
     /// 在图表 onAppear 与训练日推进两个入口调用；数据到达后由 linkSourceCache.revision 驱动重绘。
     func ensureTrainingSourceBars() {
-        guard trainingMaxDate != nil, period != .weekly, let meta = linkedMetaID ?? metaId else { return }
+        guard trainingMaxDate != nil, period != .weekly, !isPeriodSteppedTraining,
+              let meta = linkedMetaID ?? metaId else { return }
         linkSourceCache.request(metaID: meta, period: .weekly)
     }
 
@@ -574,7 +581,7 @@ extension KlineChartView {
 
     /// 按给定训练日构造训练态 as-of 触发（供当前触发与「未来 N 步」预取共用同一口径）
     func trainingAsOfTrigger(forTrainingDate date: Int, fingerprint: String) -> AsOfTrigger? {
-        guard isTrainingMode, period != .weekly,
+        guard isTrainingMode, period != .weekly, !isPeriodSteppedTraining,
               let meta = linkedMetaID ?? metaId,
               let idx = containingIndex(to: date), idx >= 0, idx < sortedData.count else { return nil }
         let target = sortedData[idx]
@@ -722,7 +729,7 @@ extension KlineChartView {
     /// 训练态后续训练日 as-of 预取：按周线训练日预取当前之后的若干步（默认 10 步），
     /// 结果写入 AsOfValueCache；用户点进该区间时 scheduleAsOf 直接命中缓存，无需现算。
     func refreshTrainingAsOfPrefetch() {
-        guard isTrainingMode, period != .weekly, asOfTrigger == nil,
+        guard isTrainingMode, period != .weekly, !isPeriodSteppedTraining, asOfTrigger == nil,
               let currentDate = trainingMaxDate, !sortedData.isEmpty else {
             asOfModel.prefetchQueue = []
             asOfModel.prefetchAllowed = false
@@ -746,7 +753,7 @@ extension KlineChartView {
 
     /// 预取门控：训练态全历史指标已算完（不抢启动波次/初始求值），且当前无交互 as-of 求值在途
     func pumpTrainingAsOfPrefetch() {
-        let ready = isTrainingMode && asOfTrigger == nil && !sortedData.isEmpty
+        let ready = isTrainingMode && !isPeriodSteppedTraining && asOfTrigger == nil && !sortedData.isEmpty
             && computation.bgCoverageEnd >= sortedData.count - 1
         asOfModel.prefetchAllowed = ready
         asOfModel.pumpPrefetch()

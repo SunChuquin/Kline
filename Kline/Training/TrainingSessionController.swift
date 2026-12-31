@@ -339,7 +339,12 @@ final class TrainingSessionController: ObservableObject {
         guard let last = sorted.last else { return false }                 // 无行情 → 不改变状态
 
         // 起始日吸附到「date <= startDate 的最后一根」；不存在则取第一根
-        let anchor = sorted.last(where: { $0.date <= startDate })?.date ?? sorted[0].date
+        var anchor = sorted.last(where: { $0.date <= startDate })?.date ?? sorted[0].date
+        // 月线/季线单图双盲按对应周期推进：起始日吸附到该周期最后一根周线，
+        // 使首帧就是一根完整的周期 K 线（之后每次点击直接跨到下一周期，无形成中/as-of 重算）
+        if blind, let p = blindPeriod, p == .monthly || p == .quarterly {
+            anchor = Self.periodAlignedAnchor(anchor: anchor, period: p, bars: sorted, latest: last.date)
+        }
 
         bars = sorted
         // 先写双盲模式/周期再发布 meta：避免根视图生成训练页首帧时拿到旧模式，闪一下错误布局
@@ -377,13 +382,20 @@ final class TrainingSessionController: ObservableObject {
         return true
     }
 
-    /// 推进一根 K 线；推进后先结算下一根委托（仅对新一根有效），再结算条件单 / 预警，最后判是否到最新一根。
+    /// 推进一个训练步：联动/周线双盲每次推进一根周线；月线/季线单图双盲按对应周期推进一根 K 线
+    /// （直接跨到下一周期的最后一根周线，右缘是完整周期 K 线，无需形成中合成与 as-of 重算）。
+    /// 推进后先结算下一根委托（仅对新一步有效），再结算条件单 / 预警，最后判是否到最新一根。
     /// 下一根委托的成交日 = 推进后的新一根日期（永远等于「当前根」，不会出现未来日期的成交）
     func advanceOneBar() async {
         guard isActive, !isFinished else { return }
         guard let i = bars.firstIndex(where: { $0.date == trainingDate }) else { return }
-        let next = i + 1
-        guard next < bars.count else { return }
+        let next: Int?
+        if let p = blindPeriod, p == .monthly || p == .quarterly {
+            next = nextPeriodLastWeeklyIndex(after: i, period: p)
+        } else {
+            next = i + 1 < bars.count ? i + 1 : nil
+        }
+        guard let next, next > i else { return }
         trainingDate = bars[next].date
         // 进入新训练日：T+1 标的上一根买入的份额当根解锁
         lockedQtyValue = 0
@@ -396,6 +408,38 @@ final class TrainingSessionController: ObservableObject {
             TrainingStore.shared.finishSession(id: sessionID, endDate: latestDate)
             isFinished = true
         }
+    }
+
+    /// 月/季单图双盲起始日对齐：取起始日期所属周期的最后一根周线；
+    /// 若落在最后一个周期（继续推进无下一根周期 K 线），回退到上一个有数据的周期的最后一根周线。
+    private static func periodAlignedAnchor(anchor: Int, period: KlinePeriod,
+                                            bars: [KlineItem], latest: Int) -> Int {
+        let latestStart = KlinePeriod.periodDateRange(period, date: latest).0
+        let anchorStart = KlinePeriod.periodDateRange(period, date: anchor).0
+        if anchorStart >= latestStart {
+            return bars.last(where: { KlinePeriod.periodDateRange(period, date: $0.date).0 < latestStart })?.date ?? anchor
+        }
+        return bars.last(where: { KlinePeriod.periodDateRange(period, date: $0.date).0 == anchorStart })?.date ?? anchor
+    }
+
+    /// 下一月/季度周期的最后一根周线下标（跳过该周期内其它周线；若之后无周期则 nil）
+    private func nextPeriodLastWeeklyIndex(after i: Int, period: KlinePeriod) -> Int? {
+        guard i >= 0, i < bars.count else { return nil }
+        let curStart = KlinePeriod.periodDateRange(period, date: bars[i].date).0
+        var j = i + 1
+        while j < bars.count {
+            let start = KlinePeriod.periodDateRange(period, date: bars[j].date).0
+            if start > curStart {
+                var k = j
+                while k + 1 < bars.count,
+                      KlinePeriod.periodDateRange(period, date: bars[k + 1].date).0 == start {
+                    k += 1
+                }
+                return k
+            }
+            j += 1
+        }
+        return nil
     }
 
     /// 结算下一根委托队列（仅对刚推进到的新一根有效）：

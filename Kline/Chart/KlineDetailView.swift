@@ -2383,6 +2383,7 @@ struct KlineDetailView: View {
                               mainLegendPortal: mainLegendPortal,
                               cardSwitch: cardSwitch,
                               cardSwitchPageWidth: pageWidth,
+                              trainingStepPeriod: blindFixedPeriod,
                               onContentReady: { ready in reportChartContentReady("single", ready) })
                 }
             }
@@ -2790,6 +2791,7 @@ struct KlineDetailView: View {
                            mainLegendPortal: MainLegendPortal? = nil,
                            cardSwitch: KlineCardSwitchController? = nil,
                            cardSwitchPageWidth: CGFloat = 0,
+                           trainingStepPeriod: KlinePeriod? = nil,
                            onContentReady: ((Bool) -> Void)? = nil) -> some View {
         KlineChartView(series: series, chartStyle: $config.chartStyle, displaySettings: $config.displaySettings,
                        showCustomEditor: $showCustomEditor, showSystemEditor: $showSystemEditor,
@@ -2810,6 +2812,8 @@ struct KlineDetailView: View {
                        trainingSignalMarks: trainingActive ? trainer.signalMarks : [:],
                        // 训练态主图：训练起始日竖轴 + 顶部「起始 YYYYMMDD」标签（nil = 非训练态）
                        trainingStartDate: trainingActive ? trainer.startDate : nil,
+                       // 周/月/季单图双盲：训练日按该周期步进，右缘为完整周期 K 线，跳过形成中合成与 as-of 重算
+                       trainingStepPeriod: trainingStepPeriod,
                        // 行情页所选账户买卖点（模拟成交 + 交割单）
                        tradeSignals: tradeSignals(for: metaID ?? item.id),
                        cardSwitch: cardSwitch,

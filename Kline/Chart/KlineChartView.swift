@@ -66,6 +66,9 @@ struct KlineChartView: View {
     /// 训练起始日（YYYYMMDD；nil = 非训练态）：主图上画一条固定虚线竖轴 + 顶部日期标签，
     /// 标出本次训练区间的左端（右端即图表右缘的训练当前日），周/月等周期会聚合到包含该日的那根 K 线
     let trainingStartDate: Int?
+    /// 单周期双盲的步进周期（周/月/季）：非 nil 且等于本图 period 时，训练日按该周期推进完整 K 线，
+    /// 右缘那根已是完整周期 K 线 → 不需要「形成中大周期 K 线」与 as-of 单点重算（性能对齐周线双盲）
+    let trainingStepPeriod: KlinePeriod?
     /// 行情页所选账户的买卖点信号（key = 成交日 YYYYMMDD）：B 买 / S 卖，主图按当前周期聚合绘制；
     /// 「不看账户」时为空
     let tradeSignals: [Int: SimTradeSignal]
@@ -225,6 +228,7 @@ struct KlineChartView: View {
          trainingMaxDate: Int? = nil,
          trainingSignalMarks: [Int: TrainSignalMark] = [:],
          trainingStartDate: Int? = nil,
+         trainingStepPeriod: KlinePeriod? = nil,
          tradeSignals: [Int: SimTradeSignal] = [:],
          cardSwitch: KlineCardSwitchController? = nil,
          cardSwitchPageWidth: CGFloat = 0,
@@ -262,6 +266,7 @@ struct KlineChartView: View {
         self.trainingMaxDate = trainingMaxDate
         self.trainingSignalMarks = trainingSignalMarks
         self.trainingStartDate = trainingStartDate
+        self.trainingStepPeriod = trainingStepPeriod
         self.tradeSignals = tradeSignals
         self.cardSwitch = cardSwitch
         self.cardSwitchPageWidth = cardSwitchPageWidth
