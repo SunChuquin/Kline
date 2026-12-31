@@ -17,6 +17,28 @@ enum TrainSessionStatus: String {
     var title: String { self == .running ? "进行中" : "已完成" }
 }
 
+/// 训练会话的派生统计（由 train_trade / train_cond / train_alert 聚合，不单独存列）
+struct TrainSessionStats: Equatable {
+    var buyCount: Int = 0
+    var sellCount: Int = 0
+    /// 盈利的卖出笔数（pnl > 0）
+    var winSellCount: Int = 0
+    /// 触发来源为条件单的成交笔数
+    var condTradeCount: Int = 0
+    var totalFee: Double = 0
+    var totalAmount: Double = 0
+    /// 已实现盈亏 = 卖出 pnl 之和 − 买入手续费之和（与训练面板/顶栏「盈」同口径）
+    var realizedPnl: Double = 0
+    var condOrderCount: Int = 0
+    var alertCount: Int = 0
+
+    /// 卖出胜率（无卖出成交时 nil）
+    var winRate: Double? {
+        guard sellCount > 0 else { return nil }
+        return Double(winSellCount) / Double(sellCount)
+    }
+}
+
 /// 训练会话记录（一次训练 = 一条）
 struct TrainSessionRecord: Identifiable, Equatable {
     var id: String            // UUID 字符串（sqlite TEXT 主键）
@@ -29,6 +51,12 @@ struct TrainSessionRecord: Identifiable, Equatable {
     var status: TrainSessionStatus
     var createdAt: Date
     var updatedAt: Date
+    // 以下为新建会话时记录、旧会话可能为 nil/default 的元信息
+    var accountType: String? = nil    // TrainAccountType.rawValue
+    var capital: Double? = nil        // 金额账户本金（百分比账户为 nil）
+    var tradeMode: String? = nil      // TrainTradeMode.rawValue
+    var isBlind: Bool = false         // 是否双盲训练
+    var stats: TrainSessionStats = TrainSessionStats()
 
     /// 20260512 → "2026-05-12"；nil → "—"
     static func dateText(_ v: Int?) -> String {
@@ -40,6 +68,16 @@ struct TrainSessionRecord: Identifiable, Equatable {
 
     var startDateText: String { Self.dateText(startDate) }
     var endDateText: String { Self.dateText(endDate) }
+
+    /// 账户类型展示名（旧记录未保存时 nil）
+    var accountTypeText: String? {
+        accountType.flatMap { TrainAccountType(rawValue: $0)?.title }
+    }
+
+    /// 交易模式展示名（旧记录未保存时 nil）
+    var tradeModeText: String? {
+        tradeMode.flatMap { TrainTradeMode(rawValue: $0)?.title }
+    }
 }
 
 /// 训练成交的触发来源（落训练库，管理页与记录页可见）

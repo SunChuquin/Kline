@@ -12,6 +12,13 @@
 
 import SwiftUI
 
+/// 训练记录页共用时间格式：yyyy-MM-dd HH:mm
+private let trainingRecordDateFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+    return formatter
+}()
+
 struct TrainingRecordListView: View {
     /// 关闭回调（由呈现方置 nil）
     let onClose: () -> Void
@@ -24,13 +31,6 @@ struct TrainingRecordListView: View {
     @State private var deleteTarget: TrainSessionRecord? = nil
     /// 「清空全部」二次确认
     @State private var showClearConfirm = false
-
-    /// 创建时间格式：yyyy-MM-dd HH:mm
-    private static let createdFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter
-    }()
 
     // 显式 init：本视图含 private 存储属性（与同目录 AlertRecordView 同惯例）
     init(onClose: @escaping () -> Void) {
@@ -129,45 +129,104 @@ struct TrainingRecordListView: View {
         }
     }
 
-    /// 单条会话：名称代码 / 起止·笔数·状态 / 创建时间 + 进入·删除（行高固定 78）
+    /// 单条会话：名称代码+标签 / 起止·状态·创建时间 / 买卖笔数·胜率·条件单·预警 / 盈亏·手续费·成交额 + 进入·删除
     private func sessionRow(_ session: TrainSessionRecord, index: Int) -> some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Text(session.name)
-                        .font(.system(size: 15))
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundColor(AppColors.textPrimary)
                         .lineLimit(1)
                     Text(session.code)
                         .font(.system(size: 12))
                         .foregroundColor(AppColors.textSecondary)
                         .lineLimit(1)
+                    if session.isBlind {
+                        tag("双盲", color: AppColors.accent)
+                    }
+                    if let account = session.accountTypeText {
+                        let accountTag = account == TrainAccountType.fixedAmount.title
+                            ? "金额 \(session.capital.map { SimFormat.amount0($0) } ?? "—")"
+                            : account
+                        tag(accountTag, color: AppColors.textSecondary)
+                    }
+                    if let mode = session.tradeModeText {
+                        tag(mode, color: AppColors.textSecondary)
+                    }
+                    Spacer(minLength: 0)
                 }
                 Text(subline(session))
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
-                Text(Self.createdFormatter.string(from: session.createdAt))
-                    .font(.system(size: 11))
-                    .foregroundColor(AppColors.textTertiary)
+                    .minimumScaleFactor(0.75)
+                Text(statsLine(session))
+                    .font(.system(size: 11.5))
+                    .foregroundColor(AppColors.textSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                pnlLine(session)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
             detailButton(session, index: index)
             deleteButton(session, index: index)
         }
         .padding(.leading, 12)
-        .frame(height: 78)
+        .frame(height: 96)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    /// 副行：起止日期（未结束显示「进行中」）· 交易笔数 · 状态
+    /// 小标签胶囊（双盲 / 账户 / 交易模式）
+    private func tag(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(color.opacity(0.12)))
+            .lineLimit(1)
+    }
+
+    /// 副行：起止日期（未结束显示「进行中」）· 状态 · 创建时间
     private func subline(_ session: TrainSessionRecord) -> String {
         let endText = session.endDate == nil ? "进行中" : session.endDateText
-        return "起始 \(session.startDateText) ~ \(endText) · 交易 \(session.tradeCount) 笔 · \(session.status.title)"
+        return "起始 \(session.startDateText) ~ \(endText) · \(session.status.title)"
+            + " · 创建 \(trainingRecordDateFormatter.string(from: session.createdAt))"
+    }
+
+    /// 统计行：买卖笔数 · 胜率 · 条件单/预警数 · 条件单触发笔数
+    private func statsLine(_ session: TrainSessionRecord) -> String {
+        let s = session.stats
+        let win = s.winRate.map { String(format: "%.0f%%", $0 * 100) } ?? "—"
+        return "交易 \(session.tradeCount) 笔（买 \(s.buyCount) / 卖 \(s.sellCount)）"
+            + " · 胜率 \(win) · 条件单 \(s.condOrderCount) · 预警 \(s.alertCount)"
+            + " · 条件触发 \(s.condTradeCount) 笔"
+    }
+
+    /// 盈亏行：已实现盈亏（红涨绿跌）· 手续费合计 · 成交额合计
+    private func pnlLine(_ session: TrainSessionRecord) -> some View {
+        let s = session.stats
+        let pnlColor: Color = s.realizedPnl > 0 ? AppColors.marketUp
+            : (s.realizedPnl < 0 ? AppColors.marketDown : AppColors.textSecondary)
+        return HStack(spacing: 4) {
+            Text("已实现")
+                .font(.system(size: 11.5))
+                .foregroundColor(AppColors.textSecondary)
+            Text(SimFormat.signed(s.realizedPnl))
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundColor(pnlColor)
+            Text("· 手续费 \(SimFormat.amount(s.totalFee)) · 成交额 \(SimFormat.amount(s.totalAmount))")
+                .font(.system(size: 11.5))
+                .foregroundColor(AppColors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
     }
 
     /// 进入交易明细（命中区 44×44）
@@ -230,6 +289,8 @@ private struct TrainingTradeDetailView: View {
     @State private var trades: [TrainTradeRecord] = []
     @State private var conditions: [TrainCondRecord] = []
     @State private var alerts: [TrainAlertRecord] = []
+    /// 逐笔成交后的持仓快照（qty / 持仓均价），按 trade.id 索引；由 trades 顺序回放得出
+    @State private var holdingAfter: [String: (qty: Int, avgCost: Double)] = [:]
     @State private var tab: DetailTab = .trades
     /// A5-3：条件单文案投影
     @ObservedObject private var projection = SimRulesProjection.shared
@@ -255,6 +316,8 @@ private struct TrainingTradeDetailView: View {
         static let date: CGFloat = 92
         static let price: CGFloat = 84
         static let qty: CGFloat = 64
+        static let holding: CGFloat = 64
+        static let avgCost: CGFloat = 84
         static let amount: CGFloat = 96
         static let fee: CGFloat = 72
         static let pnl: CGFloat = 88
@@ -342,19 +405,78 @@ private struct TrainingTradeDetailView: View {
         }
     }
 
-    // MARK: 会话摘要行
+    // MARK: 会话摘要卡（标的/状态 + 训练配置 + 统计指标）
 
     private var summaryRow: some View {
         let endText = session.endDate == nil ? "进行中" : session.endDateText
-        return Text("\(session.name) \(session.code) · 起始 \(session.startDateText) ~ \(endText) · 共 \(session.tradeCount) 笔 · \(session.status.title)")
-            .font(.system(size: 12))
-            .foregroundColor(AppColors.textSecondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .padding(.horizontal, 16)
-            .frame(height: 34)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppColors.pageBackground)
+        let s = session.stats
+        let pnlColor: Color = s.realizedPnl > 0 ? AppColors.marketUp
+            : (s.realizedPnl < 0 ? AppColors.marketDown : AppColors.textSecondary)
+        let win = s.winRate.map { String(format: "%.0f%%", $0 * 100) } ?? "—"
+        var configParts: [String] = []
+        if let account = session.accountTypeText {
+            if account == TrainAccountType.fixedAmount.title, let cap = session.capital {
+                configParts.append("\(account) · 本金 \(SimFormat.amount(cap))")
+            } else {
+                configParts.append(account)
+            }
+        }
+        if let mode = session.tradeModeText { configParts.append(mode) }
+        if session.isBlind { configParts.append("双盲") }
+        let configText = configParts.isEmpty ? "训练配置未记录" : configParts.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(session.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(AppColors.textPrimary)
+                    .lineLimit(1)
+                Text(session.code)
+                    .font(.system(size: 11))
+                    .foregroundColor(AppColors.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Text(session.status.title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(session.status == .finished ? AppColors.textSecondary : AppColors.accent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(AppColors.cardHoverBackground))
+            }
+            Text("起始 \(session.startDateText) ~ \(endText) · \(configText) · 创建 \(trainingRecordDateFormatter.string(from: session.createdAt))")
+                .font(.system(size: 11))
+                .foregroundColor(AppColors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            HStack(spacing: 10) {
+                metricItem("成交", "\(session.tradeCount) 笔", color: AppColors.textPrimary)
+                metricItem("买/卖", "\(s.buyCount) / \(s.sellCount)", color: AppColors.textPrimary)
+                metricItem("胜率", win, color: AppColors.textPrimary)
+                metricItem("已实现", SimFormat.signed(s.realizedPnl), color: pnlColor)
+                metricItem("手续费", SimFormat.amount(s.totalFee), color: AppColors.textSecondary)
+            }
+            Text("成交额 \(SimFormat.amount(s.totalAmount)) · 条件单 \(s.condOrderCount)（触发成交 \(s.condTradeCount) 笔）· 预警 \(s.alertCount)")
+                .font(.system(size: 11))
+                .foregroundColor(AppColors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppColors.cardBackground)
+    }
+
+    private func metricItem(_ title: String, _ value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(.system(size: 9))
+                .foregroundColor(AppColors.textTertiary)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundColor(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
     }
 
     // MARK: 成交表（横向 ScrollView 承载表头 + 列）
@@ -381,6 +503,8 @@ private struct TrainingTradeDetailView: View {
             headerCell("成交日期", width: Col.date)
             headerCell("成交价", width: Col.price, alignment: .trailing)
             headerCell("数量", width: Col.qty, alignment: .trailing)
+            headerCell("持仓", width: Col.holding, alignment: .trailing)
+            headerCell("持仓均价", width: Col.avgCost, alignment: .trailing)
             headerCell("成交额", width: Col.amount, alignment: .trailing)
             headerCell("手续费", width: Col.fee, alignment: .trailing)
             headerCell("盈亏", width: Col.pnl, alignment: .trailing)
@@ -403,6 +527,10 @@ private struct TrainingTradeDetailView: View {
             cell(trade.tradeDateText, width: Col.date, color: AppColors.textSecondary, mono: true)
             cell(String(format: "%.2f", trade.price), width: Col.price, alignment: .trailing, mono: true)
             cell("\(trade.qty)", width: Col.qty, alignment: .trailing, mono: true)
+            let snapshot = holdingAfter[trade.id]
+            cell("\(snapshot?.qty ?? 0)", width: Col.holding, alignment: .trailing, mono: true)
+            cell(snapshot.map { String(format: "%.2f", $0.avgCost) } ?? "—",
+                 width: Col.avgCost, alignment: .trailing, color: AppColors.textSecondary, mono: true)
             cell(String(format: "%.2f", trade.amount), width: Col.amount, alignment: .trailing, mono: true)
             cell(String(format: "%.2f", trade.fee), width: Col.fee, alignment: .trailing,
                  color: AppColors.textSecondary, mono: true)
@@ -558,5 +686,26 @@ private struct TrainingTradeDetailView: View {
         trades = TrainingStore.shared.trades(sessionID: session.id)
         conditions = TrainingStore.shared.conditions(sessionID: session.id)
         alerts = TrainingStore.shared.alerts(sessionID: session.id)
+        holdingAfter = Self.holdingSnapshots(for: trades)
+    }
+
+    /// 按成交顺序回放持仓与均价，返回每笔成交后的持仓快照（key = trade.id）
+    private static func holdingSnapshots(for trades: [TrainTradeRecord])
+        -> [String: (qty: Int, avgCost: Double)] {
+        var qty = 0
+        var avgCost = 0.0
+        var out: [String: (qty: Int, avgCost: Double)] = [:]
+        for t in trades {
+            if t.direction == .buy {
+                let newQty = qty + t.qty
+                avgCost = newQty > 0 ? (Double(qty) * avgCost + t.price * Double(t.qty)) / Double(newQty) : 0
+                qty = newQty
+            } else {
+                qty = max(0, qty - t.qty)
+                if qty == 0 { avgCost = 0 }
+            }
+            out[t.id] = (qty, avgCost)
+        }
+        return out
     }
 }

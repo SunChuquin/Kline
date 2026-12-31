@@ -41,7 +41,9 @@ final class TrainingStore: ObservableObject {
           id TEXT PRIMARY KEY, meta_id INTEGER NOT NULL, code TEXT NOT NULL DEFAULT '',
           name TEXT NOT NULL DEFAULT '', start_date INTEGER NOT NULL, end_date INTEGER,
           trade_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'running',
-          created_at REAL NOT NULL, updated_at REAL NOT NULL);
+          created_at REAL NOT NULL, updated_at REAL NOT NULL,
+          account_type TEXT, capital REAL, trade_mode TEXT,
+          is_blind INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS train_trade (
           id TEXT PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL,
           direction TEXT NOT NULL DEFAULT 'buy', trade_date INTEGER NOT NULL,
@@ -182,14 +184,17 @@ final class TrainingStore: ObservableObject {
 
     /// 新建训练会话，返回会话 id（UUID 字符串）
     @discardableResult
-    func createSession(metaID: Int, code: String, name: String, startDate: Int) -> String {
+    func createSession(metaID: Int, code: String, name: String, startDate: Int,
+                       accountType: String? = nil, capital: Double? = nil,
+                       tradeMode: String? = nil, isBlind: Bool = false) -> String {
         let id = UUID().uuidString
         let now = Date()
         let ok = queue.sync { () -> Bool in
             guard _ensureWritableOpenLocked(), let handle = db else { return false }
             let sql = "INSERT INTO train_session"
-                + "(id, meta_id, code, name, start_date, end_date, trade_count, status, created_at, updated_at)"
-                + " VALUES(?,?,?,?,?,?,?,?,?,?);"
+                + "(id, meta_id, code, name, start_date, end_date, trade_count, status, created_at, updated_at,"
+                + " account_type, capital, trade_mode, is_blind)"
+                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?);"
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
                 DebugLogger.shared.log("[Training] 建会话准备失败：\(String(cString: sqlite3_errmsg(handle)))")
@@ -206,6 +211,22 @@ final class TrainingStore: ObservableObject {
             sqlite3_bind_text(statement, 8, TrainSessionStatus.running.rawValue, -1, SQLITE_TRANSIENT)
             sqlite3_bind_double(statement, 9, now.timeIntervalSince1970)
             sqlite3_bind_double(statement, 10, now.timeIntervalSince1970)
+            if let accountType {
+                sqlite3_bind_text(statement, 11, accountType, -1, SQLITE_TRANSIENT)
+            } else {
+                sqlite3_bind_null(statement, 11)
+            }
+            if let capital {
+                sqlite3_bind_double(statement, 12, capital)
+            } else {
+                sqlite3_bind_null(statement, 12)
+            }
+            if let tradeMode {
+                sqlite3_bind_text(statement, 13, tradeMode, -1, SQLITE_TRANSIENT)
+            } else {
+                sqlite3_bind_null(statement, 13)
+            }
+            sqlite3_bind_int64(statement, 14, isBlind ? 1 : 0)
             guard sqlite3_step(statement) == SQLITE_DONE else {
                 DebugLogger.shared.log("[Training] 建会话落库失败：\(String(cString: sqlite3_errmsg(handle)))")
                 return false
@@ -518,8 +539,8 @@ final class TrainingStore: ObservableObject {
             sqlite3_close(opened)
             return false
         }
-        // 旧库首开也要补列：CREATE TABLE IF NOT EXISTS 不会给已存在的 train_trade 加新列
-        guard _ensureTradeColumnsLocked(opened) else {
+        // 旧库首开也要补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加新列
+        guard _ensureTradeColumnsLocked(opened), _ensureSessionColumnsLocked(opened) else {
             sqlite3_close(opened)
             return false
         }
@@ -528,10 +549,10 @@ final class TrainingStore: ObservableObject {
         return true
     }
 
-    /// 已打开连接的幂等建表（补齐缺表 / 索引），并补齐旧库缺少的成交列
+    /// 已打开连接的幂等建表（补齐缺表 / 索引），并补齐旧库缺少的成交/会话列
     private func _ensureSchemaLocked(_ handle: OpaquePointer) -> Bool {
         guard sqlite3_exec(handle, Self.schemaSQL, nil, nil, nil) == SQLITE_OK else { return false }
-        return _ensureTradeColumnsLocked(handle)
+        return _ensureTradeColumnsLocked(handle) && _ensureSessionColumnsLocked(handle)
     }
 
     /// 旧库补列：trigger / cond_kind / mark 三列是后加的，CREATE TABLE IF NOT EXISTS 不会补，
@@ -546,6 +567,24 @@ final class TrainingStore: ObservableObject {
         for (name, sql) in additions where !existing.contains(name) {
             guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
                 DebugLogger.shared.log("[Training] 补列失败 \(name)：\(String(cString: sqlite3_errmsg(handle)))")
+                return false
+            }
+        }
+        return true
+    }
+
+    /// 旧库补列：训练账户 / 本金 / 交易模式 / 双盲标记四列是后加的（旧会话保持 NULL / 0）
+    private func _ensureSessionColumnsLocked(_ handle: OpaquePointer) -> Bool {
+        let existing = _columnNamesLocked(handle, table: "train_session")
+        let additions: [(String, String)] = [
+            ("account_type", "ALTER TABLE train_session ADD COLUMN account_type TEXT;"),
+            ("capital", "ALTER TABLE train_session ADD COLUMN capital REAL;"),
+            ("trade_mode", "ALTER TABLE train_session ADD COLUMN trade_mode TEXT;"),
+            ("is_blind", "ALTER TABLE train_session ADD COLUMN is_blind INTEGER NOT NULL DEFAULT 0;")
+        ]
+        for (name, sql) in additions where !existing.contains(name) {
+            guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
+                DebugLogger.shared.log("[Training] 会话补列失败 \(name)：\(String(cString: sqlite3_errmsg(handle)))")
                 return false
             }
         }
@@ -592,16 +631,38 @@ final class TrainingStore: ObservableObject {
         }
     }
 
-    /// 读全部会话（createdAt 倒序）
+    /// 读全部会话（createdAt 倒序），同时聚合每条会话的成交/条件单/预警统计
     private func _loadSessionsLocked() -> [TrainSessionRecord] {
         guard let handle = db else { return [] }
-        let sql = "SELECT id, meta_id, code, name, start_date, end_date, trade_count, status, created_at, updated_at"
-            + " FROM train_session ORDER BY created_at DESC;"
+        let sql = "SELECT s.id, s.meta_id, s.code, s.name, s.start_date, s.end_date, s.trade_count, s.status,"
+            + " s.created_at, s.updated_at, s.account_type, s.capital, s.trade_mode, s.is_blind,"
+            + " (SELECT COUNT(*) FROM train_trade t WHERE t.session_id = s.id AND t.direction = 'buy'),"
+            + " (SELECT COUNT(*) FROM train_trade t WHERE t.session_id = s.id AND t.direction = 'sell'),"
+            + " (SELECT COUNT(*) FROM train_trade t WHERE t.session_id = s.id AND t.direction = 'sell'"
+            + "   AND COALESCE(t.pnl, 0) > 0),"
+            + " (SELECT COUNT(*) FROM train_trade t WHERE t.session_id = s.id AND t.trigger = 'cond'),"
+            + " (SELECT COALESCE(SUM(t.fee), 0) FROM train_trade t WHERE t.session_id = s.id),"
+            + " (SELECT COALESCE(SUM(t.amount), 0) FROM train_trade t WHERE t.session_id = s.id),"
+            + " (SELECT COALESCE(SUM(CASE WHEN t.direction = 'sell' THEN COALESCE(t.pnl, 0)"
+            + "   ELSE -t.fee END), 0) FROM train_trade t WHERE t.session_id = s.id),"
+            + " (SELECT COUNT(*) FROM train_cond c WHERE c.session_id = s.id),"
+            + " (SELECT COUNT(*) FROM train_alert a WHERE a.session_id = s.id)"
+            + " FROM train_session s ORDER BY s.created_at DESC;"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
         var list: [TrainSessionRecord] = []
         while sqlite3_step(statement) == SQLITE_ROW {
+            let stats = TrainSessionStats(
+                buyCount: Int(sqlite3_column_int64(statement, 14)),
+                sellCount: Int(sqlite3_column_int64(statement, 15)),
+                winSellCount: Int(sqlite3_column_int64(statement, 16)),
+                condTradeCount: Int(sqlite3_column_int64(statement, 17)),
+                totalFee: sqlite3_column_double(statement, 18),
+                totalAmount: sqlite3_column_double(statement, 19),
+                realizedPnl: sqlite3_column_double(statement, 20),
+                condOrderCount: Int(sqlite3_column_int64(statement, 21)),
+                alertCount: Int(sqlite3_column_int64(statement, 22)))
             let record = TrainSessionRecord(
                 id: _text(statement, 0),
                 metaID: Int(sqlite3_column_int64(statement, 1)),
@@ -613,7 +674,13 @@ final class TrainingStore: ObservableObject {
                 tradeCount: Int(sqlite3_column_int64(statement, 6)),
                 status: TrainSessionStatus(rawValue: _text(statement, 7)) ?? .running,
                 createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 8)),
-                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 9)))
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 9)),
+                accountType: sqlite3_column_type(statement, 10) == SQLITE_NULL ? nil : _text(statement, 10),
+                capital: sqlite3_column_type(statement, 11) == SQLITE_NULL
+                    ? nil : sqlite3_column_double(statement, 11),
+                tradeMode: sqlite3_column_type(statement, 12) == SQLITE_NULL ? nil : _text(statement, 12),
+                isBlind: sqlite3_column_int64(statement, 13) != 0,
+                stats: stats)
             list.append(record)
         }
         return list

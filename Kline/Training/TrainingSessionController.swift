@@ -366,8 +366,12 @@ final class TrainingSessionController: ObservableObject {
         lockedQtyValue = 0
         realizedPnlValue = 0
         investedCostValue = 0
-        sessionID = TrainingStore.shared.createSession(metaID: meta.id, code: meta.code,
-                                                       name: meta.name, startDate: anchor)
+        sessionID = TrainingStore.shared.createSession(
+            metaID: meta.id, code: meta.code, name: meta.name, startDate: anchor,
+            accountType: accountType.rawValue,
+            capital: accountType == .fixedAmount ? initialCapital : nil,
+            tradeMode: tradeMode.rawValue,
+            isBlind: blind)
         // 训练页与非训练详情页一致：联动双盲沿用联动多图；周/月/季双盲由 KlineDetailView 按 blindPeriod 固定单图
         self.meta = meta
         // 起始日即最新日：一开始就到位，直接判定结束并落库
