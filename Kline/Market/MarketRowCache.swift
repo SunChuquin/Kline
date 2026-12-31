@@ -526,6 +526,11 @@ final class MarketRowCache: ObservableObject {
 
     // MARK: - ObservedObject 级别取值（SwiftUI 才会在 objectWillChange 后真正重算）
 
+    /// 某标的已加载的迷你走势收盘价序列（未加载时为空数组；配合 ensureSparklines 使用）
+    func recentCloses(for metaID: Int) -> [Double] {
+        rows[metaID]?.recentCloses ?? []
+    }
+
     /// 用 metaID 取某字段的文本值。必须通过 ObservedObject（rowCache）访问，
     /// 否则引用类型 MarketRow 的值变化不会让 SwiftUI 重算 Text（一直显示 "-"）。
     func textFor(_ metaID: Int, _ field: MarketField) -> String {

@@ -20,6 +20,15 @@ extension KlineChartView {
             .onChanged { value in
                 // 新触摸立即终止进行中的惯性滑动（含对齐归零）；未在惯性中时为空操作
                 cancelPanInertia()
+                // 图表选价模式：主图任意触摸/拖动都只移动十字光标选价，不平移不缩放
+                if isPricePicking {
+                    drag.isDragging = true
+                    drag.lastTouchX = value.location.x
+                    updatePricePicker(at: value.location, candleSpacing: candleSpacing,
+                                      mainTop: mainTop, mainBottom: mainBottom,
+                                      mainHeight: mainBottom - mainTop)
+                    return
+                }
                 // 本次横向位移增量（相对上一次记录的触摸 x），用于「光标撞到主图边缘后继续同向拖动 → 窗口反向滚动」
                 let cursorDx = value.location.x - drag.lastTouchX
                 guard !menuIsOpen else { return }
@@ -189,6 +198,21 @@ extension KlineChartView {
                 // 松开后 startPrefetch 会因 token 仍在（任务在跑）而直接跳过，不会重复启动
             }
             .onEnded { value in
+                // 图表选价模式：抬手保持选价十字光标显示，仅复位手势状态
+                if isPricePicking {
+                    drag.isDragging = false
+                    drag.cursorDragging = false
+                    drag.secondCursorDragging = false
+                    drag.dragMode = .none
+                    drag.lastPanWidth = 0
+                    drag.lastPanHeight = 0
+                    drag.twoFingerActive = false
+                    drag.beginLogged = false
+                    drag.needsRefreshAfterDrag = false
+                    linkUserDragging = false
+                    panOffset = 0
+                    return
+                }
                 // 训练态：起点落在副图的手势整体不处理（不切标、不放置光标、不做惯性/收尾）
                 if isTrainingMode {
                     let sy = value.startLocation.y
@@ -383,10 +407,67 @@ extension KlineChartView {
             }
     }
 
+    // MARK: - 图表选价模式（快捷交易面板委托价选价，复用既有十字光标）
+
+    /// 响应选价模式开关：进入时保存原看盘光标快照并把十字光标定位到初始委托价；
+    /// 退出时恢复原光标（原先无光标则清除），保证不影响普通看盘十字光标。
+    func handlePricePickerStateChange(_ picking: Bool, width: CGFloat, candleSpacing: CGFloat,
+                                      mainTop: CGFloat, mainBottom: CGFloat, mainHeight: CGFloat) {
+        guard isMainTile else { return }
+        if picking {
+            guard !isPricePicking else { return }
+            pricePickHadCursor = selectedIndex != nil
+            pricePickSavedSelectedIndex = selectedIndex
+            pricePickSavedCrosshairY = crosshairY
+            isPricePicking = true
+            selectedIndex = endIndex
+            let initial = QuickTradePricePicker.shared.initialPrice
+            let clamped = min(max(initial, priceRange.lowerBound), priceRange.upperBound)
+            let y = priceToY(clamped, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight)
+            crosshairY = y
+            if let raw = priceAtY(y, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight) {
+                let q = QuickTradePricePicker.shared.quantized(raw)
+                pricePickPreview = q
+                if q > 0 { QuickTradePricePicker.shared.updatePreview(q) }
+            }
+        } else if isPricePicking {
+            isPricePicking = false
+            pricePickPreview = nil
+            if pricePickHadCursor {
+                selectedIndex = pricePickSavedSelectedIndex
+                crosshairY = pricePickSavedCrosshairY
+            } else {
+                selectedIndex = nil
+                crosshairY = nil
+            }
+            pricePickSavedSelectedIndex = nil
+            pricePickSavedCrosshairY = nil
+            pricePickHadCursor = false
+        }
+    }
+
+    /// 选价手势：横向定位所在 K 线、纵向夹在主图区域内，实时把对应价格量化后回传面板
+    func updatePricePicker(at location: CGPoint, candleSpacing: CGFloat,
+                           mainTop: CGFloat, mainBottom: CGFloat, mainHeight: CGFloat) {
+        let y = min(max(location.y, mainTop), mainBottom)
+        let col = Int((location.x / max(candleSpacing, 1)).rounded(.down))
+        let idx = min(max(startIndex + col, startIndex), endIndex)
+        selectedIndex = idx
+        crosshairY = y
+        if let raw = priceAtY(y, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight) {
+            let q = QuickTradePricePicker.shared.quantized(raw)
+            if q > 0 {
+                if pricePickPreview != q { pricePickPreview = q }
+                QuickTradePricePicker.shared.updatePreview(q)
+            }
+        }
+    }
+
     // MARK: - 双指手势（由 TwoFingerGestureHook 回调驱动）
 
     /// 双指手势开始：以双指质心起始位置对应K线为缩放锚点，初始化缩放基准
     func handleTwoFingerBegin(centroidX: CGFloat, width: CGFloat) {
+        guard !isPricePicking else { return }
         drag.twoFingerActive = true
         // 双指接管：终止进行中的惯性滑动，并取消单指 pan 状态（否则抬手时会用
         // 双指接管前的陈旧移动记录误触发一次惯性）；抬手意图状态清零，从双指质心重新累计
@@ -417,7 +498,7 @@ extension KlineChartView {
 
     /// 双指手势中：质心横向位移 dx → 平移（锚点K线随双指移动）；缩放 scale → 围绕锚点缩放
     func handleTwoFingerChange(scale: CGFloat, centroidDeltaX: CGFloat, width: CGFloat) {
-        guard drag.twoFingerActive else { return }
+        guard drag.twoFingerActive, !isPricePicking else { return }
         // 记录轨迹（与单指同源；纯缩放 deltaX=0 时不刷新不计轨迹）
         drag.twoFingerTravelX += centroidDeltaX
         drag.markPanMove(deltaX: centroidDeltaX, totalX: drag.twoFingerTravelX)
@@ -442,6 +523,10 @@ extension KlineChartView {
     /// 双指手势结束：复位缩放状态；双指快速横向滑动抬手 → 与单指一致的惯性滑动，
     /// 恢复后台历史预计算（惯性启动时延迟到惯性结束再做）
     func handleTwoFingerEnd(width: CGFloat) {
+        if isPricePicking {
+            drag.twoFingerActive = false
+            return
+        }
         zoomBase = visibleCount
         zoomAnchorIndex = nil
         zoomAnchorOffset = 0

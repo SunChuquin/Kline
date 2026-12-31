@@ -459,4 +459,52 @@ extension KlineChartView {
         return gaps
     }
 
+    // MARK: - 快捷交易「图表选价」覆盖层（强调色十字线 + 价格标签 + 模式徽标）
+
+    @ViewBuilder
+    func pricePickerOverlay(width: CGFloat, height: CGFloat, y: CGFloat,
+                            mainTop: CGFloat, mainBottom: CGFloat,
+                            candleSpacing: CGFloat) -> some View {
+        let cy = min(max(y, mainTop), mainBottom)
+        let priceText = pricePickPreview.map { SimFormat.price($0) } ?? "—"
+        ZStack(alignment: .topLeading) {
+            // 水平价格参考线
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: cy))
+                p.addLine(to: CGPoint(x: width, y: cy))
+            }
+            .stroke(AppColors.accent, style: StrokeStyle(lineWidth: 1.2, dash: [5, 3]))
+            // 竖向选价线（对齐当前选中的 K 线）
+            if let idx = selectedIndex {
+                let local = idx - startIndex
+                if local >= 0, local < count {
+                    let x = (CGFloat(local) + 0.5) * candleSpacing
+                    Path { p in
+                        p.move(to: CGPoint(x: x, y: mainTop))
+                        p.addLine(to: CGPoint(x: x, y: mainBottom))
+                    }
+                    .stroke(AppColors.accent.opacity(0.85), lineWidth: 1)
+                }
+            }
+            // 右侧价格标签
+            Text(priceText)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundColor(Color.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 4).fill(AppColors.accent))
+                .position(x: max(42, width - 44),
+                          y: min(max(cy, mainTop + 14), mainBottom - 14))
+            // 模式徽标
+            Text("图表选价 · 拖动十字光标选择委托价")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(Color.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(AppColors.accent.opacity(0.92)))
+                .position(x: width / 2, y: mainTop + 16)
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+    }
+
 }

@@ -1060,6 +1060,8 @@ extension KlineChartView {
     ///   重绘之后，再叠一次 setState 重绘 → 联动拖动卡顿的根源）。改为纯渲染派生，每帧只重绘一次。
     /// 本地拖动中 / 单图模式（cursorLinkEnabled=false）时，退回本地 selectedIndex，行为与原来一致。
     var renderCursorIndex: Int? {
+        // 图表选价模式：始终使用本地选价光标（不受联动接收态覆盖）
+        if isPricePicking { return selectedIndex }
         // 更大周期源的联动范围模式下不显示单一十字光标（改由双竖轴框范围）
         if linkRangeIndices != nil { return nil }
         if cursorLinkEnabled, !drag.cursorDragging, !linkUserDragging {
