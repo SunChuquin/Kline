@@ -75,6 +75,7 @@ struct ContentView: View {
             && !isAccessoryPanelPresented && !trainingCondRouter.isPresented
             && !accessoryPopupActive
             && accessoryDetailLoaded
+            && !(trainingMeta != nil && trainingFinished && !trainingFinishedDismissed)
     }
 
     var body: some View {
