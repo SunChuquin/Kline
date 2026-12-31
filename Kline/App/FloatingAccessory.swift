@@ -63,16 +63,26 @@ struct FloatingAccessoryPanel: View {
         return 0.60
     }
 
-    /// 面板高度：优先「覆盖所有副图」—— 顶部贴齐主图底边（高度 = 主图底到屏幕底），
-    /// 使主图完整露出且可继续点击十字光标 / 左右拖动；无副图几何时回退默认比例。
-    private func panelHeight(in totalHeight: CGFloat) -> CGFloat {
+    /// 面板基础高度：优先「覆盖所有副图」—— 顶部贴齐主图底边（高度 = 主图底到屏幕底），
+    /// 同时保证新工作台「标题栏 + 导航 + 底部确认区」有最低可用高度（矮屏横屏不被裁切）；
+    /// 无副图几何时回退默认比例。
+    private func basePanelHeight(in totalHeight: CGFloat) -> CGFloat {
         let fallback = min(totalHeight * heightFraction, 660)
-        guard let subchartHeight = panelLayout.subchartHeight, subchartHeight > 0 else { return fallback }
-        return min(max(subchartHeight, 160), totalHeight)
+        let measured = panelLayout.subchartHeight.flatMap { $0 > 0 ? $0 : nil } ?? fallback
+        return min(max(measured, min(300, totalHeight)), totalHeight)
+    }
+
+    /// 选价模式在矮屏（如手机横屏）下收缩为紧凑选价栏，让主图完整露出以便拖动十字光标；
+    /// 正常竖屏/大屏保持完整面板上下文，仅底部追加选价栏。
+    private func isCompactPicker(in totalHeight: CGFloat) -> Bool {
+        guard isPricePicking, !training.isActive else { return false }
+        let measured = panelLayout.subchartHeight.flatMap { $0 > 0 ? $0 : nil } ?? (totalHeight * heightFraction)
+        return measured < 260
     }
 
     var body: some View {
         GeometryReader { geo in
+            let compactPicker = isCompactPicker(in: geo.size.height)
             VStack(spacing: 0) {
                 // 顶部标题栏：快捷交易图标 + 标题 + 纯图标关闭按钮（ToolbarIconButton 规范）
                 HStack(spacing: 8) {
@@ -101,16 +111,28 @@ struct FloatingAccessoryPanel: View {
                             .frame(maxWidth: .infinity, alignment: .top)
                     }
                 } else {
-                    // 正常态工作台：顶部导航/底部确认区固定，中间内容区自行滚动
-                    QuickPanelBView(onClose: onClose)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // 正常态工作台：始终挂载以保留表单状态；紧凑选价时视觉隐藏并让出高度
+                    ZStack(alignment: .top) {
+                        QuickPanelBView(onClose: onClose)
+                            .frame(maxWidth: .infinity, maxHeight: compactPicker ? 1 : .infinity)
+                            .opacity(compactPicker ? 0 : 1)
+                            .allowsHitTesting(!compactPicker)
+                        if compactPicker {
+                            QuickPricePickerBar()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: compactPicker ? nil : .infinity)
                 }
 
-                if isPricePicking {
+                if isPricePicking && !compactPicker {
                     QuickPricePickerBar()
                 }
             }
-            .frame(width: geo.size.width, height: panelHeight(in: geo.size.height))
+            .frame(width: geo.size.width,
+                   height: isPricePicking && !training.isActive && compactPicker
+                        ? 96
+                        : basePanelHeight(in: geo.size.height),
+                   alignment: .top)
             .background(AppColors.cardBackground)
             // 只圆顶部两角：底边贴紧物理屏幕底边
             .clipShape(TopRoundedCornerRect(radius: 16))
