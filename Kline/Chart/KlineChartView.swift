@@ -1660,12 +1660,24 @@ struct MainChartCanvas: View, Equatable {
     private func drawSignalMarks(_ ctx: GraphicsContext, w: CGFloat, h: CGFloat) {
         guard !signalMarks.isEmpty else { return }
         let radius: CGFloat = 6.5
+        // 圆点中心夹在画布内：训练日即右缘那根，原始 x = w - spacing/2，默认可见 100 根时
+        // spacing 只有 2~4pt，标记会超出右边界被 .clipped() 裁掉 —— 表现为"下单当根看不到 B/S，
+        // 推进到下一根、该 K 左移后才露出"。上下同理（买入画在最低价下方 / 卖在高点上方），
+        // 需像 drawTradeSignals 那样夹取，保证当根下单后立即完整可见。
+        let margin: CGFloat = radius + 1
+        let maxCenterX = max(w - margin, margin)
+        let maxCenterY = max(h - margin, margin)
         for (index, bar) in slice.enumerated() {
             guard let mark = signalMarks[bar.date] else { continue }
-            let x = (CGFloat(index) + 0.5) * candleSpacing
-            guard x >= -radius, x <= w + radius else { continue }
-            let edgeY = mark.isBelow ? yPos(bar.low, h: h) : yPos(bar.high, h: h)
-            let center = CGPoint(x: x, y: mark.isBelow ? edgeY + radius + 2 : edgeY - radius - 2)
+            let rawX = (CGFloat(index) + 0.5) * candleSpacing
+            guard rawX >= -radius, rawX <= w + radius else { continue }
+            let x = min(max(rawX, margin), maxCenterX)
+            // 训练态大周期形成中 K 线用合成 OHLC 定位（不能用库内含未来数据的完整周期高低点）
+            let displayBar: KlineItem
+            if let sb = syntheticBar, sb.index == index { displayBar = sb.item } else { displayBar = bar }
+            let edgeY = mark.isBelow ? yPos(displayBar.low, h: h) : yPos(displayBar.high, h: h)
+            let rawCenterY = mark.isBelow ? edgeY + radius + 2 : edgeY - radius - 2
+            let center = CGPoint(x: x, y: min(max(rawCenterY, margin), maxCenterY))
             let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
                                                 width: radius * 2, height: radius * 2))
             let color: Color = mark.isConditional ? Self.signalCondColor : Self.signalManualColor
