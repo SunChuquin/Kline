@@ -354,9 +354,15 @@ def push_cache_to_cnb(cache_dir, manifest_path, m, tdx_manifest, main_fp, token)
         shutil.copy2(manifest_path, os.path.join(work, "manifest.json"))
         gz_dir = os.path.join(work, "gz")
         os.makedirs(gz_dir)
-        packs = dict(m.get("packFiles", {}))
-        packs.update(m.get("stepPackFiles") or {})
-        pack_paths = {name: os.path.join(cache_dir, name) for name in packs.values()}
+        # 完整曲线 pack 与步进 pack 都以「周期」为字典键，不能直接 update 否则会覆盖完整曲线 pack
+        pack_names = []
+        seen_packs = set()
+        for mapping in (m.get("packFiles", {}), m.get("stepPackFiles") or {}):
+            for name in mapping.values():
+                if name not in seen_packs:
+                    seen_packs.add(name)
+                    pack_names.append(name)
+        pack_paths = {name: os.path.join(cache_dir, name) for name in pack_names}
         log(f"gzip 压缩 pack（-n -6，{len(pack_paths)} 个文件 / 4 路并行）…")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
             futs = [ex.submit(run, ["sh", "-c", f"gzip -n -6 -c '{p}' > '{os.path.join(gz_dir, name + '.gz')}'"], False, None)
