@@ -125,17 +125,18 @@ enum TrainingAsOfSeries {
         guard trainingDate > 0, !weekly.isEmpty else { return nil }
         let (periodStart, _) = KlinePeriod.periodDateRange(period, date: targetDate)
         // 升序周线（date = 周内最后交易日）中二分定位聚合区间：
-        // 左端按「周所属周期起始日 >= periodStart」、右端按「周所属周期起始日 <= trainingDate」，
-        // 与周线 date 取周期首日时的口径保持一致。
+        // 左端按「周线最后交易日 >= 目标周期起点」、右端按「周线最后交易日 <= asOf」。
+        // 注意：不能按 weekStart 比较——周线跨月/跨季/跨年时（如周一 11/30、周五 12/04），
+        // weekStart 落在上一周期，会把新周期第一根周线排除，导致光标落在新大周期第一周时
+        // formingBar 返回 nil，进而回退显示库内含未来数据的完整大周期 K 线。
         var lo = 0, hi = weekly.count - 1, start = weekly.count
         while lo <= hi {
             let mid = (lo + hi) / 2
-            let weekStart = KlinePeriod.periodDateRange(.weekly, date: weekly[mid].date).0
-            if weekStart >= periodStart { start = mid; hi = mid - 1 } else { lo = mid + 1 }
+            if weekly[mid].date >= periodStart { start = mid; hi = mid - 1 } else { lo = mid + 1 }
         }
         guard start < weekly.count else { return nil }
-        // 统一周线聚合口径：右界只纳入「周线最后交易日 <= asOf」的完整周线；
-        // 训练日与周线日期对齐时与原 weekStart 比较等价；月/季光标日期落在周中时不会偷看该周未来几天。
+        // 右界只纳入「周线最后交易日 <= asOf」的完整周线；
+        // 月/季光标日期落在周中时不会偷看该周未来几天。
         var end = -1
         lo = start; hi = weekly.count - 1
         while lo <= hi {

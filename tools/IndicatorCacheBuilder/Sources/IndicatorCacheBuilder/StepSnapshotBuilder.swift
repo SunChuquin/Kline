@@ -4,7 +4,9 @@
 //
 //  预计算月/季/年图的周步与月/季日期快照指标末值（统一周线聚合口径）：
 //  - 日期网格：月线=周线日期；季线=周线+月线日期；年线=周线+月线+季线日期（去重升序）；
-//  - 形成中大周期 K 线由周线聚合（左界 weekStart >= 周期起点，右界 weekly.date <= asOf）；
+//  - 形成中大周期 K 线由周线聚合（左界 weekly.date >= 周期起点，右界 weekly.date <= asOf）；
+//    （左界必须用周线最后交易日而非 weekStart：跨月/跨季/跨年周按周线日期归属新周期，
+//     否则新周期第一根周线会被排除并错误回退为完整未来大周期 K 线）
 //  - 快照只存该形成中 bar 的 27 条默认指标输出值（按正式缓存条目实际存在的线掩码过滤）；
 //  - 每个 (metaId, 目标周期) 一个块，块格式与 iOS IndicatorDiskCache 对齐（小端）：
 //      int32 version=1
@@ -47,39 +49,6 @@ enum StepTargetPeriod: String, CaseIterable {
 
 private func stepYMD(_ date: Int) -> (Int, Int, Int) {
     (date / 10000, (date / 100) % 100, date % 100)
-}
-
-private func stepDaysFromCivil(_ y0: Int, _ m: Int, _ d: Int) -> Int {
-    var y = y0
-    y -= m <= 2 ? 1 : 0
-    let era = (y >= 0 ? y : y - 399) / 400
-    let yoe = y - era * 400
-    let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    return era * 146097 + doe - 719468
-}
-
-private func stepCivilFromDays(_ z0: Int) -> (Int, Int, Int) {
-    let z = z0 + 719468
-    let era = (z >= 0 ? z : z - 146096) / 146097
-    let doe = z - era * 146097
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let y = yoe + era * 400
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = mp + (mp < 10 ? 3 : -9)
-    return (y + (m <= 2 ? 1 : 0), m, d)
-}
-
-private func stepWeekStart(_ date: Int) -> Int {
-    let (y, m, d) = stepYMD(date)
-    let days = stepDaysFromCivil(y, m, d)
-    // 1970-01-01 是周四（周一=0 → 3）
-    let mondayIdx = ((days % 7) + 7 + 3) % 7
-    let startDays = days - mondayIdx
-    let (sy, sm, sd) = stepCivilFromDays(startDays)
-    return sy * 10000 + sm * 100 + sd
 }
 
 // MARK: - 模板布局校验
@@ -431,7 +400,6 @@ func buildStepSnapshotBlock(target: StepTargetPeriod,
         tStarts[i] = target.periodStart(b.date)
     }
     let wDates = weeklyBars.map(\.date)
-    let wStarts = weeklyBars.map { stepWeekStart($0.date) }
 
     // 3) 日期 → 所属目标周期下标（镜像 containingIndex(to:)）
     func containingTargetIndex(_ d: Int) -> Int {
@@ -455,7 +423,7 @@ func buildStepSnapshotBlock(target: StepTargetPeriod,
         dateTargetIdx[i] = containingTargetIndex(dates[i])
     }
 
-    // 4) 统一周线聚合：weekStart >= 目标周期起始，weekly.date <= asOf
+    // 4) 统一周线聚合：weekly.date >= 目标周期起始，weekly.date <= asOf
     func formingOHLCV(targetIdx: Int, asOf: Int) -> (o: Double, h: Double, l: Double, c: Double, v: Double, a: Double) {
         let pStart = tStarts[targetIdx]
         var lo = 0
@@ -463,7 +431,7 @@ func buildStepSnapshotBlock(target: StepTargetPeriod,
         var start = wDates.count
         while lo <= hi {
             let mid = (lo + hi) / 2
-            if wStarts[mid] >= pStart {
+            if wDates[mid] >= pStart {
                 start = mid
                 hi = mid - 1
             } else {
