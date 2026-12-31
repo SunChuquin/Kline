@@ -188,10 +188,12 @@ extension KlineChartView {
             // 第二个光标时第二行显示 两光标间振幅 / 最大回撤 / 最大上涨 / 涨幅；宽度按两行中最宽一行贴边判定
             let compareStats = compare.flatMap { pinnedRangeStats(index, $0) }
             let amplitude = cursorAmplitudePct(at: index, item: item)
+            // 联动复盘的大周期合成K线 date 是目标周期末日（未来日期），标签改显示 asOf 来源光标日期
+            let displayDateText = KlineItem.formatDateWithWeekday(cursorDisplayDate(at: index, item: item))
             // 双盲训练：隐藏日期（只保留振幅，避免通过光标标签泄露具体时间）
             let dateText = isBlindTraining
                 ? "振幅\(String(format: "%.2f%%", amplitude))"
-                : "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
+                : "\(displayDateText) 振幅\(String(format: "%.2f%%", amplitude))"
             let dateSecondLine = compareStats.map { String(format: "%.2f%%  %+.2f%%  %+.2f%%  %+.2f%%", $0.amplitude, $0.drawdown, $0.rally, $0.change) }
             let dateW = max(labelTextWidth(dateText, fontSize: 10),
                             dateSecondLine.map { labelTextWidth($0, fontSize: 10) } ?? 0)
@@ -405,9 +407,11 @@ extension KlineChartView {
         // 顶部日期标签：与该光标竖线顶部标签同尺寸同位置（含右侧振幅百分比），重叠时在标签横向区间断开横线
         let item = cursorDisplayItem(at: index)
         let amplitude = cursorAmplitudePct(at: index, item: item)
+        // 与 mainCursorVLine 的顶部日期标签同源：联动复盘大周期显示 asOf 日期而非目标周期末日
+        let displayDateText = KlineItem.formatDateWithWeekday(cursorDisplayDate(at: index, item: item))
         let dateText = isBlindTraining
             ? "振幅\(String(format: "%.2f%%", amplitude))"
-            : "\(item.formattedDateWithWeekday) 振幅\(String(format: "%.2f%%", amplitude))"
+            : "\(displayDateText) 振幅\(String(format: "%.2f%%", amplitude))"
         let dateLine2 = stats.map { String(format: "%.2f%%  %+.2f%%  %+.2f%%  %+.2f%%", $0.amplitude, $0.drawdown, $0.rally, $0.change) }
         let dateW = max(labelTextWidth(dateText, fontSize: 10),
                         dateLine2.map { labelTextWidth($0, fontSize: 10) } ?? 0)

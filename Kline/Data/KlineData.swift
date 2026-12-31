@@ -62,6 +62,11 @@ nonisolated struct KlineItem: Identifiable, Hashable {
 
     /// 形如 "2026/07/06/一" 的带星期日期
     var formattedDateWithWeekday: String {
+        Self.formatDateWithWeekday(date)
+    }
+
+    /// 按 YYYYMMDD 整数格式化为 "YYYY/MM/DD/周X"（供联动复盘光标标签显示 asOf 日期等非条目自身日期场景复用）
+    static func formatDateWithWeekday(_ date: Int) -> String {
         let dateStr = String(date)
         let y = Int(dateStr.prefix(4)) ?? 0
         let m = Int(dateStr.dropFirst(4).prefix(2)) ?? 0
@@ -70,13 +75,13 @@ nonisolated struct KlineItem: Identifiable, Hashable {
         comps.year = y
         comps.month = m
         comps.day = d
-        if let date = Calendar.current.date(from: comps) {
-            let weekday = Calendar.current.component(.weekday, from: date) // 1=周日 ... 7=周六
+        if let dt = Calendar.current.date(from: comps) {
+            let weekday = Calendar.current.component(.weekday, from: dt) // 1=周日 ... 7=周六
             let names = ["日", "一", "二", "三", "四", "五", "六"]
             let wd = names[max(0, (weekday - 1) % 7)]
             return String(format: "%04d/%02d/%02d/%@", y, m, d, wd)
         }
-        return formattedDate
+        return "\(y)/\(m)/\(d)"
     }
 
     var formattedVolume: String {

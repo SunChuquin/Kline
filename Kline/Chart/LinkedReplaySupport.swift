@@ -452,6 +452,16 @@ extension KlineChartView {
         return sortedData[index]
     }
 
+    /// 光标顶部日期标签应显示的日期：
+    /// 联动复盘的大周期合成 K 线沿用目标周期 K 线日期（周期末/未来日期），
+    /// 标签必须显示 asOf（来源光标日期），不能把目标周期末日这个未来日期暴露出来。
+    func cursorDisplayDate(at index: Int, item: KlineItem) -> Int {
+        if let r = linkReplayState, r.idx == index, let d = linkSync.cursorDate, d > 0 {
+            return d
+        }
+        return item.date
+    }
+
     /// 确保复盘所需的（本标的, 来源周期）数据已发起加载；命中/在途时不重复查询。
     /// 在光标日期到达与图表 onAppear（切周期/标的后重建）两个入口调用。
     func ensureLinkSourceBars() {
