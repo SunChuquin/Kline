@@ -741,7 +741,7 @@ struct KlineChartView: View {
                     let interactiveCY = linkedCursorClose.map {
                         priceToY($0, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight)
                     } ?? crosshairY ?? mainCenterY
-                    cursorOverlay(index: hideLinkedCursors ? nil : renderCursorIndex, y: interactiveCY, compare: pinnedIndex, fixedPrice: linkedCursorClose, width: width, height: geometry.size.height,
+                    cursorOverlay(index: (hideLinkedCursors || isPricePicking) ? nil : renderCursorIndex, y: interactiveCY, compare: (hideLinkedCursors || isPricePicking) ? nil : pinnedIndex, fixedPrice: linkedCursorClose, width: width, height: geometry.size.height,
                                   candleSpacing: candleSpacing,
                                   mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight,
                                   s1Top: s1Top, s1Bottom: s1Bottom, s1Height: sub1Height,
@@ -749,7 +749,7 @@ struct KlineChartView: View {
                                   s3Top: s3Top, s3Bottom: s3Bottom, s3Height: sub3Height)
                     // 固定光标：横线 y 用固定价格反算（主图），平移/缩放后价格不随可见窗口变化
                     let pinnedCY = pinnedPrice.map { priceToY($0, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight) } ?? pinnedY
-                    cursorOverlay(index: hideLinkedCursors ? nil : pinnedIndex, y: pinnedCY, compare: nil, fixedPrice: pinnedPrice, width: width, height: geometry.size.height,
+                    cursorOverlay(index: (hideLinkedCursors || isPricePicking) ? nil : pinnedIndex, y: pinnedCY, compare: nil, fixedPrice: pinnedPrice, width: width, height: geometry.size.height,
                                   candleSpacing: candleSpacing,
                                   mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight,
                                   s1Top: s1Top, s1Bottom: s1Bottom, s1Height: sub1Height,

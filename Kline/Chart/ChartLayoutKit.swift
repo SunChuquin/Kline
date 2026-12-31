@@ -26,11 +26,11 @@ extension KlineChartView {
                 .equatable()
             // 最新价：只保留虚线（在 Canvas 中绘制），不显示数值，避免与虚线重叠
             // 可交互光标（pin 开启时即第二个光标）与固定光标的竖线/标签都绘制；
-            // 自动播放期间隐藏所有联动光标
-            mainCursorVLine(index: hideLinkedCursors ? nil : renderCursorIndex,
-                            compare: hideLinkedCursors ? nil : pinnedIndex,
+            // 自动播放期间隐藏所有联动光标；图表选价模式仅显示选价专用强调色十字线
+            mainCursorVLine(index: (hideLinkedCursors || isPricePicking) ? nil : renderCursorIndex,
+                            compare: (hideLinkedCursors || isPricePicking) ? nil : pinnedIndex,
                             width: width, candleSpacing: candleSpacing, height: height)
-            mainCursorVLine(index: hideLinkedCursors ? nil : pinnedIndex, compare: nil, width: width, candleSpacing: candleSpacing, height: height)
+            mainCursorVLine(index: (hideLinkedCursors || isPricePicking) ? nil : pinnedIndex, compare: nil, width: width, candleSpacing: candleSpacing, height: height)
             // 联动小周期范围框视图的本地「第二个十字光标」：蓝色、只保留顶部日期标签（纯装饰，不参与命中测试）
             mainCursorVLine(index: hideLinkedCursors ? nil : secondCursorIndex, compare: nil, width: width, candleSpacing: candleSpacing, height: height,
                             secondary: true)
