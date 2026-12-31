@@ -3,7 +3,7 @@
 //  IndicatorCacheBuilder
 //
 //  macOS 原生 Swift 命令行工具：在 Mac 上并行计算全市场指标缓存（替代模拟器 App 生成器）。
-//  输出与 iOS IndicatorDiskCache schema 3 完全兼容（manifest.json + 4 个周期 pack）。
+//  输出与 iOS IndicatorDiskCache schema 4 完全兼容（共享指标线模板 manifest.json + 4 个周期 pack）。
 //
 //  用法：
 //    构建分片：

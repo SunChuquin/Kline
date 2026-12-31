@@ -1323,10 +1323,11 @@ nonisolated enum CnbIndicatorCacheSync {
               let entries = obj["entries"] as? [[String: Any]] else { return ([:], fp) }
         var out: [String: Int64] = [:]
         for e in entries {
-            guard let period = e["period"] as? String,
+            // schema 3 旧长键（period/offset/length）；schema 4 短键（p/o/l）
+            guard let period = (e["period"] as? String) ?? (e["p"] as? String),
                   let file = packFiles[period],
-                  let offset = (e["offset"] as? NSNumber)?.int64Value,
-                  let length = (e["length"] as? NSNumber)?.int64Value else { continue }
+                  let offset = (e["offset"] as? NSNumber)?.int64Value ?? (e["o"] as? NSNumber)?.int64Value,
+                  let length = (e["length"] as? NSNumber)?.int64Value ?? (e["l"] as? NSNumber)?.int64Value else { continue }
             out[file] = max(out[file] ?? 0, offset + length)
         }
         return (out, fp)

@@ -3,8 +3,9 @@
 //  IndicatorCacheBuilder
 //
 //  镜像 iOS Kline/Chart/IndicatorDiskCache.swift：
-//  - EntryDiskCodec 二进制格式（小端）
-//  - IndicatorConfigParts / EntryMeta / Manifest（schema 3）
+//  - schema 4 共享指标线模板（全市场全周期共用一份线定义元数据）
+//  - EntryDiskCodec 二进制格式 v2（小端，仅存每条线数值与少量逐点附加数据）
+//  - IndicatorConfigParts / EntryMeta / Manifest（schema 4）
 //
 
 import Foundation
@@ -50,6 +51,62 @@ struct CacheEntry {
     var configFingerprint: String = ""
 }
 
+// MARK: - 共享指标线模板（manifest 中只保存一份）
+
+struct IndicatorTemplateRGBA: Codable, Equatable {
+    var r: Float
+    var g: Float
+    var b: Float
+    var a: Float
+
+    init(_ c: RGBA) {
+        r = c.r; g = c.g; b = c.b; a = c.a
+    }
+
+    var rgba: RGBA { RGBA(r: r, g: g, b: b, a: a) }
+}
+
+struct IndicatorTemplateLine: Codable, Equatable {
+    var name: String
+    var light: IndicatorTemplateRGBA
+    var dark: IndicatorTemplateRGBA
+    var style: String
+    var lineWidth: Double
+    var hideValue: Bool
+    var barColor: UInt8
+    var stickWidth: Double
+    var breakOnNaN: Bool
+
+    init(name: String, color: DiskColor, style: TDXLineStyle, lineWidth: Double,
+         hideValue: Bool, barColor: BarColorMode, stickWidth: Double, breakOnNaN: Bool) {
+        self.name = name
+        self.light = IndicatorTemplateRGBA(color.light)
+        self.dark = IndicatorTemplateRGBA(color.dark)
+        self.style = style.rawValue
+        self.lineWidth = lineWidth
+        self.hideValue = hideValue
+        self.barColor = barColor.rawValue
+        self.stickWidth = stickWidth
+        self.breakOnNaN = breakOnNaN
+    }
+
+    init(line: IndicatorLine) {
+        self.init(name: line.name, color: line.color, style: line.style, lineWidth: line.lineWidth,
+                  hideValue: line.hideValue, barColor: line.barColor,
+                  stickWidth: line.stickWidth, breakOnNaN: line.breakOnNaN)
+    }
+}
+
+struct IndicatorTemplateSub: Codable, Equatable {
+    var slot: Int
+    var lines: [IndicatorTemplateLine]
+}
+
+struct IndicatorTemplate: Codable, Equatable {
+    var main: [IndicatorTemplateLine]
+    var subs: [IndicatorTemplateSub]
+}
+
 struct ByteWriter {
     var data = Data()
 
@@ -82,8 +139,8 @@ struct ByteWriter {
         data.append(contentsOf: bytes)
     }
 
-    mutating func writeDoubles(_ values: [Double]) {
-        writeInt32(Int32(values.count))
+    /// 不写长度前缀的 Double 原始数组（长度由 Entry 头的 valuesCount 决定）
+    mutating func writeRawDoubles(_ values: [Double]) {
         guard !values.isEmpty else { return }
         values.withUnsafeBytes { raw in
             data.append(contentsOf: raw)
@@ -104,81 +161,98 @@ struct ByteWriter {
 }
 
 enum EntryDiskCodec {
-    static let blobVersion: Int32 = 1
+    static let blobVersion: Int32 = 2
 
-    static func encode(_ entry: CacheEntry) -> Data {
+    /// v2：共享模板 + 紧凑数值数组。
+    /// 布局：version / valuesCount / [每 group：bitmap(按模板线数) + 依次 present 线数据]。
+    /// 每条线数据：raw Double[valuesCount] + extrasMask(UInt8) + 可选 markerColors/values2/keyIndices。
+    static func encode(_ entry: CacheEntry, template: IndicatorTemplate) throws -> Data {
+        let valuesCount = try inferValuesCount(entry)
         var w = ByteWriter()
         w.writeInt32(blobVersion)
-        w.writeInt32(Int32(entry.coverageStart))
-        w.writeInt32(Int32(entry.coverageEnd))
-        w.writeInt32(Int32(entry.bgCoverageEnd))
-        w.writeBool(entry.prefetchDone)
-        w.writeString(entry.configFingerprint)
+        w.writeInt32(Int32(valuesCount))
 
-        w.writeInt32(Int32(entry.mainCurves.count))
-        for line in entry.mainCurves { writeLine(line, to: &w) }
-
-        let subKeys = entry.subCurves.keys.sorted()
-        w.writeInt32(Int32(subKeys.count))
-        for key in subKeys {
-            let lines = entry.subCurves[key] ?? []
-            w.writeInt32(Int32(key))
-            w.writeInt32(Int32(lines.count))
-            for line in lines { writeLine(line, to: &w) }
+        try writeGroup(templateLines: template.main, entryLines: entry.mainCurves,
+                       valuesCount: valuesCount, to: &w)
+        let sortedSubs = template.subs.sorted { $0.slot < $1.slot }
+        for sub in sortedSubs {
+            let lines = entry.subCurves[sub.slot] ?? []
+            try writeGroup(templateLines: sub.lines, entryLines: lines,
+                           valuesCount: valuesCount, to: &w)
         }
         return w.data
     }
 
-    private static func writeLine(_ line: IndicatorLine, to w: inout ByteWriter) {
-        w.writeString(line.name)
-        w.writeDoubles(line.values)
+    private static func inferValuesCount(_ entry: CacheEntry) throws -> Int {
+        let allLines: [IndicatorLine] = entry.mainCurves
+            + entry.subCurves.keys.sorted().flatMap { entry.subCurves[$0] ?? [] }
+        guard let first = allLines.first else { return 0 }
+        let n = first.values.count
+        if allLines.contains(where: { $0.values.count != n }) {
+            throw CLIError("同一条目内指标线长度不一致，无法编码共享模板 v2")
+        }
+        return n
+    }
 
-        w.writeRGBA(line.color.light)
-        w.writeRGBA(line.color.dark)
-
-        w.writeString(line.style.rawValue)
-        w.writeDouble(line.lineWidth)
-        w.writeBool(line.hideValue)
-        w.writeByte(line.barColor.rawValue)
-
-        if let markers = line.markerColors {
-            w.writeBool(true)
-            w.writeInt32(Int32(markers.count))
-            for c in markers {
-                w.writeRGBA(c.light)
-                w.writeRGBA(c.dark)
+    private static func writeGroup(templateLines: [IndicatorTemplateLine],
+                                   entryLines: [IndicatorLine],
+                                   valuesCount: Int,
+                                   to w: inout ByteWriter) throws {
+        var slotToLine: [Int: IndicatorLine] = [:]
+        var used = Set<Int>()
+        for line in entryLines {
+            let desc = IndicatorTemplateLine(line: line)
+            var found: Int? = nil
+            for (i, t) in templateLines.enumerated() where !used.contains(i) && t == desc {
+                found = i
+                break
             }
-        } else {
-            w.writeBool(false)
+            guard let slot = found else {
+                throw CLIError("指标线未出现在共享模板中：name=\(line.name) style=\(line.style.rawValue)")
+            }
+            guard line.values.count == valuesCount else {
+                throw CLIError("指标线 \(line.name) 数值长度 \(line.values.count) != valuesCount \(valuesCount)")
+            }
+            used.insert(slot)
+            slotToLine[slot] = line
         }
 
-        if let v2 = line.values2 {
-            w.writeBool(true)
-            w.writeDoubles(v2)
-        } else {
-            w.writeBool(false)
+        let byteCount = (templateLines.count + 7) / 8
+        var bits = [UInt8](repeating: 0, count: byteCount)
+        for slot in used {
+            bits[slot / 8] |= UInt8(1 << (slot % 8))
         }
+        for b in bits { w.writeByte(b) }
 
-        w.writeDouble(line.stickWidth)
-        w.writeBool(line.breakOnNaN)
+        for slot in slotToLine.keys.sorted() {
+            guard let line = slotToLine[slot] else { continue }
+            w.writeRawDoubles(line.values)
 
-        if let keys = line.keyIndices {
-            w.writeBool(true)
-            w.writeInts(keys)
-        } else {
-            w.writeBool(false)
-        }
+            var extras: UInt8 = 0
+            if line.markerColors != nil { extras |= 1 }
+            if line.values2 != nil { extras |= 2 }
+            if line.keyIndices != nil { extras |= 4 }
+            w.writeByte(extras)
 
-        if let ck = line.chanKind {
-            w.writeBool(true)
-            w.writeString(ck)
-        } else {
-            w.writeBool(false)
+            if let markers = line.markerColors {
+                w.writeInt32(Int32(markers.count))
+                for c in markers {
+                    w.writeRGBA(c.light)
+                    w.writeRGBA(c.dark)
+                }
+            }
+            if let v2 = line.values2 {
+                w.writeInt32(Int32(v2.count))
+                w.writeRawDoubles(v2)
+            }
+            if let keys = line.keyIndices {
+                w.writeInts(keys)
+            }
         }
     }
 }
 
-// MARK: - manifest 结构（与 iOS IndicatorDiskCache 对齐）
+// MARK: - manifest 结构（与 iOS IndicatorDiskCache schema 4 对齐）
 
 struct IndicatorConfigParts: Codable, Equatable {
     var main: String
@@ -198,7 +272,17 @@ struct EntryMeta: Codable {
     var coverageEnd: Int
     var bgCoverageEnd: Int
     var prefetchDone: Bool
-    var configFingerprint: String
+
+    enum CodingKeys: String, CodingKey {
+        case metaId = "m"
+        case period = "p"
+        case offset = "o"
+        case length = "l"
+        case coverageStart = "cs"
+        case coverageEnd = "ce"
+        case bgCoverageEnd = "bg"
+        case prefetchDone = "pd"
+    }
 }
 
 struct Manifest: Codable {
@@ -206,6 +290,7 @@ struct Manifest: Codable {
     var datasetFingerprint: String
     var configFingerprints: [String: String]
     var partFingerprints: [String: IndicatorConfigParts]?
+    var template: IndicatorTemplate
     var packFiles: [String: String]?
     var entries: [EntryMeta]
     var createdAt: Double

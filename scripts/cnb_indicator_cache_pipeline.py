@@ -281,29 +281,38 @@ def validate_merged(cache_dir, m, expect_main_fp, expect_entry_count=None):
     entries = m.get("entries", [])
     if expect_entry_count is not None and len(entries) != expect_entry_count:
         die(f"条目数不符：期望 {expect_entry_count}，实际 {len(entries)}")
+    # schema 4 起 entries 使用短键（m/p/o/l/cs/ce/bg/pd），兼容读取旧键
+    def ef(e, short, long):
+        return e.get(short, e.get(long))
+    if int(m.get("schemaVersion", 0)) == 4 and not isinstance(m.get("template"), dict):
+        die("schema 4 manifest 缺少共享 template")
     keys = set()
     for e in entries:
-        k = (int(e["metaId"]), e["period"])
+        k = (int(ef(e, "m", "metaId")), ef(e, "p", "period"))
         if k in keys:
             die(f"合并后存在重复条目：{k}")
         keys.add(k)
-    done = sum(1 for e in entries if e.get("prefetchDone"))
+    done = sum(1 for e in entries if ef(e, "pd", "prefetchDone"))
     if done != len(entries):
         die(f"存在未完成条目：prefetchDone={done} / {len(entries)}")
     for e in entries:
-        if int(e.get("coverageStart", -1)) != 0:
-            die(f"coverageStart 非 0：meta={e['metaId']} period={e['period']} cs={e.get('coverageStart')}")
-        ce = int(e.get("coverageEnd", -1))
-        bge = int(e.get("bgCoverageEnd", -1))
+        cs_v = ef(e, "cs", "coverageStart")
+        cs = int(cs_v) if cs_v is not None else -1
+        if cs != 0:
+            die(f"coverageStart 非 0：meta={ef(e, 'm', 'metaId')} period={ef(e, 'p', 'period')} cs={cs_v}")
+        ce_v = ef(e, "ce", "coverageEnd")
+        bg_v = ef(e, "bg", "bgCoverageEnd")
+        ce = int(ce_v) if ce_v is not None else -1
+        bge = int(bg_v) if bg_v is not None else -1
         if ce < 0 or ce != bge:
-            die(f"coverage/bgCoverageEnd 异常：meta={e['metaId']} period={e['period']} ce={ce} bge={bge}")
+            die(f"coverage/bgCoverageEnd 异常：meta={ef(e, 'm', 'metaId')} period={ef(e, 'p', 'period')} ce={ce} bge={bge}")
     log(f"缓存校验通过：entries={len(entries)} prefetchDone={done} dataset={ds}")
     packs = m.get("packFiles", {})
     max_end = {}
     for e in entries:
-        name = packs.get(e["period"])
+        name = packs.get(ef(e, "p", "period"))
         if name:
-            max_end[name] = max(max_end.get(name, 0), int(e["offset"]) + int(e["length"]))
+            max_end[name] = max(max_end.get(name, 0), int(ef(e, "o", "offset")) + int(ef(e, "l", "length")))
     for name, need in max_end.items():
         p = os.path.join(cache_dir, name)
         if not os.path.exists(p):
@@ -368,7 +377,7 @@ def push_cache_to_cnb(cache_dir, manifest_path, m, tdx_manifest, main_fp, token)
         createdAt = float(m.get("createdAt", time.time()))
         index = {
             "schema": 1,
-            "description": "Kline IndicatorDiskCache v3 全市场全周期缓存（CLI IndicatorCacheBuilder 生成，按周期 4 个 pack + manifest）",
+            "description": "Kline IndicatorDiskCache v4 全市场全周期缓存（共享指标线模板，按周期 4 个 pack + manifest）",
             "generatedFrom": f"IndicatorCacheBuilder CLI ({len(m.get('entries', []))} entries, dataset={m.get('datasetFingerprint')})",
             "datasetFingerprint": m.get("datasetFingerprint"),
             "entryCount": len(m.get("entries", [])),

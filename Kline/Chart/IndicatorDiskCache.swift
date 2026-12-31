@@ -2,15 +2,16 @@
 //  IndicatorDiskCache.swift
 //  Kline
 //
-//  全市场全周期指标缓存落盘：把 ChartCacheStore.Entry 以紧凑二进制打包写入沙盒
-//  Documents/IndicatorCache/pack.bin，并配套 manifest.json 记录数据集指纹、各周期指标配置指纹
-//  与每条记录的偏移/长度。主库或增量库变化（文件指纹变化）或指标配置变化时整体失效重算；
+//  全市场全周期指标缓存落盘（schema 4）：共享指标线模板存在 manifest.json 中全市场全周期只存一份，
+//  4 个周期 pack 文件内每条 Entry 只保存数值数组与少量逐点附加数据（线名/颜色/线形/线宽不再逐条重复）。
+//  manifest.json 记录数据集指纹、各周期指标配置指纹与每条记录的偏移/长度（短键索引）。
+//  主库或增量库变化（文件指纹变化）或指标配置变化时整体失效重算；
 //  平时冷启动直接复用（只校验 manifest，不重算），打开图表时按 (metaID, period) 随机读取单条缓存。
 //
 //  设计要点：
 //  - 不把 1GB+ 曲线全量常驻内存：读档按需从 pack 读切片，ChartCacheStore 只保留小 LRU；
-//  - 全量预热时逐条计算->逐条落盘->不保留内存条目，峰值内存远低于纯内存方案；
-//  - 二进制格式（小端）紧凑存储 Double 数组；颜色按亮/暗两套 RGBA 保存，恢复为动态 UIColor；
+//  - 二进制格式（小端）紧凑存储 Double 数组；模板颜色按亮/暗两套 RGBA 保存，恢复为动态 UIColor；
+//  - 旧 schema 2/3 缓存启动时自动解码并按共享模板重写为 v4（不重算指标，pack 约减少 48MB）；
 //  - 每周主库更新 / 增量库变化 / 指标配置变化，datasetFingerprint 或 configFingerprints 不匹配 → 自动失效。
 //
 
@@ -62,6 +63,16 @@ private struct ByteWriter {
         writeInt32(Int32(values.count))
         values.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress, !values.isEmpty else { return }
+            let raw = UnsafeRawBufferPointer(start: base, count: buf.count * MemoryLayout<Double>.size)
+            data.append(contentsOf: raw)
+        }
+    }
+
+    /// 不写长度前缀的 Double 原始数组（长度由 Entry 头的 valuesCount 决定）
+    mutating func writeRawDoubles(_ values: [Double]) {
+        guard !values.isEmpty else { return }
+        values.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
             let raw = UnsafeRawBufferPointer(start: base, count: buf.count * MemoryLayout<Double>.size)
             data.append(contentsOf: raw)
         }
@@ -127,9 +138,13 @@ private struct ByteReader {
 
     mutating func readDoubles() -> [Double]? {
         guard let count32 = readInt32(), count32 >= 0 else { return nil }
-        let count = Int(count32)
+        return readRawDoubles(count: Int(count32))
+    }
+
+    mutating func readRawDoubles(count: Int) -> [Double]? {
+        guard count >= 0 else { return nil }
         let byteCount = count * MemoryLayout<Double>.size
-        guard offset + byteCount <= data.count else { return nil }
+        guard byteCount >= 0, offset + byteCount <= data.count else { return nil }
         var values = [Double](repeating: 0, count: count)
         if count > 0 {
             let start = offset
@@ -166,6 +181,10 @@ private struct RGBAComponents {
     let g: Float
     let b: Float
     let a: Float
+
+    init(r: Float, g: Float, b: Float, a: Float) {
+        self.r = r; self.g = g; self.b = b; self.a = a
+    }
 
     init(uiColor: UIColor) {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
@@ -238,33 +257,249 @@ private enum BarColorCodec {
     }
 }
 
-// MARK: - Entry 二进制编解码
+// MARK: - 共享指标线模板与 Entry 二进制编解码（schema 4）
+
+/// 全市场全周期共用一份指标线展示元数据（名称/亮暗颜色/线形/线宽等）。
+/// 各 Entry 只保存自己的数值数组与少量逐点附加数据，不再重复存模板。
+private struct IndicatorTemplateRGBA: Codable, Equatable {
+    var r: Float
+    var g: Float
+    var b: Float
+    var a: Float
+
+    init(_ c: RGBAComponents) {
+        r = c.r; g = c.g; b = c.b; a = c.a
+    }
+
+    var components: RGBAComponents {
+        RGBAComponents(r: r, g: g, b: b, a: a)
+    }
+}
+
+private struct IndicatorTemplateLine: Codable, Equatable {
+    var name: String
+    var light: IndicatorTemplateRGBA
+    var dark: IndicatorTemplateRGBA
+    var style: String
+    var lineWidth: Double
+    var hideValue: Bool
+    var barColor: UInt8
+    var stickWidth: Double
+    var breakOnNaN: Bool
+
+    init(line: IndicatorLine) {
+        let pair = DiskColorCodec.encode(line.color)
+        name = line.name
+        light = IndicatorTemplateRGBA(pair.light)
+        dark = IndicatorTemplateRGBA(pair.dark)
+        style = line.style.rawValue
+        lineWidth = line.lineWidth
+        hideValue = line.hideValue
+        barColor = BarColorCodec.raw(line.barColor)
+        stickWidth = line.stickWidth
+        breakOnNaN = line.breakOnNaN
+    }
+
+    func makeLine(values: [Double], markerColors: [Color]?, values2: [Double]?,
+                  keyIndices: [Int]?) -> IndicatorLine {
+        IndicatorLine(name: name,
+                      values: values,
+                      color: DiskColorCodec.decode(light: light.components, dark: dark.components),
+                      style: TDXLineStyle(rawValue: style) ?? .solid,
+                      lineWidth: lineWidth,
+                      hideValue: hideValue,
+                      barColor: BarColorCodec.mode(barColor),
+                      markerColors: markerColors,
+                      values2: values2,
+                      stickWidth: stickWidth,
+                      breakOnNaN: breakOnNaN,
+                      keyIndices: keyIndices)
+    }
+}
+
+private struct IndicatorTemplateSub: Codable, Equatable {
+    var slot: Int
+    var lines: [IndicatorTemplateLine]
+}
+
+private struct IndicatorTemplate: Codable, Equatable {
+    var main: [IndicatorTemplateLine]
+    var subs: [IndicatorTemplateSub]
+}
+
+private enum EntryDiskCodecError: Error {
+    case unknownLine(String)
+    case inconsistentLength
+    case extraSubSlot(Int)
+}
 
 private enum EntryDiskCodec {
-    static let blobVersion: Int32 = 1
+    /// v2：模板共享 + 紧凑数值。布局：
+    /// version / valuesCount / [main + 各副图槽位：bitmap(按模板线数) + present 线数据]。
+    /// 每条线数据：raw Double[valuesCount] + extrasMask(UInt8) + 可选 markerColors/values2/keyIndices。
+    static let blobVersion: Int32 = 2
 
-    static func encode(_ entry: ChartCacheStore.Entry) -> Data {
+    static func encode(_ entry: ChartCacheStore.Entry, template: IndicatorTemplate) throws -> Data {
+        let allLines: [IndicatorLine] = entry.mainCurves
+            + entry.subCurves.keys.sorted().flatMap { entry.subCurves[$0] ?? [] }
+        let valuesCount: Int
+        if let first = allLines.first {
+            let n = first.values.count
+            guard allLines.allSatisfy({ $0.values.count == n }) else {
+                throw EntryDiskCodecError.inconsistentLength
+            }
+            valuesCount = n
+        } else {
+            valuesCount = 0
+        }
+        let templateSlots = Set(template.subs.map(\.slot))
+        for (slot, lines) in entry.subCurves where !templateSlots.contains(slot) && !lines.isEmpty {
+            throw EntryDiskCodecError.extraSubSlot(slot)
+        }
+
         var w = ByteWriter()
         w.writeInt32(blobVersion)
-        w.writeInt32(Int32(entry.coverageStart))
-        w.writeInt32(Int32(entry.coverageEnd))
-        w.writeInt32(Int32(entry.bgCoverageEnd))
-        w.writeBool(entry.prefetchDone)
-        w.writeString(entry.configFingerprint)
-
-        w.writeInt32(Int32(entry.mainCurves.count))
-        for line in entry.mainCurves { writeLine(line, to: &w) }
-
-        let subKeys = entry.subCurves.keys.sorted()
-        w.writeInt32(Int32(subKeys.count))
-        for key in subKeys {
-            let lines = entry.subCurves[key] ?? []
-            w.writeInt32(Int32(key))
-            w.writeInt32(Int32(lines.count))
-            for line in lines { writeLine(line, to: &w) }
+        w.writeInt32(Int32(valuesCount))
+        try writeGroup(lines: entry.mainCurves, templateLines: template.main,
+                       valuesCount: valuesCount, to: &w)
+        for sub in template.subs.sorted(by: { $0.slot < $1.slot }) {
+            let lines = entry.subCurves[sub.slot] ?? []
+            try writeGroup(lines: lines, templateLines: sub.lines,
+                           valuesCount: valuesCount, to: &w)
         }
         return w.data
     }
+
+    static func decode(_ data: Data, template: IndicatorTemplate) -> ChartCacheStore.Entry? {
+        var r = ByteReader(data: data)
+        guard let version = r.readInt32(), version == blobVersion,
+              let valuesCount32 = r.readInt32(), valuesCount32 >= 0 else { return nil }
+        let valuesCount = Int(valuesCount32)
+        guard let main = decodeGroup(templateLines: template.main, valuesCount: valuesCount, r: &r) else {
+            return nil
+        }
+        var subs: [Int: [IndicatorLine]] = [:]
+        for sub in template.subs.sorted(by: { $0.slot < $1.slot }) {
+            guard let lines = decodeGroup(templateLines: sub.lines, valuesCount: valuesCount, r: &r) else {
+                return nil
+            }
+            subs[sub.slot] = lines
+        }
+        guard r.offset == data.count else { return nil }
+        let entry = ChartCacheStore.Entry()
+        entry.mainCurves = main
+        entry.subCurves = subs
+        entry.isPrefetching = false
+        return entry
+    }
+
+    private static func writeGroup(lines: [IndicatorLine],
+                                   templateLines: [IndicatorTemplateLine],
+                                   valuesCount: Int,
+                                   to w: inout ByteWriter) throws {
+        var slotToLine: [Int: IndicatorLine] = [:]
+        var used = Set<Int>()
+        for line in lines {
+            let desc = IndicatorTemplateLine(line: line)
+            var found: Int? = nil
+            for (i, t) in templateLines.enumerated() where !used.contains(i) && t == desc {
+                found = i
+                break
+            }
+            guard let slot = found else {
+                throw EntryDiskCodecError.unknownLine(line.name)
+            }
+            guard line.values.count == valuesCount else {
+                throw EntryDiskCodecError.inconsistentLength
+            }
+            used.insert(slot)
+            slotToLine[slot] = line
+        }
+
+        let byteCount = (templateLines.count + 7) / 8
+        var bits = [UInt8](repeating: 0, count: byteCount)
+        for slot in used {
+            bits[slot / 8] |= UInt8(1 << (slot % 8))
+        }
+        for b in bits { w.writeByte(b) }
+
+        for slot in slotToLine.keys.sorted() {
+            guard let line = slotToLine[slot] else { continue }
+            w.writeRawDoubles(line.values)
+
+            var extras: UInt8 = 0
+            if line.markerColors != nil { extras |= 1 }
+            if line.values2 != nil { extras |= 2 }
+            if line.keyIndices != nil { extras |= 4 }
+            w.writeByte(extras)
+
+            if let markers = line.markerColors {
+                w.writeInt32(Int32(markers.count))
+                for c in markers {
+                    let pair = DiskColorCodec.encode(c)
+                    pair.light.write(to: &w)
+                    pair.dark.write(to: &w)
+                }
+            }
+            if let v2 = line.values2 {
+                w.writeInt32(Int32(v2.count))
+                w.writeRawDoubles(v2)
+            }
+            if let keys = line.keyIndices {
+                w.writeInts(keys)
+            }
+        }
+    }
+
+    private static func decodeGroup(templateLines: [IndicatorTemplateLine],
+                                    valuesCount: Int,
+                                    r: inout ByteReader) -> [IndicatorLine]? {
+        let byteCount = (templateLines.count + 7) / 8
+        var bits = [UInt8](repeating: 0, count: byteCount)
+        for i in 0..<byteCount {
+            guard let b = r.readUInt8() else { return nil }
+            bits[i] = b
+        }
+        var out: [IndicatorLine] = []
+        for (idx, t) in templateLines.enumerated() {
+            let present = (bits[idx / 8] & UInt8(1 << (idx % 8))) != 0
+            guard present else { continue }
+            guard let values = r.readRawDoubles(count: valuesCount),
+                  let extras = r.readUInt8() else { return nil }
+
+            var markerColors: [Color]? = nil
+            if extras & 1 != 0 {
+                guard let count32 = r.readInt32(), count32 >= 0 else { return nil }
+                var colors: [Color] = []
+                colors.reserveCapacity(Int(count32))
+                for _ in 0..<Int(count32) {
+                    let light = RGBAComponents(reader: &r)
+                    let dark = RGBAComponents(reader: &r)
+                    colors.append(DiskColorCodec.decode(light: light, dark: dark))
+                }
+                markerColors = colors
+            }
+            var values2: [Double]? = nil
+            if extras & 2 != 0 {
+                guard let count32 = r.readInt32(), count32 >= 0,
+                      let arr = r.readRawDoubles(count: Int(count32)) else { return nil }
+                values2 = arr
+            }
+            var keyIndices: [Int]? = nil
+            if extras & 4 != 0 {
+                guard let keys = r.readInts() else { return nil }
+                keyIndices = keys
+            }
+            out.append(t.makeLine(values: values, markerColors: markerColors,
+                                  values2: values2, keyIndices: keyIndices))
+        }
+        return out
+    }
+}
+
+/// 旧 schema 2/3 的 Entry 二进制格式（仅用于本地一次性迁移 v3→v4，不再写新盘）。
+private enum LegacyEntryDiskCodec {
+    static let blobVersion: Int32 = 1
 
     static func decode(_ data: Data) -> ChartCacheStore.Entry? {
         var r = ByteReader(data: data)
@@ -307,52 +542,6 @@ private enum EntryDiskCodec {
         }
         entry.subCurves = subs
         return entry
-    }
-
-    private static func writeLine(_ line: IndicatorLine, to w: inout ByteWriter) {
-        w.writeString(line.name)
-        w.writeDoubles(line.values)
-
-        let color = DiskColorCodec.encode(line.color)
-        color.light.write(to: &w)
-        color.dark.write(to: &w)
-
-        w.writeString(line.style.rawValue)
-        w.writeDouble(line.lineWidth)
-        w.writeBool(line.hideValue)
-        w.writeByte(BarColorCodec.raw(line.barColor))
-
-        if let markers = line.markerColors {
-            w.writeBool(true)
-            w.writeInt32(Int32(markers.count))
-            for c in markers {
-                let pair = DiskColorCodec.encode(c)
-                pair.light.write(to: &w)
-                pair.dark.write(to: &w)
-            }
-        } else {
-            w.writeBool(false)
-        }
-
-        if let v2 = line.values2 {
-            w.writeBool(true)
-            w.writeDoubles(v2)
-        } else {
-            w.writeBool(false)
-        }
-
-        w.writeDouble(line.stickWidth)
-        w.writeBool(line.breakOnNaN)
-
-        if let keys = line.keyIndices {
-            w.writeBool(true)
-            w.writeInts(keys)
-        } else {
-            w.writeBool(false)
-        }
-
-        // 磁盘格式兼容占位：chanKind 字段已随缠论移除，恒写 false
-        w.writeBool(false)
     }
 
     private static func readLine(from r: inout ByteReader) -> IndicatorLine? {
@@ -400,7 +589,6 @@ private enum EntryDiskCodec {
             keyIndices = keys
         }
 
-        // 兼容旧缓存：chanKind 字段已随缠论移除，读到时丢弃（保持二进制格式对齐）
         guard let hasChan = r.readBool() else { return nil }
         if hasChan {
             guard r.readString() != nil else { return nil }
@@ -445,18 +633,58 @@ struct IndicatorChangedParts: Equatable {
 
 // MARK: - 磁盘缓存管理
 
-/// 磁盘缓存 v3：按周期分 4 个独立 pack 文件（每周/月/季/年各一份），
-/// manifest 仍保持每条 (metaID, period) 一个索引条目（条目数不变，启动解析开销不增长）。
-/// 指标配置变更时只重写受影响周期的 pack 文件：
-/// - 未变更的周期文件原样保留；
-/// - 变更周期内按 part（主图 / 副图0/1/2）复用旧条目中未变更的曲线，只计算变更 part，
-///   再写出新 pack 文件并原子切换 manifest，旧文件删除，磁盘占用不膨胀。
+/// 磁盘缓存 v4：共享指标线模板（manifest.template 全市场全周期只存一份线定义元数据），
+/// 按周期分 4 个独立 pack 文件；每条 Entry 只保存数值数组与少量逐点附加数据，
+/// manifest entries 使用短键（m/p/o/l/cs/ce/bg/pd）并去掉逐条 configFingerprint。
+/// 旧 schema 2/3 缓存启动时自动解码旧条目并按共享模板重写为 v4（不重算指标）。
 final class IndicatorDiskCache {
     static let shared = IndicatorDiskCache()
 
-    static let schemaVersion = 3
+    static let schemaVersion = 4
 
     struct EntryMeta: Codable {
+        var metaId: Int
+        var period: String
+        var offset: Int64
+        var length: Int
+        var coverageStart: Int
+        var coverageEnd: Int
+        var bgCoverageEnd: Int
+        var prefetchDone: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case metaId = "m"
+            case period = "p"
+            case offset = "o"
+            case length = "l"
+            case coverageStart = "cs"
+            case coverageEnd = "ce"
+            case bgCoverageEnd = "bg"
+            case prefetchDone = "pd"
+        }
+    }
+
+    private struct Manifest: Codable {
+        var schemaVersion: Int
+        var datasetFingerprint: String
+        var configFingerprints: [String: String]
+        /// 周期 rawValue → 该周期 4 个 part 的指纹（旧 schema 2 无此字段）
+        var partFingerprints: [String: IndicatorConfigParts]? = nil
+        /// 全市场全周期共享的指标线模板（v4 必有）
+        var template: IndicatorTemplate
+        /// 周期 rawValue → 该周期 pack 文件名（旧 schema 2 无此字段，单文件 pack.bin）
+        var packFiles: [String: String]? = nil
+        var entries: [EntryMeta]
+        var createdAt: Double
+        var totalBytes: Int64
+    }
+
+    private struct ManifestVersionProbe: Codable {
+        var schemaVersion: Int
+    }
+
+    /// 旧 schema 2/3 manifest（长键名 + 每条 Entry 重复 configFingerprint），仅用于本地迁移 v4
+    private struct LegacyEntryMeta: Codable {
         var metaId: Int
         var period: String
         var offset: Int64
@@ -468,15 +696,13 @@ final class IndicatorDiskCache {
         var configFingerprint: String
     }
 
-    private struct Manifest: Codable {
+    private struct LegacyManifest: Codable {
         var schemaVersion: Int
         var datasetFingerprint: String
         var configFingerprints: [String: String]
-        /// 周期 rawValue → 该周期 4 个 part 的指纹（旧 schema 2 无此字段）
-        var partFingerprints: [String: IndicatorConfigParts]? = nil
-        /// 周期 rawValue → 该周期 pack 文件名（旧 schema 2 无此字段，单文件 pack.bin）
-        var packFiles: [String: String]? = nil
-        var entries: [EntryMeta]
+        var partFingerprints: [String: IndicatorConfigParts]?
+        var packFiles: [String: String]?
+        var entries: [LegacyEntryMeta]
         var createdAt: Double
         var totalBytes: Int64
     }
@@ -600,6 +826,13 @@ final class IndicatorDiskCache {
         return true
     }
 
+    /// v3 旧缓存迁移：忽略 schema/build/baseline 差异，只要求主库语义指纹一致
+    private static func legacyMainFingerprintMatchesCurrent(_ oldFP: String) -> Bool {
+        guard let oldMain = parseFingerprint(oldFP)["main"],
+              let curMain = parseFingerprint(computeDatasetFingerprint())["main"] else { return false }
+        return !oldMain.isEmpty && oldMain == curMain
+    }
+
     /// 当前各周期指标配置指纹
     static func currentConfigFingerprints(periods: [KlinePeriod] = KlinePeriod.allCases) -> [String: String] {
         var out: [String: String] = [:]
@@ -626,48 +859,121 @@ final class IndicatorDiskCache {
         guard fm.fileExists(atPath: manifestURL.path) else { return false }
         do {
             let data = try Data(contentsOf: manifestURL)
-            let m = try Self.manifestDecoder.decode(Manifest.self, from: data)
-            if m.schemaVersion == 2 {
-                // 旧版单 pack（schema 2）→ 迁移为 v3 四周期分片文件（不重算指标）
-                guard migrateLegacy(manifest: m) else { return false }
+            let probe = try Self.manifestDecoder.decode(ManifestVersionProbe.self, from: data)
+            switch probe.schemaVersion {
+            case 2, 3:
+                // 旧版缓存（schema 2/3）→ 迁移为 v4 共享模板结构（不重算指标）
+                let legacy = try Self.manifestDecoder.decode(LegacyManifest.self, from: data)
+                guard migrateLegacy(manifest: legacy) else { return false }
                 let migratedData = try Data(contentsOf: manifestURL)
                 let newM = try Self.manifestDecoder.decode(Manifest.self, from: migratedData)
                 return prepareManifest(newM, manifestBytes: migratedData.count)
-            }
-            guard m.schemaVersion == Self.schemaVersion else {
-                invalidate(reason: "schemaVersion \(m.schemaVersion) != \(Self.schemaVersion)")
+            case Self.schemaVersion:
+                let m = try Self.manifestDecoder.decode(Manifest.self, from: data)
+                return prepareManifest(m, manifestBytes: data.count)
+            default:
+                invalidate(reason: "schemaVersion \(probe.schemaVersion) != \(Self.schemaVersion)")
                 return false
             }
-            return prepareManifest(m, manifestBytes: data.count)
         } catch {
             invalidate(reason: "manifest 解析失败：\(error.localizedDescription)")
             return false
         }
     }
 
-    /// schema 2（单 pack.bin）迁移到 v3（按周期分 pack 文件）：只做字节搬运、不重算任何指标。
-    private func migrateLegacy(manifest legacy: Manifest) -> Bool {
-        let oldPackURL = dirURL.appendingPathComponent(legacyPackName)
-        guard fm.fileExists(atPath: oldPackURL.path) else {
-            invalidate(reason: "旧版 pack.bin 缺失，无法迁移")
-            return false
+    private func readExact(handle: FileHandle, offset: Int64, length: Int) -> Data? {
+        guard offset >= 0, length >= 0 else { return nil }
+        do {
+            try handle.seek(toOffset: UInt64(offset))
+            var data = Data()
+            data.reserveCapacity(length)
+            while data.count < length {
+                guard let chunk = try handle.read(upToCount: length - data.count), !chunk.isEmpty else {
+                    return nil
+                }
+                data.append(chunk)
+            }
+            return data
+        } catch {
+            return nil
         }
-        let datasetFP = Self.computeDatasetFingerprint()
-        // 旧包（schema 2）的数据集指纹是 mtime/size 形式：只要当前文件仍与旧指纹一致，
-        // 就视为行情数据未变，迁移后直接采用新的语义指纹，无需重算指标。
-        guard Self.legacyDatasetFingerprintMatchesCurrent(legacy.datasetFingerprint) else {
-            DebugLogger.shared.log("[IndicatorDiskCache] 旧版缓存数据指纹已变化，放弃迁移并清理")
-            try? fm.removeItem(atPath: oldPackURL.path)
-            try? fm.removeItem(atPath: manifestURL.path)
-            return false
-        }
+    }
+
+    /// 旧 schema 2/3 缓存一次性迁移到 v4：解码旧条目的完整曲线，用共享模板重新编码；
+    /// 旧 manifest 的每条 configFingerprint/线定义不再重复写入。不重算任何指标。
+    private func migrateLegacy(manifest legacy: LegacyManifest) -> Bool {
         let t0 = CFAbsoluteTimeGetCurrent()
-        guard let reader = try? FileHandle(forReadingFrom: oldPackURL) else { return false }
+        let oldPackURL = dirURL.appendingPathComponent(legacyPackName)
+        if legacy.schemaVersion == 2 {
+            guard fm.fileExists(atPath: oldPackURL.path) else {
+                invalidate(reason: "旧版 pack.bin 缺失，无法迁移")
+                return false
+            }
+            guard Self.legacyDatasetFingerprintMatchesCurrent(legacy.datasetFingerprint) else {
+                invalidate(reason: "旧版缓存数据指纹已变化，放弃迁移并清理")
+                return false
+            }
+        } else {
+            guard let packs = legacy.packFiles, !packs.isEmpty else {
+                invalidate(reason: "旧版 manifest 缺少 pack 文件映射")
+                return false
+            }
+            guard Self.legacyMainFingerprintMatchesCurrent(legacy.datasetFingerprint) else {
+                invalidate(reason: "旧版缓存主库指纹变化，放弃迁移并清理")
+                return false
+            }
+            for (_, name) in packs {
+                let url = dirURL.appendingPathComponent(name)
+                guard fm.fileExists(atPath: url.path) else {
+                    invalidate(reason: "旧版周期 pack 缺失：\(name)")
+                    return false
+                }
+            }
+        }
+
+        func packageURL(for period: String) -> URL? {
+            if legacy.schemaVersion == 2 { return oldPackURL }
+            guard let name = legacy.packFiles?[period] else { return nil }
+            return dirURL.appendingPathComponent(name)
+        }
+
+        var readers: [String: FileHandle] = [:]
+        func reader(for url: URL) -> FileHandle? {
+            if let existing = readers[url.path] { return existing }
+            guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+            readers[url.path] = h
+            return h
+        }
+        func closeReaders() {
+            for (_, h) in readers { try? h.close() }
+            readers.removeAll()
+        }
+
+        // 1) 从最大条目（通常是最长历史标的的周线，含全部输出线）提取唯一共享模板
+        guard let sample = legacy.entries.max(by: { $0.length < $1.length }),
+              sample.length > 0,
+              let sampleURL = packageURL(for: sample.period),
+              let sampleReader = reader(for: sampleURL),
+              let sampleBlob = readExact(handle: sampleReader, offset: sample.offset, length: sample.length),
+              let sampleEntry = LegacyEntryDiskCodec.decode(sampleBlob) else {
+            closeReaders()
+            DebugLogger.shared.log("[IndicatorDiskCache] 旧版缓存迁移失败：无法解码模板样本条目")
+            return false
+        }
+        let template = IndicatorTemplate(
+            main: sampleEntry.mainCurves.map { IndicatorTemplateLine(line: $0) },
+            subs: sampleEntry.subCurves.keys.sorted().map { slot in
+                IndicatorTemplateSub(slot: slot,
+                                     lines: (sampleEntry.subCurves[slot] ?? []).map { IndicatorTemplateLine(line: $0) })
+            })
+
+        // 2) 创建 v4 四个周期 pack 并逐条重写
         var writers: [KlinePeriod: (name: String, url: URL, handle: FileHandle, offset: Int64)] = [:]
         var createdFiles: [URL] = []
         func cleanup() {
             for (_, w) in writers { try? w.handle.close() }
             for url in createdFiles { try? fm.removeItem(at: url) }
+            closeReaders()
         }
         for p in KlinePeriod.allCases {
             let name = "pack_\(p.folderName)_\(UUID().uuidString).bin"
@@ -683,64 +989,87 @@ final class IndicatorDiskCache {
         var newEntries: [EntryMeta] = []
         newEntries.reserveCapacity(legacy.entries.count)
         do {
-            for meta in legacy.entries {
-                guard let p = KlinePeriod(rawValue: meta.period), var w = writers[p] else { continue }
-                guard meta.length > 0, meta.offset >= 0 else { continue }
-                try reader.seek(toOffset: UInt64(meta.offset))
-                guard let blob = try reader.read(upToCount: meta.length), blob.count == meta.length else {
-                    throw NSError(domain: "IndicatorDiskCache.migrate", code: 1)
+            for old in legacy.entries {
+                guard let p = KlinePeriod(rawValue: old.period), var w = writers[p] else { continue }
+                guard old.length > 0, old.offset >= 0 else { continue }
+                guard let url = packageURL(for: old.period),
+                      let rd = reader(for: url),
+                      let blob = readExact(handle: rd, offset: old.offset, length: old.length),
+                      let oldEntry = LegacyEntryDiskCodec.decode(blob) else {
+                    throw NSError(domain: "IndicatorDiskCache.migrate", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey:
+                                    "旧条目读取/解码失败 meta=\(old.metaId) period=\(old.period)"])
                 }
-                try w.handle.write(contentsOf: blob)
-                var newMeta = meta
-                newMeta.offset = w.offset
-                newEntries.append(newMeta)
-                w.offset += Int64(meta.length)
+                let newBlob = try EntryDiskCodec.encode(oldEntry, template: template)
+                try w.handle.write(contentsOf: newBlob)
+                let meta = EntryMeta(metaId: old.metaId, period: old.period,
+                                     offset: w.offset, length: newBlob.count,
+                                     coverageStart: old.coverageStart,
+                                     coverageEnd: old.coverageEnd,
+                                     bgCoverageEnd: old.bgCoverageEnd,
+                                     prefetchDone: old.prefetchDone)
+                newEntries.append(meta)
+                w.offset += Int64(newBlob.count)
                 writers[p] = w
             }
         } catch {
-            try? reader.close()
             cleanup()
-            DebugLogger.shared.log("[IndicatorDiskCache] 迁移失败（读取旧 pack）：\(error.localizedDescription)")
+            DebugLogger.shared.log("[IndicatorDiskCache] 旧版缓存迁移失败（重写条目）：\(error.localizedDescription)")
             return false
         }
-        try? reader.close()
+        closeReaders()
         var packFiles: [String: String] = [:]
         for (p, w) in writers {
             try? w.handle.synchronize()
             try? w.handle.close()
             packFiles[p.rawValue] = w.name
         }
-        // 能确认旧指纹与当前配置一致的周期才写入 partFingerprints；不一致的周期留空，之后按整周期重算
-        let currentFPs = Self.currentConfigFingerprints()
-        var partFPs: [String: IndicatorConfigParts] = [:]
-        for p in KlinePeriod.allCases {
-            if legacy.configFingerprints[p.rawValue] == currentFPs[p.rawValue] {
-                partFPs[p.rawValue] = KlineChartView.currentConfigParts(period: p)
+        let partFPs: [String: IndicatorConfigParts]?
+        if let existing = legacy.partFingerprints {
+            partFPs = existing
+        } else {
+            // schema 2：仅旧整条配置指纹与当前一致的周期写入 part 信息
+            let currentFPs = Self.currentConfigFingerprints()
+            var out: [String: IndicatorConfigParts] = [:]
+            for p in KlinePeriod.allCases {
+                if legacy.configFingerprints[p.rawValue] == currentFPs[p.rawValue] {
+                    out[p.rawValue] = KlineChartView.currentConfigParts(period: p)
+                }
             }
+            partFPs = out
         }
+        let oldBytes = legacy.entries.reduce(Int64(0)) { $0 + Int64($1.length) }
         let newManifest = Manifest(
             schemaVersion: Self.schemaVersion,
-            datasetFingerprint: datasetFP,
+            datasetFingerprint: Self.computeDatasetFingerprint(),
             configFingerprints: legacy.configFingerprints,
             partFingerprints: partFPs,
+            template: template,
             packFiles: packFiles,
             entries: newEntries,
-            createdAt: Date().timeIntervalSince1970,
+            createdAt: legacy.createdAt,
             totalBytes: newEntries.reduce(0) { $0 + Int64($1.length) })
         do {
             let data = try Self.manifestEncoder.encode(newManifest)
             try data.write(to: manifestURL, options: .atomic)
-            try? fm.removeItem(atPath: oldPackURL.path)
+            var oldNames = Set<String>()
+            if let packs = legacy.packFiles { oldNames.formUnion(packs.values) }
+            if legacy.schemaVersion == 2 { oldNames.insert(legacyPackName) }
+            for name in oldNames {
+                try? fm.removeItem(at: dirURL.appendingPathComponent(name))
+            }
             let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
             let msg = String(
-                format: "[IndicatorDiskCache] 旧版缓存迁移完成：%d 条 → %d 个周期文件 · 耗时 %.0fms",
-                newEntries.count, packFiles.count, ms)
+                format: "[IndicatorDiskCache] 旧版缓存迁移 v%d→v4 完成：%d 条 · pack %.2fMB → %.2fMB · manifest %.2fMB · 耗时 %.0fms",
+                legacy.schemaVersion, newEntries.count,
+                Double(oldBytes) / 1048576.0, Double(newManifest.totalBytes) / 1048576.0,
+                Double(data.count) / 1048576.0, ms)
             DebugLogger.shared.log(msg)
             Self.appendMetrics(msg)
             return true
         } catch {
             cleanup()
-            DebugLogger.shared.log("[IndicatorDiskCache] 迁移失败（写 manifest）：\(error.localizedDescription)")
+            DebugLogger.shared.log("[IndicatorDiskCache] 旧版缓存迁移失败（写 manifest）：\(error.localizedDescription)")
             return false
         }
     }
@@ -860,7 +1189,7 @@ final class IndicatorDiskCache {
         let storedParts: IndicatorConfigParts
         if let parts = manifest?.partFingerprints?[period.rawValue], parts.subs.count == 3 {
             storedParts = parts
-        } else if meta.configFingerprint == currentParts.fullFingerprint {
+        } else if manifest?.configFingerprints[period.rawValue] == currentParts.fullFingerprint {
             storedParts = currentParts
         } else {
             return nil
@@ -903,14 +1232,16 @@ final class IndicatorDiskCache {
     }
 
     private func decodeEntry(meta: EntryMeta, period: KlinePeriod) -> ChartCacheStore.Entry? {
-        guard let fileName = manifest?.packFiles?[period.rawValue],
+        guard let template = manifest?.template,
+              let fileName = manifest?.packFiles?[period.rawValue],
               let slice = readSlice(fileName: fileName, offset: meta.offset, length: meta.length),
-              let entry = EntryDiskCodec.decode(slice) else { return nil }
+              let entry = EntryDiskCodec.decode(slice, template: template) else { return nil }
         entry.coverageStart = meta.coverageStart
         entry.coverageEnd = meta.coverageEnd
         entry.bgCoverageEnd = meta.bgCoverageEnd
         entry.prefetchDone = meta.prefetchDone
-        entry.configFingerprint = meta.configFingerprint
+        entry.configFingerprint = manifest?.configFingerprints[period.rawValue]
+            ?? manifest?.partFingerprints?[period.rawValue]?.fullFingerprint ?? ""
         entry.isPrefetching = false
         return entry
     }

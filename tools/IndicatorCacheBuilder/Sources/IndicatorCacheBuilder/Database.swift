@@ -66,6 +66,17 @@ final class Database {
         return out
     }
 
+    /// 指定周期表内行数最多的标的（用于生成共享指标线模板时取得最完整的输出线集合）
+    func metaIdWithMostRows(table: String) -> Int? {
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        let sql = "SELECT meta_id FROM \(table) GROUP BY meta_id ORDER BY COUNT(*) DESC, meta_id ASC LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
     /// 主库基线日期回落：meta 最大 last_date
     func maxLastDate() -> Int {
         guard let db else { return 0 }

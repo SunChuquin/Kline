@@ -80,9 +80,16 @@ func customLineColor(_ index: Int, line: TDXOutputLine, indicatorColor: DiskColo
 func buildMainLine(id: String, isCustom: Bool, customColor: DiskColor?,
                    i: Int, out: TDXOutputLine) -> IndicatorLine? {
     if tdxAllNaN(out.values), !isChanRow(out) { return nil }
+    return mainLineDescriptor(id: id, isCustom: isCustom, customColor: customColor,
+                              i: i, out: out, values: out.values)
+}
+
+/// 生成主图指标线的静态展示元数据（不依赖数据；供共享模板与条目组装共用）
+func mainLineDescriptor(id: String, isCustom: Bool, customColor: DiskColor?,
+                        i: Int, out: TDXOutputLine, values: [Double]) -> IndicatorLine {
     let name = prefetchDisplayName(out.name)
     if out.markerDirections != nil {
-        return IndicatorLine(name: name, values: out.values, color: ColorCodec.marketUp,
+        return IndicatorLine(name: name, values: values, color: ColorCodec.marketUp,
                              style: .pointdot, lineWidth: 1, hideValue: out.hideValue,
                              markerColors: out.markerDirections?.map { $0 ? ColorCodec.marketUp : ColorCodec.marketDown })
     }
@@ -92,7 +99,7 @@ func buildMainLine(id: String, isCustom: Bool, customColor: DiskColor?,
     } else {
         color = lineColor(from: out, fallback: mainLineDefaultColor(id, i))
     }
-    return IndicatorLine(name: name, values: out.values, color: color,
+    return IndicatorLine(name: name, values: values, color: color,
                          style: out.style, lineWidth: out.lineWidth, hideValue: out.hideValue,
                          values2: out.values2, stickWidth: out.stickWidth,
                          breakOnNaN: out.breakOnNaN, keyIndices: out.keyIndices,
@@ -263,23 +270,90 @@ func buildEntry(bars: [KlineItem], worker: TDXWorker, mainEntries: [MainIndicato
 }
 
 func buildOneMeta(metaId: Int, slot: WorkerSlot, mainEntries: [MainIndicatorEntry],
-                  subs: [SubRequest], fingerprint: String) -> MetaResult {
+                  subs: [SubRequest], fingerprint: String, template: IndicatorTemplate) throws -> MetaResult {
     var out: [PeriodEntry] = []
     out.reserveCapacity(allPeriods.count)
     for (pi, p) in allPeriods.enumerated() {
         let bars = slot.db.fetchBars(metaId: metaId, table: p.table)
         let entry = buildEntry(bars: bars, worker: slot.worker, mainEntries: mainEntries,
                                subs: subs, fingerprint: fingerprint, periodRaw: p.raw)
-        let blob = EntryDiskCodec.encode(entry)
+        let blob = try EntryDiskCodec.encode(entry, template: template)
         let meta = EntryMeta(metaId: metaId, period: p.raw, offset: 0, length: blob.count,
                              coverageStart: entry.coverageStart,
                              coverageEnd: entry.coverageEnd,
                              bgCoverageEnd: entry.bgCoverageEnd,
-                             prefetchDone: entry.prefetchDone,
-                             configFingerprint: entry.configFingerprint)
+                             prefetchDone: entry.prefetchDone)
         out.append(PeriodEntry(periodIndex: pi, blob: blob, meta: meta))
     }
     return MetaResult(entries: out)
+}
+
+/// 用最长历史标的的周线求值一次，得到全配置的完整输出线元数据（含全 NaN 线），
+/// 作为所有标的、所有周期共用的唯一一份指标线模板。
+func makeSharedTemplate(mainEntries: [MainIndicatorEntry], subs: [SubRequest],
+                        slot: WorkerSlot) throws -> IndicatorTemplate {
+    guard let templateMeta = slot.db.metaIdWithMostRows(table: "weekly") else {
+        throw CLIError("无法找到周线标的信息，生成共享指标线模板失败")
+    }
+    let bars = slot.db.fetchBars(metaId: templateMeta, table: "weekly")
+    guard !bars.isEmpty else {
+        throw CLIError("最长周线标的 meta=\(templateMeta) 数据为空，生成共享指标线模板失败")
+    }
+    let mainFormulas = mainEntries.map(\.formula)
+    guard let result = evaluatePrefetch(mainFormulas: mainFormulas, subs: subs, bars: bars,
+                                        worker: slot.worker, periodRaw: "周线") else {
+        throw CLIError("共享指标线模板求值失败（meta=\(templateMeta)）")
+    }
+
+    var mainLines: [IndicatorTemplateLine] = []
+    for (idx, id) in mainEntries.enumerated() {
+        guard idx < result.main.count else { continue }
+        let isCustom = id.id == "__custom__"
+        for (i, out) in result.main[idx].enumerated() {
+            let desc = mainLineDescriptor(id: id.id, isCustom: isCustom, customColor: nil,
+                                          i: i, out: out, values: [])
+            mainLines.append(IndicatorTemplateLine(line: desc))
+        }
+    }
+
+    var subGroups: [IndicatorTemplateSub] = []
+    for (i, _) in DefaultConfig.subKinds.enumerated() {
+        guard i < subs.count, i < result.subs.count else { continue }
+        let subReq = subs[i]
+        let raw = result.subs[i]
+        var lines: [IndicatorTemplateLine] = []
+        if subReq.customFormula != nil {
+            for (j, out) in raw.enumerated() {
+                let desc = IndicatorLine(name: prefetchDisplayName(out.name), values: [],
+                                         color: customLineColor(j, line: out, indicatorColor: nil),
+                                         style: out.style, lineWidth: out.lineWidth,
+                                         hideValue: out.hideValue)
+                lines.append(IndicatorTemplateLine(line: desc))
+            }
+        } else if subReq.kind == "VOL" || subReq.kind == "AMO" {
+            let isAmo = subReq.kind == "AMO"
+            lines.append(IndicatorTemplateLine(line: IndicatorLine(
+                name: subReq.kind, values: [],
+                color: isAmo ? ColorCodec.marketUp : ColorCodec.marketDown,
+                style: .stick, lineWidth: 1, hideValue: false, barColor: .candle)))
+            for (p, periodVal) in subReq.volPeriods.enumerated() where periodVal > 0 {
+                lines.append(IndicatorTemplateLine(line: IndicatorLine(
+                    name: "MA\(periodVal)", values: [], color: ColorCodec.maColor(p),
+                    style: .solid, lineWidth: 1, hideValue: false)))
+            }
+        } else if subReq.formula != nil {
+            for (j, out) in raw.enumerated() {
+                let desc = IndicatorLine(name: prefetchDisplayName(out.name), values: [],
+                                         color: lineColor(from: out, fallback: ColorCodec.maColor(j)),
+                                         style: out.style, lineWidth: out.lineWidth,
+                                         hideValue: out.hideValue,
+                                         barColor: out.colorStick ? .sign : .fixed)
+                lines.append(IndicatorTemplateLine(line: desc))
+            }
+        }
+        subGroups.append(IndicatorTemplateSub(slot: i, lines: lines))
+    }
+    return IndicatorTemplate(main: mainLines, subs: subGroups)
 }
 
 // MARK: - 目录清理
@@ -306,7 +380,7 @@ func runBuild(_ options: BuildOptions) throws {
     let metaDB = try Database(path: options.dbPath)
     let mainFP = metaDB.semanticKlineFingerprint()
     let baseline = options.baseline ?? metaDB.maxLastDate()
-    let datasetFP = "schema=3|build=1|baseline=\(baseline)|main=\(mainFP)"
+    let datasetFP = "schema=4|build=1|baseline=\(baseline)|main=\(mainFP)"
     let marketTypes: Set<String> = ["沪深主板", "沪深京指数", "扩展行情指数"]
     let allMetaIds = metaDB.metaRows()
         .filter { marketTypes.contains($0.type) }
@@ -355,6 +429,8 @@ func runBuild(_ options: BuildOptions) throws {
         }
     }
 
+    let template = try makeSharedTemplate(mainEntries: mainEntries, subs: subs, slot: slots[0])
+    log("共享指标线模板：主图 \(template.main.count) 线，副图 \(template.subs.map { "\($0.slot):\($0.lines.count)" }.joined(separator: "/")) 线")
     log("开始构建分片 \(options.shardIndex)/\(options.shardCount)：\(metas.count)/\(allMetaIds.count) 只 × \(allPeriods.count) 周期；workers=\(workerCount)；dataset=\(datasetFP)")
 
     var packOffsets = [Int64](repeating: 0, count: allPeriods.count)
@@ -370,24 +446,29 @@ func runBuild(_ options: BuildOptions) throws {
     while processed < total {
         let end = min(processed + batchSize, total)
         let count = end - processed
-        var batch = [MetaResult?](repeating: nil, count: count)
+        var batch = [Result<MetaResult, Error>?](repeating: nil, count: count)
         if count == 1 {
-            batch[0] = buildOneMeta(metaId: metas[processed], slot: slots[0],
-                                    mainEntries: mainEntries, subs: subs,
-                                    fingerprint: fingerprint)
+            batch[0] = Result(catching: {
+                try buildOneMeta(metaId: metas[processed], slot: slots[0],
+                                 mainEntries: mainEntries, subs: subs,
+                                 fingerprint: fingerprint, template: template)
+            })
         } else {
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: count) { j in
-                let r = buildOneMeta(metaId: metas[processed + j], slot: slots[j],
+                let r = Result(catching: {
+                    try buildOneMeta(metaId: metas[processed + j], slot: slots[j],
                                      mainEntries: mainEntries, subs: subs,
-                                     fingerprint: fingerprint)
+                                     fingerprint: fingerprint, template: template)
+                })
                 lock.lock()
                 batch[j] = r
                 lock.unlock()
             }
         }
         for j in 0..<count {
-            guard let metaResult = batch[j] else { continue }
+            guard let result = batch[j] else { continue }
+            let metaResult = try result.get()
             for pe in metaResult.entries {
                 let pi = pe.periodIndex
                 let handle = packHandles[pi]
@@ -423,10 +504,11 @@ func runBuild(_ options: BuildOptions) throws {
     let partFPs = Dictionary(uniqueKeysWithValues: allPeriods.map { ($0.raw, parts) })
     let totalBytes = periodEntries.reduce(Int64(0)) { $0 + Int64($1.length) }
     let manifest = Manifest(
-        schemaVersion: 3,
+        schemaVersion: 4,
         datasetFingerprint: datasetFP,
         configFingerprints: configFPs,
         partFingerprints: partFPs,
+        template: template,
         packFiles: packFiles,
         entries: periodEntries,
         createdAt: Date().timeIntervalSince1970,
@@ -489,8 +571,8 @@ func runMerge(shardDirs: [String], outDir: String) throws {
             throw CLIError("分片缺少 manifest：\(mp)")
         }
         let m = try JSONDecoder().decode(Manifest.self, from: data)
-        guard m.schemaVersion == 3 else {
-            throw CLIError("分片 manifest schemaVersion=\(m.schemaVersion) != 3：\(mp)")
+        guard m.schemaVersion == 4 else {
+            throw CLIError("分片 manifest schemaVersion=\(m.schemaVersion) != 4：\(mp)")
         }
         manifests.append((dir, m))
     }
@@ -504,6 +586,9 @@ func runMerge(shardDirs: [String], outDir: String) throws {
         }
         if let bp = base.partFingerprints, let mp = m.partFingerprints, bp != mp {
             throw CLIError("分片 partFingerprints 不一致：\(dir)")
+        }
+        if m.template != base.template {
+            throw CLIError("分片 template 不一致：\(dir)")
         }
     }
 
@@ -583,10 +668,11 @@ func runMerge(shardDirs: [String], outDir: String) throws {
         return (periodOrder[a.period] ?? 99) < (periodOrder[b.period] ?? 99)
     }
     let outManifest = Manifest(
-        schemaVersion: 3,
+        schemaVersion: 4,
         datasetFingerprint: base.datasetFingerprint,
         configFingerprints: base.configFingerprints,
         partFingerprints: base.partFingerprints,
+        template: base.template,
         packFiles: newPackFiles,
         entries: allEntries,
         createdAt: Date().timeIntervalSince1970,
