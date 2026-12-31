@@ -52,8 +52,8 @@ struct FloatingAccessoryPanel: View {
     @ObservedObject private var training = TrainingSessionController.shared
     /// 图表上报的副图区域高度（快捷面板覆盖到主图底边，把全部副图盖住）
     @ObservedObject private var panelLayout = QuickPanelLayout.shared
-    /// 图表选价模式状态（面板底部固定选价栏）
-    @ObservedObject private var pricePicker = QuickTradePricePicker.shared
+    /// 是否处于图表选价模式（只订阅开关，选价预览更新由底部独立子视图订阅）
+    @State private var isPricePicking = false
 
     /// 面板高度占屏幕高度比例（仅图表几何未就绪 / 主图放大无副图时回退）
     private var heightFraction: CGFloat {
@@ -106,8 +106,8 @@ struct FloatingAccessoryPanel: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if pricePicker.isPicking {
-                    pricePickerBar
+                if isPricePicking {
+                    QuickPricePickerBar()
                 }
             }
             .frame(width: geo.size.width, height: panelHeight(in: geo.size.height))
@@ -122,13 +122,26 @@ struct FloatingAccessoryPanel: View {
         }
         // 不加全屏遮罩/点外关闭：面板只覆盖副图区域，上方主图需保持可见并可正常
         // 点击十字光标、左右拖动（手势穿透到下层 KlineDetailView）；关闭走头部关闭按钮。
+        .onReceive(QuickTradePricePicker.shared.$isPicking) { picking in
+            isPricePicking = picking
+        }
         .onDisappear {
             QuickTradePricePicker.shared.cancel()
         }
     }
 
-    /// 图表选价模式固定操作栏：实时选中价格 + 取消/确认（不因内容区滚动而丢失）
-    private var pricePickerBar: some View {
+    /// 关闭统一走淡出动画（同时退出图表选价，避免遗留选价光标）
+    private func close() {
+        if QuickTradePricePicker.shared.isPicking { QuickTradePricePicker.shared.cancel() }
+        withAnimation(.easeOut(duration: 0.15)) { onClose() }
+    }
+}
+
+/// 图表选价模式固定操作栏：独立观察 picker，只重绘选价栏本身（不牵动整块快捷交易面板）
+private struct QuickPricePickerBar: View {
+    @ObservedObject private var picker = QuickTradePricePicker.shared
+
+    var body: some View {
         VStack(spacing: 0) {
             Rectangle().fill(AppColors.separator).frame(height: 0.5)
             HStack(spacing: 10) {
@@ -138,7 +151,7 @@ struct FloatingAccessoryPanel: View {
                         Text("图表选价").font(.system(size: 10.5, weight: .semibold))
                     }
                     .foregroundColor(AppColors.accent)
-                    Text(pricePicker.previewPrice.map { SimFormat.price($0) } ?? "—")
+                    Text(picker.previewPrice.map { SimFormat.price($0) } ?? "—")
                         .font(.system(size: 19, weight: .bold, design: .monospaced))
                         .foregroundColor(AppColors.textPrimary)
                         .lineLimit(1)
@@ -174,23 +187,17 @@ struct FloatingAccessoryPanel: View {
                         .foregroundColor(Color.white)
                         .frame(width: 48, height: 34)
                         .background(RoundedRectangle(cornerRadius: 8)
-                            .fill(pricePicker.previewPrice != nil ? AppColors.accent : AppColors.textTertiary))
+                            .fill(picker.previewPrice != nil ? AppColors.accent : AppColors.textTertiary))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(pricePicker.previewPrice == nil)
+                .disabled(picker.previewPrice == nil)
                 .accessibilityIdentifier("quickTrade.pickConfirm")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
             .background(AppColors.cardBackground)
         }
-    }
-
-    /// 关闭统一走淡出动画（同时退出图表选价，避免遗留选价光标）
-    private func close() {
-        if QuickTradePricePicker.shared.isPicking { QuickTradePricePicker.shared.cancel() }
-        withAnimation(.easeOut(duration: 0.15)) { onClose() }
     }
 }
 

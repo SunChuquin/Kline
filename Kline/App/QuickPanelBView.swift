@@ -42,7 +42,8 @@ struct QuickPanelBView: View {
     @ObservedObject private var rowCache = MarketRowCache.shared
     @ObservedObject private var dbm = DatabaseManager.shared
     @ObservedObject private var rules = SimTradeRulesProjection.shared
-    @ObservedObject private var pricePicker = QuickTradePricePicker.shared
+    /// 仅订阅选价模式开关（不订阅 previewPrice，避免拖动十字光标时整个工作台每帧重绘）
+    @State private var isPricePicking = false
 
     // MARK: UI 状态
 
@@ -168,6 +169,9 @@ struct QuickPanelBView: View {
         }
         .background(AppColors.pageBackground)
         .onAppear(perform: handleAppear)
+        .onReceive(QuickTradePricePicker.shared.$isPicking) { picking in
+            isPricePicking = picking
+        }
         .onChange(of: lastPrice) { newValue in
             guard priceType == .limit, !didEditPrice, let value = newValue else {
                 if priceType == .market { refreshPriceText() }
@@ -294,7 +298,7 @@ struct QuickPanelBView: View {
 
     private func switchSegment(_ next: Segment) {
         guard next != segment else { return }
-        if pricePicker.isPicking { QuickTradePricePicker.shared.cancel() }
+        if isPricePicking { QuickTradePricePicker.shared.cancel() }
         errorText = nil
         successText = nil
         withAnimation(.easeInOut(duration: 0.15)) { segment = next }
@@ -437,8 +441,8 @@ struct QuickPanelBView: View {
 
     private func miniChart(_ closes: [Double], tint: Color) -> some View {
         QuickMiniSparkline(values: closes, tint: tint)
-            .frame(width: 92, height: 50)
-            .padding(4)
+            .frame(width: 78, height: 48)
+            .padding(3)
             .background(RoundedRectangle(cornerRadius: 7).fill(AppColors.cardHoverBackground))
     }
 
@@ -457,7 +461,6 @@ struct QuickPanelBView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     priceQuickGroup(meta: meta)
                     qtyQuickGroup
-                    formMessage
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -470,7 +473,6 @@ struct QuickPanelBView: View {
                 priceQuickGroup(meta: meta)
                 qtyGroup
                 qtyQuickGroup
-                formMessage
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
@@ -506,7 +508,7 @@ struct QuickPanelBView: View {
                     .background(RoundedRectangle(cornerRadius: 8).fill(AppColors.cardBackground))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
-                            .stroke(pricePicker.isPicking ? AppColors.accent : Color.clear, lineWidth: 1.2)
+                            .stroke(isPricePicking ? AppColors.accent : Color.clear, lineWidth: 1.2)
                     )
                     .disabled(priceType != .limit)
                     .onChange(of: priceText) { newValue in handlePriceTextChange(newValue) }
@@ -516,19 +518,23 @@ struct QuickPanelBView: View {
                 Button {
                     beginPricePick()
                 } label: {
-                    Image(systemName: "scope")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(pricePicker.isPicking ? Color.white : AppColors.accent)
-                        .frame(width: 34, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 8)
-                            .fill(pricePicker.isPicking ? AppColors.accent : AppColors.cardBackground))
-                        .contentShape(Rectangle())
+                    HStack(spacing: 2) {
+                        Image(systemName: "scope")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("选价")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundColor(isPricePicking ? Color.white : AppColors.accent)
+                    .frame(width: 46, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 8)
+                        .fill(isPricePicking ? AppColors.accent : AppColors.cardBackground))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("图表选价")
                 .accessibilityIdentifier("quickTrade.pickPrice")
             }
-            if pricePicker.isPicking {
+            if isPricePicking {
                 HStack(spacing: 4) {
                     Image(systemName: "scope").font(.system(size: 9, weight: .bold))
                     Text("图表选价中：在主图拖动十字光标选择价格")
@@ -644,21 +650,6 @@ struct QuickPanelBView: View {
     private func quickPercentChip(_ title: String, pct: Double, color: Color) -> some View {
         let target = percentPrice(pct: pct)
         return quickPriceChip(title, target: target, color: color)
-    }
-
-    @ViewBuilder
-    private var formMessage: some View {
-        if let message = errorText {
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.statusError)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if let message = successText {
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundColor(AppColors.statusSuccess)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     // MARK: 底部下单确认区（固定区域）

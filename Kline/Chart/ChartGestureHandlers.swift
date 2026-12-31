@@ -413,7 +413,9 @@ extension KlineChartView {
     /// 退出时恢复原光标（原先无光标则清除），保证不影响普通看盘十字光标。
     func handlePricePickerStateChange(_ picking: Bool, width: CGFloat, candleSpacing: CGFloat,
                                       mainTop: CGFloat, mainBottom: CGFloat, mainHeight: CGFloat) {
-        guard isMainTile else { return }
+        // 仅当前页主格响应；邻卡预渲染（reportsQuickPanelGeometry=false）与联动态非主格不参与，
+        // 避免多个 KlineChartView 同时改选价
+        guard isMainTile, reportsQuickPanelGeometry else { return }
         if picking {
             guard !isPricePicking else { return }
             pricePickHadCursor = selectedIndex != nil
