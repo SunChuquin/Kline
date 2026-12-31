@@ -30,7 +30,13 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
     case alertRecords
     /// 单人训练（TrainingSetupSheet）
     case training
-    /// 双盲训练（TrainingSetupSheet，训练图表隐藏标的名称/代码与时间轴）
+    /// 周线单图双盲训练（固定周线单图，隐藏标的名称/代码与时间轴）
+    case blindWeekly
+    /// 月线单图双盲训练（固定月线单图，隐藏标的名称/代码与时间轴）
+    case blindMonthly
+    /// 季线单图双盲训练（固定季线单图，隐藏标的名称/代码与时间轴）
+    case blindQuarterly
+    /// 联动双盲训练（沿用联动多图布局，隐藏标的名称/代码与时间轴；保留旧 rawValue 兼容已保存布局）
     case blindTraining
     /// 布局编辑器（PageLayoutEditorView）
     case layoutEditor
@@ -52,7 +58,10 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return "个人中心"
         case .alertRecords: return "触发记录"
         case .training: return "单人训练"
-        case .blindTraining: return "双盲训练"
+        case .blindWeekly: return "周线双盲"
+        case .blindMonthly: return "月线双盲"
+        case .blindQuarterly: return "季线双盲"
+        case .blindTraining: return "联动双盲"
         case .layoutEditor: return "布局编辑"
         case .lanSync: return "联机同步"
         case .pythonLab: return "引擎实验室"
@@ -70,7 +79,10 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return "主题与页面布局"
         case .alertRecords: return "条件单触发历史"
         case .training: return "逐根复盘历史行情"
-        case .blindTraining: return "隐藏标的与时间轴"
+        case .blindWeekly: return "周线单图 · 隐藏标的与时间轴"
+        case .blindMonthly: return "月线单图 · 隐藏标的与时间轴"
+        case .blindQuarterly: return "季线单图 · 隐藏标的与时间轴"
+        case .blindTraining: return "联动多图 · 隐藏标的与时间轴"
         case .layoutEditor: return "自定义四档页面布局"
         case .lanSync: return "局域网设备间同步"
         case .pythonLab: return "Python 引擎下载与调试"
@@ -88,7 +100,7 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return "person.circle"
         case .alertRecords: return "clock.arrow.circlepath"
         case .training: return "graduationcap"
-        case .blindTraining: return "eye.slash"
+        case .blindWeekly, .blindMonthly, .blindQuarterly, .blindTraining: return "eye.slash"
         case .layoutEditor: return "square.grid.3x3"
         case .lanSync: return "arrow.triangle.2.circlepath.circle"
         case .pythonLab: return "terminal"
@@ -106,7 +118,7 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .profile: return AppColors.accent
         case .alertRecords: return .pink
         case .training: return AppColors.statusSuccess
-        case .blindTraining: return AppColors.accent
+        case .blindWeekly, .blindMonthly, .blindQuarterly, .blindTraining: return AppColors.accent
         case .layoutEditor: return .indigo
         case .lanSync: return .cyan
         case .pythonLab: return .mint
@@ -119,8 +131,19 @@ enum HomeEntryKind: String, CaseIterable, Identifiable {
         case .tech: return .tech
         case .picker: return .picker
         case .strategy: return .strategy
-        case .search, .condOrder, .profile, .alertRecords, .training, .blindTraining,
+        case .search, .condOrder, .profile, .alertRecords, .training,
+             .blindWeekly, .blindMonthly, .blindQuarterly, .blindTraining,
              .layoutEditor, .lanSync, .pythonLab: return nil
+        }
+    }
+
+    /// 双盲入口对应的固定单周期；联动双盲返回 nil（沿用联动多图布局）
+    var blindFixedPeriod: KlinePeriod? {
+        switch self {
+        case .blindWeekly: return .weekly
+        case .blindMonthly: return .monthly
+        case .blindQuarterly: return .quarterly
+        default: return nil
         }
     }
 }

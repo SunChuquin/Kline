@@ -32,9 +32,11 @@ struct HomeEntryActions {
         case .profile: onProfile()
         case .alertRecords: onOpenAlertRecords()
         case .training: TrainingSetupRouter.shared.isPresented = true
-        case .blindTraining:
-            // 双盲训练不走设置窗：点击入口立即随机抽取标的与起始日，直接进入训练图表
-            Task { @MainActor in _ = await TrainingSessionController.shared.beginBlindRandom() }
+        case .blindWeekly, .blindMonthly, .blindQuarterly, .blindTraining:
+            // 双盲训练不走设置窗：点击入口立即随机抽取标的与起始日，直接进入对应布局的训练图表
+            // 周/月/季双盲固定单图周期；联动双盲沿用联动多图布局
+            let period = kind.blindFixedPeriod
+            Task { @MainActor in _ = await TrainingSessionController.shared.beginBlindRandom(period: period) }
         case .layoutEditor: onOpenLayoutEditor()
         case .lanSync: onOpenLANSync()
         case .pythonLab: onOpenPythonLab()

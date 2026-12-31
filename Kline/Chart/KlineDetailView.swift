@@ -960,6 +960,11 @@ struct KlineDetailView: View {
     private var trainingActive: Bool { isTraining && trainer.isActive }
     /// 是否处于双盲训练态：隐藏标的名称/代码与时间轴，避免暴露标的信息与日期
     private var blindTrainingActive: Bool { trainingActive && trainer.isBlind }
+    /// 单周期双盲固定周期（周/月/季）；nil = 非双盲或联动双盲（沿用联动多图布局）
+    private var blindFixedPeriod: KlinePeriod? {
+        guard trainingActive, trainer.isBlind else { return nil }
+        return trainer.blindPeriod
+    }
     /// 透传给各 K 线图的右边界训练日（非训练态为 nil）
     private var trainingMaxDateValue: Int? { trainingActive ? trainer.trainingDate : nil }
 
@@ -979,13 +984,17 @@ struct KlineDetailView: View {
         self.onClose = onClose
     }
 
-    private var currentSeries: ChartSeries? {
-        switch config.selectedPeriod {
+    private func storedSeries(for period: KlinePeriod) -> ChartSeries? {
+        switch period {
         case .weekly: return weeklySeries
         case .monthly: return monthlySeries
         case .quarterly: return quarterlySeries
         case .yearly: return yearlySeries
         }
+    }
+
+    private var currentSeries: ChartSeries? {
+        storedSeries(for: config.selectedPeriod)
     }
 
     /// K 线详情页是否有任何弹窗 / 覆盖层打开（聚合全部弹窗 state）。
@@ -1090,15 +1099,19 @@ struct KlineDetailView: View {
 
     // MARK: 钻取单图：effective* 覆盖计算属性
 
-    /// 真正用于所有显示判断的"是否联动"：钻取模式下即使 dualLink=true，也强制单图布局
-    private var effectiveDual: Bool { dualLink && drillIn == nil }
+    /// 真正用于所有显示判断的"是否联动"：周/月/季单周期双盲强制单图；钻取模式也强制单图
+    private var effectiveDual: Bool { blindFixedPeriod == nil && dualLink && drillIn == nil }
     private var effectiveName: String { drillIn?.name ?? item.name }
     private var effectiveCode: String { drillIn?.code ?? item.displayCode }
     private var effectiveType: String { drillIn?.type ?? item.type }
     private var effectiveMetaID: Int { drillIn?.metaID ?? item.id }
-    private var effectivePeriod: KlinePeriod { drillIn?.period ?? config.selectedPeriod }
-    /// 当前实际要显示的 series：钻取时用 drillInSeries，否则仍用 currentSeries
-    private var effectiveSeries: ChartSeries? { drillIn != nil ? drillInSeries : currentSeries }
+    private var effectivePeriod: KlinePeriod { blindFixedPeriod ?? drillIn?.period ?? config.selectedPeriod }
+    /// 当前实际要显示的 series：单周期双盲取固定周期；钻取取 drillInSeries；否则取当前选中周期
+    private var effectiveSeries: ChartSeries? {
+        if drillIn != nil { return drillInSeries }
+        if let p = blindFixedPeriod { return storedSeries(for: p) }
+        return currentSeries
+    }
 
     /// 信息栏顶部相对整页顶部的偏移 = 顶部2留白 + 工具栏行实测高 + 分隔线0.5
     private var infoBarTopOffset: CGFloat {
@@ -1698,8 +1711,8 @@ struct KlineDetailView: View {
 
             // 单图（普通单图 or 钻取单图）：在返回按钮右侧直接显示「标的名称 + 标的代码」，替代原先的独立信息栏
             if blindTrainingActive {
-                // 双盲训练：隐藏标的名称与代码，仅保留中性的模式名
-                Text("双盲训练")
+                // 双盲训练：隐藏标的名称与代码，仅保留中性的模式名（周线双盲/月线双盲/季线双盲/联动双盲）
+                Text(trainer.blindTitle)
                     .font(.system(size: compact ? 12 : 14, weight: .bold))
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(1)
@@ -1904,10 +1917,11 @@ struct KlineDetailView: View {
                     .frame(width: normW, height: btnH)
                     .contentShape(Rectangle())
             }
-            .disabled(effectiveDual && rangeLinkEnabled)
+            .disabled(blindFixedPeriod != nil || (effectiveDual && rangeLinkEnabled))
             .accessibilityLabel(
-                !effectiveDual ? "进入联动模式"
-                               : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）" : "开启光标联动（所有视图按日期同步）"))
+                blindFixedPeriod != nil ? "\(trainer.blindTitle)已锁定单周期"
+                : (!effectiveDual ? "进入联动模式"
+                                  : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）" : "开启光标联动（所有视图按日期同步）")))
 
             if !cursorLinkOnly {
             // 镜像按钮：airplane.departure（正常）/ airplane.arrival（空头镜像）
@@ -2645,16 +2659,18 @@ struct KlineDetailView: View {
         case .general:
             SettingsGroupCard {
                 SettingsSelectionRow(title: "行情周期",
-                                     value: config.selectedPeriod.rawValue) {
+                                     value: effectivePeriod.rawValue) {
                     DebugLogger.shared.log("[settings] 点击「行情周期」行")
                     activeSettingsPicker = .period
                 }
+                .disabled(blindFixedPeriod != nil)
                 SettingsInsetDivider(leadingInset: 20)
                 SettingsSelectionRow(title: "联动视图数量",
                                      value: linkedViewCount.label) {
                     DebugLogger.shared.log("[settings] 点击「联动视图数量」行")
                     activeSettingsPicker = .viewCount
                 }
+                .disabled(blindFixedPeriod != nil)
             }
         case .display:
             SettingsGroupCard {

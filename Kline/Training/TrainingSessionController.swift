@@ -45,6 +45,8 @@ final class TrainingSessionController: ObservableObject {
     @Published private(set) var meta: MetaItem?
     /// 是否双盲训练：训练图表隐藏标的名称/代码与时间轴
     @Published private(set) var isBlind: Bool = false
+    /// 双盲训练的固定单周期：nil = 联动多图双盲；非 nil = 固定该周期的单图双盲（周/月/季）
+    @Published private(set) var blindPeriod: KlinePeriod? = nil
     /// 训练账户类型（百分比 / 仓位金额）
     @Published private(set) var accountType: TrainAccountType = .percent
     /// 仓位金额账户的初始本金（百分比账户 = 名义本金）
@@ -216,16 +218,24 @@ final class TrainingSessionController: ObservableObject {
     /// 双盲训练快捷启动是否在途（防止连续点击重复开后端流程）
     private var blindStartInFlight = false
 
-    /// 首页「双盲训练」快捷入口：不走设置窗，立即随机抽取可训练标的与起始日并开始训练。
+    /// 双盲模式标题：周线双盲 / 月线双盲 / 季线双盲 / 联动双盲
+    var blindTitle: String {
+        if let p = blindPeriod { return "\(p.rawValue)双盲" }
+        return "联动双盲"
+    }
+
+    /// 首页双盲快捷入口：不走设置窗，立即随机抽取可训练标的与起始日并开始训练。
+    /// - Parameter period: 固定单图双盲周期（周/月/季）；nil = 联动多图双盲
     /// 账户类型 / 本金 / 交易模式沿用单人训练上次的持久化设置；金额账户无满足条件标的时回落百分比账户。
     @discardableResult
-    func beginBlindRandom() async -> Bool {
+    func beginBlindRandom(period: KlinePeriod? = nil) async -> Bool {
+        let modeTitle = period.map { "\($0.rawValue)双盲" } ?? "联动双盲"
         if isActive {
-            DebugLogger.shared.log("[Training] 双盲训练忽略点击：已有训练会话 metaID=\(meta?.id ?? 0)")
+            DebugLogger.shared.log("[Training] \(modeTitle)忽略点击：已有训练会话 metaID=\(meta?.id ?? 0)")
             return false
         }
         guard !blindStartInFlight else {
-            DebugLogger.shared.log("[Training] 双盲训练忽略点击：启动流程在途")
+            DebugLogger.shared.log("[Training] \(modeTitle)忽略点击：启动流程在途")
             return false
         }
         blindStartInFlight = true
@@ -234,7 +244,7 @@ final class TrainingSessionController: ObservableObject {
         // 冷启动时主库 metaList 异步加载（实测 ~1s）：点击过早会拿到空列表导致静默无反应，
         // 这里等待主库就绪（最多约 3 秒，期间不阻塞主线程）；若期间已有训练会话则让位
         if DatabaseManager.shared.metaList.isEmpty {
-            DebugLogger.shared.log("[Training] 双盲训练：等待主库 metaList 就绪")
+            DebugLogger.shared.log("[Training] \(modeTitle)：等待主库 metaList 就绪")
             for _ in 0..<60 {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 if isActive { return false }
@@ -261,12 +271,12 @@ final class TrainingSessionController: ObservableObject {
             if let picked = await pickAffordableBlind(from: pool, capital: capital, cutoff: cutoff) {
                 if await begin(meta: picked.meta, startDate: TrainingDateMath.int(from: picked.date),
                                accountType: .fixedAmount, capital: capital,
-                               tradeMode: tradeMode, blind: true) {
-                    DebugLogger.shared.log("[Training] 双盲训练启动成功（金额账户）metaID=\(picked.meta.id) start=\(TrainingDateMath.int(from: picked.date))")
+                               tradeMode: tradeMode, blind: true, blindPeriod: period) {
+                    DebugLogger.shared.log("[Training] \(modeTitle)启动成功（金额账户）metaID=\(picked.meta.id) start=\(TrainingDateMath.int(from: picked.date))")
                     return true
                 }
             }
-            DebugLogger.shared.log("[Training] 双盲训练启动：金额账户无满足 2 手标的或行情为空，回落百分比账户")
+            DebugLogger.shared.log("[Training] \(modeTitle)启动：金额账户无满足 2 手标的或行情为空，回落百分比账户")
         }
 
         // 百分比账户：逐只随机候选尝试，跳过实际周线为空（如数据截止日过滤后无数据）的标的
@@ -276,12 +286,12 @@ final class TrainingSessionController: ObservableObject {
                   let date = TrainingDateMath.randomDate(lower: lower, upper: upper) else { continue }
             let start = TrainingDateMath.int(from: date)
             if await begin(meta: meta, startDate: start,
-                           accountType: .percent, tradeMode: tradeMode, blind: true) {
-                DebugLogger.shared.log("[Training] 双盲训练启动成功 metaID=\(meta.id) start=\(start) cutoff=\(cutoff ?? 0)")
+                           accountType: .percent, tradeMode: tradeMode, blind: true, blindPeriod: period) {
+                DebugLogger.shared.log("[Training] \(modeTitle)启动成功 metaID=\(meta.id) start=\(start) cutoff=\(cutoff ?? 0)")
                 return true
             }
         }
-        DebugLogger.shared.log("[Training] 双盲训练启动失败：候选标的均无可用周线数据 cutoff=\(cutoff ?? 0)")
+        DebugLogger.shared.log("[Training] \(modeTitle)启动失败：候选标的均无可用周线数据 cutoff=\(cutoff ?? 0)")
         return false
     }
 
@@ -314,12 +324,15 @@ final class TrainingSessionController: ObservableObject {
     ///   - accountType: 百分比账户（不校验资金）/ 仓位金额账户（固定本金，买入校验）
     ///   - capital: 仓位金额账户的初始本金；百分比账户忽略（内部取名义本金）
     ///   - tradeMode: 交易模式：当根收盘价成交（下单即刻成交）/ 下一根委托（挂到下一根周线成交）
+    ///   - blind: 是否双盲训练（隐藏标的名称/代码与时间轴）
+    ///   - blindPeriod: 双盲固定单周期；nil = 联动多图双盲
     @discardableResult
     func begin(meta: MetaItem, startDate: Int,
                accountType: TrainAccountType = .percent,
                capital: Double = TrainAccountRule.defaultCapital,
                tradeMode: TrainTradeMode = .sameDayClose,
-               blind: Bool = false) async -> Bool {
+               blind: Bool = false,
+               blindPeriod: KlinePeriod? = nil) async -> Bool {
         // 周线查询放到后台线程，避免主线程 dbQueue.sync
         let raw = await DatabaseManager.shared.fetchWeeklyDataAsync(metaId: meta.id)  // date 降序
         let sorted = raw.sorted { $0.date < $1.date }                      // 升序
@@ -329,9 +342,9 @@ final class TrainingSessionController: ObservableObject {
         let anchor = sorted.last(where: { $0.date <= startDate })?.date ?? sorted[0].date
 
         bars = sorted
-        // 训练页与非训练详情页一致：打开标的即联动多图（联动布局全局共享，configs(for:) 为纯推导）
-        self.meta = meta
+        // 先写双盲模式/周期再发布 meta：避免根视图生成训练页首帧时拿到旧模式，闪一下错误布局
         self.isBlind = blind
+        self.blindPeriod = blind ? blindPeriod : nil
         self.accountType = accountType
         // 百分比账户用名义本金做「仓位比例 → 股数」的换算基，不参与资金校验
         self.initialCapital = accountType == .fixedAmount ? max(0, capital) : TrainAccountRule.notionalCapital
@@ -352,6 +365,8 @@ final class TrainingSessionController: ObservableObject {
         investedCostValue = 0
         sessionID = TrainingStore.shared.createSession(metaID: meta.id, code: meta.code,
                                                        name: meta.name, startDate: anchor)
+        // 训练页与非训练详情页一致：联动双盲沿用联动多图；周/月/季双盲由 KlineDetailView 按 blindPeriod 固定单图
+        self.meta = meta
         // 起始日即最新日：一开始就到位，直接判定结束并落库
         if anchor == last.date {
             TrainingStore.shared.finishSession(id: sessionID, endDate: last.date)
@@ -420,6 +435,7 @@ final class TrainingSessionController: ObservableObject {
         }
         meta = nil
         isBlind = false
+        blindPeriod = nil
         trades = []
         conditions = []
         alerts = []

@@ -131,8 +131,8 @@ private struct QuickTrainingPanelView: View {
     /// 训练信息行：标的名 + 代码、训练日、已交易笔数，结束态追加「训练已完成」
     private func infoRow(meta: MetaItem) -> some View {
         HStack(spacing: 8) {
-            // 双盲训练：隐藏标的名称与代码（含训练日日期），避免面板泄露标的信息
-            Text(training.isBlind ? "双盲训练" : meta.name)
+            // 双盲训练：隐藏标的名称与代码（含训练日日期），仅显示中性模式名，避免面板泄露标的信息
+            Text(training.isBlind ? training.blindTitle : meta.name)
                 .font(.system(size: 13, weight: .bold))
                 .foregroundColor(AppColors.textPrimary)
                 .lineLimit(1)
