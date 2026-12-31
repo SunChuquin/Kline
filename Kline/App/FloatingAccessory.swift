@@ -11,6 +11,35 @@
 import SwiftUI
 import Combine
 
+// MARK: - 快捷交易面板布局
+
+/// 快捷交易面板覆盖高度偏好：图表上报「主图底边到屏幕底边」的高度（= 全部副图区域），
+/// 多图取最大值，主图放大 / 无副图上报 -1（面板回退默认高度）。
+struct QuickPanelSubchartHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = -1
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let v = nextValue()
+        if v > value { value = v }
+    }
+}
+
+/// 快捷交易面板布局共享状态：仅承载低频几何值（图表面板高度、屏幕旋转时变化），
+/// 由 KlineDetailView 上报、FloatingAccessoryPanel 读取（只观察它、不牵动根视图）。
+@MainActor
+final class QuickPanelLayout: ObservableObject {
+    static let shared = QuickPanelLayout()
+    /// 主图底边到屏幕底边的高度（= 所有副图区域高度）；nil = 未测量 / 主图放大
+    @Published private(set) var subchartHeight: CGFloat?
+
+    private init() {}
+
+    func setSubchartHeight(_ value: CGFloat?) {
+        if let old = subchartHeight, let new = value, abs(old - new) < 0.5 { return }
+        if subchartHeight == nil && value == nil { return }
+        subchartHeight = value
+    }
+}
+
 // MARK: - 底部面板
 
 /// 悬浮按钮点开的底部面板：样式对齐「指标选择面板」——35% 黑色遮罩（点击关闭）、
@@ -22,8 +51,10 @@ struct FloatingAccessoryPanel: View {
 
     /// 训练态：面板整体切到训练下单面板，标题与内容随之变化
     @ObservedObject private var training = TrainingSessionController.shared
+    /// 图表上报的副图区域高度（快捷面板覆盖到主图底边，把全部副图盖住）
+    @ObservedObject private var panelLayout = QuickPanelLayout.shared
 
-    /// 面板高度占屏幕高度比例（方案 B 固定 0.60）
+    /// 面板高度占屏幕高度比例（仅图表几何未就绪 / 主图放大无副图时回退）
     private var heightFraction: CGFloat {
         // 训练态：内容固定为「训练信息 + 持仓 + 条件单入口 + 紧凑票面 + 成交记录」，
         // 统一给足高度，避免票面/成交记录被裁
@@ -31,44 +62,48 @@ struct FloatingAccessoryPanel: View {
         return 0.60
     }
 
+    /// 面板高度：优先「覆盖所有副图」—— 顶部贴齐主图底边（高度 = 主图底到屏幕底），
+    /// 使主图完整露出且可继续点击十字光标 / 左右拖动；无副图几何时回退默认比例。
+    private func panelHeight(in totalHeight: CGFloat) -> CGFloat {
+        let fallback = min(totalHeight * heightFraction, 660)
+        guard let subchartHeight = panelLayout.subchartHeight, subchartHeight > 0 else { return fallback }
+        return min(max(subchartHeight, 160), totalHeight)
+    }
+
     var body: some View {
         GeometryReader { geo in
-            ZStack(alignment: .bottom) {
-                Color.black.opacity(0.35).ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { close() }
-                VStack(spacing: 0) {
-                    // 头部：标题 + 关闭（字号/间距对齐 sheetHeader）
-                    HStack {
-                        Text(training.isActive ? "训练下单" : "快捷面板")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundColor(AppColors.textPrimary)
-                        Spacer()
-                        Button("关闭") { close() }
-                            .font(.system(size: 14))
-                            .foregroundColor(AppColors.accent)
-                            .accessibilityIdentifier("accessory.close")
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    Divider()
-                    // 内容区：内容高度可能超过面板高度，统一包一层纵向滚动
-                    ScrollView(.vertical, showsIndicators: false) {
-                        panelContent
-                            .frame(maxWidth: .infinity, alignment: .top)
-                    }
+            VStack(spacing: 0) {
+                // 头部：标题 + 关闭（字号/间距对齐 sheetHeader）
+                HStack {
+                    Text(training.isActive ? "训练下单" : "快捷面板")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(AppColors.textPrimary)
+                    Spacer()
+                    Button("关闭") { close() }
+                        .font(.system(size: 14))
+                        .foregroundColor(AppColors.accent)
+                        .accessibilityIdentifier("accessory.close")
                 }
-                .frame(width: geo.size.width, height: min(geo.size.height * heightFraction, 660))
-                .background(AppColors.cardBackground)
-                // 只圆顶部两角：底边贴紧物理屏幕底边后，底部若保留圆角，两角会露出深色遮罩
-                .clipShape(TopRoundedCornerRect(radius: 16))
-                // ⚠️ 固定高度面板直接加 .ignoresSafeArea 无效：容器内默认居中放置，
-                // 面板只下移半个 inset、底部仍留灰缝（露出遮罩）。必须用贪婪 frame(alignment:.bottom)
-                // 把面板钉在容器底边（与 bottomSheet 同一处理）
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .ignoresSafeArea(edges: .bottom)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                Divider()
+                // 内容区：内容高度可能超过面板高度，统一包一层纵向滚动
+                ScrollView(.vertical, showsIndicators: false) {
+                    panelContent
+                        .frame(maxWidth: .infinity, alignment: .top)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: geo.size.width, height: panelHeight(in: geo.size.height))
+            .background(AppColors.cardBackground)
+            // 只圆顶部两角：底边贴紧物理屏幕底边
+            .clipShape(TopRoundedCornerRect(radius: 16))
+            // ⚠️ 固定高度面板直接加 .ignoresSafeArea 无效：容器内默认居中放置，
+            // 面板只下移半个 inset、底部仍留灰缝。必须用贪婪 frame(alignment:.bottom)
+            // 把面板钉在容器底边（与 bottomSheet 同一处理）
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(edges: .bottom)
         }
+        // 不加全屏遮罩/点外关闭：面板只覆盖副图区域，上方主图需保持可见并可正常
+        // 点击十字光标、左右拖动（手势穿透到下层 KlineDetailView）；关闭走头部「关闭」按钮。
     }
 
     /// 面板内容：非训练态固定方案 B（分页式面板）；训练态整块走训练面板

@@ -136,6 +136,9 @@ struct KlineChartView: View {
     let isRangeBaseTile: Bool
     /// 首屏图表内容（K线数据 + 主/副图指标 + as-of 合成点）是否已加载完：上抛详情页用于延后悬浮按钮出现
     let onContentReady: ((Bool) -> Void)?
+    /// 是否上报「快捷交易面板覆盖高度」（主图底边到屏幕底边 = 全部副图区域高度）；
+    /// 邻卡预渲染只读、不参与，需关闭上报避免覆盖当前页测量值
+    let reportsQuickPanelGeometry: Bool
 
     // 交互状态
     @State var selectedIndex: Int? = nil
@@ -251,6 +254,7 @@ struct KlineChartView: View {
          isMainTile: Bool = false,
          rangeLinkEnabled: Bool = false,
          isRangeBaseTile: Bool = false,
+         reportsQuickPanelGeometry: Bool = true,
          onContentReady: ((Bool) -> Void)? = nil) {
         self.series = series
         self.metaId = metaId
@@ -289,6 +293,7 @@ struct KlineChartView: View {
         self.isMainTile = isMainTile
         self.rangeLinkEnabled = rangeLinkEnabled
         self.isRangeBaseTile = isRangeBaseTile
+        self.reportsQuickPanelGeometry = reportsQuickPanelGeometry
         self.onContentReady = onContentReady
         self._chartStyle = chartStyle
         self._displaySettings = displaySettings
@@ -836,6 +841,11 @@ struct KlineChartView: View {
             }
             .onChange(of: mainCenterY) { accessoryMainCenterY = $0 }
             .onChange(of: mainHeight) { accessoryMainHeight = $0 }
+            // 快捷交易面板覆盖高度：主图底边到本视图底边（= 全部副图区域 + 时间轴）。
+            // 主图放大时不再有副图，上报 -1 交由面板回退默认高度。
+            .preference(key: QuickPanelSubchartHeightKey.self,
+                        value: (reportsQuickPanelGeometry && !mainFullscreen)
+                            ? max(0, geometry.size.height - mainBottom) : -1)
         }
         .background(AppColors.pageBackground)
         .onAppear {

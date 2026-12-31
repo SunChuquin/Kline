@@ -58,6 +58,8 @@ struct LinkedKlineTile: View {
     /// 副图整体手势切换标的的共享控制器 + 整页宽度
     var cardSwitch: KlineCardSwitchController? = nil
     var cardSwitchPageWidth: CGFloat = 0
+    /// 是否上报主图底边位置（快捷交易面板覆盖高度测量）；邻卡预渲染传 false
+    var reportsQuickPanelGeometry: Bool = true
     /// 副图二搜索选中标的：上抛父层切换「当前打开标的」（所有联动视图统一跟随）
     var onSelectMainMeta: ((MetaItem) -> Void)? = nil
 
@@ -395,6 +397,7 @@ struct LinkedKlineTile: View {
                        // 多周期联动范围框：模式开关 + 是否最右侧基准视图
                        rangeLinkEnabled: rangeLinkEnabled,
                        isRangeBaseTile: isRangeBaseTile,
+                       reportsQuickPanelGeometry: reportsQuickPanelGeometry,
                        onContentReady: onContentReady)
             .overlay {
                 // 副图二 🔍 覆盖式搜索栏：顶部锚定，正好落在本视图主图指标数值栏

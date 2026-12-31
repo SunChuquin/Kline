@@ -563,6 +563,7 @@ private struct KlineNeighborCard: View {
                                         allowsSearch: allowsSearch,
                                         cardSwitch: nil,
                                         cardSwitchPageWidth: 0,
+                                        reportsQuickPanelGeometry: false,
                                         onSelectMainMeta: nil,
                                         showCustomEditor: .constant(false),
                                         showSystemEditor: .constant(false),
@@ -626,7 +627,8 @@ private struct KlineNeighborSingleChart: View {
                                suppressCrosshair: true,
                                showSubTwoSearchButton: showSearchButton,
                                linkSync: dummyLinkSync,
-                               initialVisibleCount: config.visibleCount(for: period))
+                               initialVisibleCount: config.visibleCount(for: period),
+                               reportsQuickPanelGeometry: false)
                     .clipped()
                     .allowsHitTesting(false)
             } else {
@@ -1202,6 +1204,10 @@ struct KlineDetailView: View {
             .onPreferenceChange(TopBarHeightPreferenceKey.self) { h in
                 if h > 0 { measuredTopBarHeight = h }
             }
+            // 快捷交易面板覆盖高度：取当前页各图表上报的最大值（覆盖所有副图；邻卡不上报）
+            .onPreferenceChange(QuickPanelSubchartHeightKey.self) { h in
+                QuickPanelLayout.shared.setSubchartHeight(h > 0 ? h : nil)
+            }
         }
         // 页面内容延伸到物理屏幕底边（时间轴贴底，不留 home indicator 空白；
         // 用户要求全 App 所有页面底部贴紧为0）。仅忽略 container 区，
@@ -1280,6 +1286,7 @@ struct KlineDetailView: View {
         .onDisappear {
             accessoryShowToken += 1   // 作废在途的延迟显示，否则返回列表页后按钮会自己冒出来
             FloatingAccessoryCoordinator.shared.setDetailViewLoaded(false)
+            QuickPanelLayout.shared.setSubchartHeight(nil)
             cardSwitch.reset()
             linkedPlayback.stop()
         }
