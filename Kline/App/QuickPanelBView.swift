@@ -60,7 +60,8 @@ struct QuickPanelBView: View {
     }
 
     /// 仓位快捷十档（比例按可用资金/可卖数量计算，不做当前数量乘法）
-    private static let positionRatios: [(title: String, ratio: Double)] = [
+    /// 训练下单面板复用同一份比例档位定义，保持两处一致
+    static let positionRatios: [(title: String, ratio: Double)] = [
         ("1/10", 0.10),
         ("1/8",  0.125),
         ("1/6",  1.0 / 6.0),
@@ -344,7 +345,6 @@ struct QuickPanelBView: View {
                 successText: successText,
                 submitTitle: "\(direction.title) · \(SimFormat.amount(amount))",
                 dirColor: dirColor,
-                onAccountMenu: {},
                 onSubmit: handleSubmitTap
             )
         }
@@ -906,9 +906,9 @@ struct QuickPanelBView: View {
     }
 }
 
-// MARK: - 紧凑步进按钮
+// MARK: - 紧凑步进按钮（普通/训练下单面板共用）
 
-private struct QuickStepButton: View {
+struct QuickStepButton: View {
     let icon: String
     let label: String
     let width: CGFloat
@@ -931,9 +931,9 @@ private struct QuickStepButton: View {
     }
 }
 
-// MARK: - 底部紧凑信息 + 下单 / 选价操作区（固定高度，不随内容增长）
+// MARK: - 底部紧凑信息 + 下单 / 选价操作区（固定高度，不随内容增长；普通/训练共用）
 
-private struct QuickTradeFooter: View {
+struct QuickTradeFooter: View {
     let isPicking: Bool
     let direction: SimOrderDirection
     let availText: String
@@ -945,7 +945,8 @@ private struct QuickTradeFooter: View {
     let successText: String?
     let submitTitle: String
     let dirColor: Color
-    let onAccountMenu: () -> Void
+    /// 普通模拟交易显示账户切换菜单；训练面板无模拟账户，传 false
+    var showsAccountMenu: Bool = true
     let onSubmit: () -> Void
 
     var body: some View {
@@ -962,19 +963,26 @@ private struct QuickTradeFooter: View {
                                 .foregroundColor(AppColors.textPrimary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
-                            QuickAccountMenu {
-                                HStack(spacing: 2) {
-                                    Text("可用 \(qpAmountText(cash))")
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundColor(AppColors.textSecondary)
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 8))
-                                        .foregroundColor(AppColors.textTertiary)
+                            if showsAccountMenu {
+                                QuickAccountMenu {
+                                    HStack(spacing: 2) {
+                                        Text("可用 \(qpAmountText(cash))")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundColor(AppColors.textSecondary)
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 8))
+                                            .foregroundColor(AppColors.textTertiary)
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                .contentShape(Rectangle())
+                                .accessibilityIdentifier("quickTrade.accountMenu")
+                            } else {
+                                Text("可用 \(qpAmountText(cash))")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(AppColors.textSecondary)
+                                    .lineLimit(1)
                             }
-                            .accessibilityIdentifier("quickTrade.accountMenu")
                         }
                         .lineLimit(1)
                         feeLine
@@ -1035,9 +1043,9 @@ private struct QuickTradeFooter: View {
     }
 }
 
-// MARK: - 选价模式底部操作栏（观察 previewPrice，只重绘本栏）
+// MARK: - 选价模式底部操作栏（观察 previewPrice，只重绘本栏；普通/训练共用）
 
-private struct QuickPickerFooter: View {
+struct QuickPickerFooter: View {
     @ObservedObject private var picker = QuickTradePricePicker.shared
 
     var body: some View {
