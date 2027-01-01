@@ -18,8 +18,10 @@ final class QuickTradePricePicker: ObservableObject {
 
     /// 是否处于图表选价模式
     @Published private(set) var isPicking = false
-    /// 当前十字光标对应的选价（已按最小报价单位量化）；nil = 尚无有效坐标
+    /// 当前十字光标对应的选价（已按最小报价单位量化）；nil = 尚未在任意周期图表上选中坐标
     @Published private(set) var previewPrice: Double?
+    /// 当前正在提供选价价格的图表令牌（最后一个被操作的 K 线视图；不同周期各自价格轴互不混淆）
+    @Published private(set) var activeChartToken: UUID?
     /// 进入选价时的初始委托价
     private(set) var initialPrice: Double = 0
     /// 最小报价单位（来自交易规则投影，确保与下单/涨跌停口径一致）
@@ -46,14 +48,19 @@ final class QuickTradePricePicker: ObservableObject {
         self.initialPrice = max(0, initialPrice)
         self.onConfirm = onConfirm
         self.previewPrice = nil
+        self.activeChartToken = nil
         self.isPicking = true
     }
 
-    /// K 线主图十字光标移动：更新选价预览（相同值不重复发布，避免拖动风暴）
-    func updatePreview(_ price: Double) {
+    /// 任意周期图表十字光标移动：更新选价预览，并把该图表记为当前价格来源
+    /// - Parameters:
+    ///   - price: 由用户实际操作图表自己的价格轴/可视范围反算出的价格
+    ///   - token: 图表实例令牌（确保多图联动/多周期之间不混用坐标映射）
+    func updatePreview(_ price: Double, token: UUID) {
         guard isPicking else { return }
         let q = quantized(price)
         guard q > 0 else { return }
+        if activeChartToken != token { activeChartToken = token }
         if previewPrice != q { previewPrice = q }
     }
 
@@ -75,6 +82,7 @@ final class QuickTradePricePicker: ObservableObject {
     private func reset() {
         isPicking = false
         previewPrice = nil
+        activeChartToken = nil
         onConfirm = nil
     }
 }

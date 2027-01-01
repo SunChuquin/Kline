@@ -173,6 +173,9 @@ struct KlineChartView: View {
     /// 图表选价模式（快捷交易面板委托价选价）：复用既有十字光标状态机，
     /// 仅在主格生效；进入时保存原看盘光标快照，退出时恢复，避免两套互不兼容的光标系统
     @State var isPricePicking = false
+    /// 本图是否当前被操作的选价来源图表（任意周期/任意联动视图均可成为来源）
+    @State var isPickChartActive = false
+    @State var chartPickToken = UUID()
     @State var pricePickPreview: Double? = nil
     @State var pricePickSavedSelectedIndex: Int? = nil
     @State var pricePickSavedCrosshairY: CGFloat? = nil
@@ -713,11 +716,15 @@ struct KlineChartView: View {
                 // 截走触摸导致点在范围框区域内无法触发放置/取消第二光标。
                 // 所有触摸统一由下层 chartDragGesture 处理。
                 ZStack(alignment: .topLeading) {
-                    // 图表选价模式覆盖层：强调色水平价格参考线 + 竖线 + 右侧价格标签 + 模式提示
-                    if isPricePicking, let pickY = crosshairY {
-                        pricePickerOverlay(width: width, height: geometry.size.height,
-                                           y: pickY, mainTop: mainTop, mainBottom: mainBottom,
-                                           candleSpacing: candleSpacing)
+                    // 图表选价模式覆盖层：当前来源图表显示强调色十字线/价格标签；其余图表显示可点按提示
+                    if isPricePicking {
+                        if isPickChartActive, let pickY = crosshairY {
+                            pricePickerOverlay(width: width, height: geometry.size.height,
+                                               y: pickY, mainTop: mainTop, mainBottom: mainBottom,
+                                               candleSpacing: candleSpacing)
+                        } else {
+                            pricePickerReadyOverlay(width: width, mainTop: mainTop)
+                        }
                     }
                     // 范围框：光标联动模式用旧的双竖轴（来源大周期→本视图小周期）；
                     // 多周期联动范围框模式用共享选区按日期映射出的可编辑范围框。
@@ -854,10 +861,13 @@ struct KlineChartView: View {
             }
             .onChange(of: mainCenterY) { accessoryMainCenterY = $0 }
             .onChange(of: mainHeight) { accessoryMainHeight = $0 }
-            // 快捷交易面板「图表选价」模式：仅主格响应，复用既有十字光标
+            // 快捷交易面板「图表选价」模式：当前页所有周期视图都可作为价格来源，复用既有十字光标
             .onReceive(QuickTradePricePicker.shared.$isPicking) { picking in
-                handlePricePickerStateChange(picking, width: width, candleSpacing: candleSpacing,
-                                             mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight)
+                handlePricePickerStateChange(picking)
+            }
+            .onReceive(QuickTradePricePicker.shared.$activeChartToken) { token in
+                let active = (token != nil && token == chartPickToken)
+                if isPickChartActive != active { isPickChartActive = active }
             }
             // 快捷交易面板覆盖高度：主图底边到本视图底边（= 全部副图区域 + 时间轴）。
             // 主图放大时不再有副图，上报 -1 交由面板回退默认高度。

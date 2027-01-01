@@ -411,29 +411,21 @@ extension KlineChartView {
 
     /// 响应选价模式开关：进入时保存原看盘光标快照并把十字光标定位到初始委托价；
     /// 退出时恢复原光标（原先无光标则清除），保证不影响普通看盘十字光标。
-    func handlePricePickerStateChange(_ picking: Bool, width: CGFloat, candleSpacing: CGFloat,
-                                      mainTop: CGFloat, mainBottom: CGFloat, mainHeight: CGFloat) {
-        // 仅当前页主格响应；邻卡预渲染（reportsQuickPanelGeometry=false）与联动态非主格不参与，
-        // 避免多个 KlineChartView 同时改选价
-        guard isMainTile, reportsQuickPanelGeometry else { return }
+    func handlePricePickerStateChange(_ picking: Bool) {
+        // 当前页所有周期视图（周/月/季/年及未来新增周期）都可参与选价；
+        // 邻卡预渲染（reportsQuickPanelGeometry=false）不参与，避免不可见图表污染选价
+        guard reportsQuickPanelGeometry else { return }
         if picking {
             guard !isPricePicking else { return }
             pricePickHadCursor = selectedIndex != nil
             pricePickSavedSelectedIndex = selectedIndex
             pricePickSavedCrosshairY = crosshairY
             isPricePicking = true
-            selectedIndex = endIndex
-            let initial = QuickTradePricePicker.shared.initialPrice
-            let clamped = min(max(initial, priceRange.lowerBound), priceRange.upperBound)
-            let y = priceToY(clamped, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight)
-            crosshairY = y
-            if let raw = priceAtY(y, mainTop: mainTop, mainBottom: mainBottom, mainHeight: mainHeight) {
-                let q = QuickTradePricePicker.shared.quantized(raw)
-                pricePickPreview = q
-                if q > 0 { QuickTradePricePicker.shared.updatePreview(q) }
-            }
+            isPickChartActive = false
+            pricePickPreview = nil
         } else if isPricePicking {
             isPricePicking = false
+            isPickChartActive = false
             pricePickPreview = nil
             if pricePickHadCursor {
                 selectedIndex = pricePickSavedSelectedIndex
@@ -448,7 +440,8 @@ extension KlineChartView {
         }
     }
 
-    /// 选价手势：横向定位所在 K 线、纵向夹在主图区域内，实时把对应价格量化后回传面板
+    /// 选价手势：横向定位所在 K 线、纵向夹在当前图表主图区域内，
+    /// 使用当前图表自己的 priceRange/priceAtY 反算价格并按报价单位量化后回传面板
     func updatePricePicker(at location: CGPoint, candleSpacing: CGFloat,
                            mainTop: CGFloat, mainBottom: CGFloat, mainHeight: CGFloat) {
         let y = min(max(location.y, mainTop), mainBottom)
@@ -460,7 +453,8 @@ extension KlineChartView {
             let q = QuickTradePricePicker.shared.quantized(raw)
             if q > 0 {
                 if pricePickPreview != q { pricePickPreview = q }
-                QuickTradePricePicker.shared.updatePreview(q)
+                if !isPickChartActive { isPickChartActive = true }
+                QuickTradePricePicker.shared.updatePreview(q, token: chartPickToken)
             }
         }
     }

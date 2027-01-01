@@ -52,10 +52,10 @@ struct FloatingAccessoryPanel: View {
     @ObservedObject private var training = TrainingSessionController.shared
     /// 图表上报的副图区域高度（快捷面板覆盖到主图底边，把全部副图盖住）
     @ObservedObject private var panelLayout = QuickPanelLayout.shared
-    /// 是否处于图表选价模式（只订阅开关，选价预览更新由底部独立子视图订阅）
-    @State private var isPricePicking = false
+    /// 正常态快捷交易控制条固定高度（三行内容一次性完整展示、无需滚动；持仓/委托在自身区域滚动）
+    private let compactControlHeight: CGFloat = 190
 
-    /// 面板高度占屏幕高度比例（仅图表几何未就绪 / 主图放大无副图时回退）
+    /// 面板高度占屏幕高度比例（仅训练态几何未就绪 / 主图放大无副图时回退）
     private var heightFraction: CGFloat {
         // 训练态：内容固定为「训练信息 + 持仓 + 条件单入口 + 紧凑票面 + 成交记录」，
         // 统一给足高度，避免票面/成交记录被裁
@@ -72,66 +72,43 @@ struct FloatingAccessoryPanel: View {
         return min(max(measured, min(300, totalHeight)), totalHeight)
     }
 
-    /// 选价模式在矮屏（如手机横屏）下收缩为紧凑选价栏，让主图完整露出以便拖动十字光标；
-    /// 正常竖屏/大屏保持完整面板上下文，仅底部追加选价栏。
-    private func isCompactPicker(in totalHeight: CGFloat) -> Bool {
-        guard isPricePicking, !training.isActive else { return false }
-        let measured = panelLayout.subchartHeight.flatMap { $0 > 0 ? $0 : nil } ?? (totalHeight * heightFraction)
-        return measured < 260
-    }
-
     var body: some View {
         GeometryReader { geo in
-            let compactPicker = isCompactPicker(in: geo.size.height)
             VStack(spacing: 0) {
-                // 顶部标题栏：快捷交易图标 + 标题 + 纯图标关闭按钮（ToolbarIconButton 规范）
-                HStack(spacing: 8) {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(AppColors.accent)
-                    Text(training.isActive ? "训练下单" : "快捷交易")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(AppColors.textPrimary)
-                    Spacer(minLength: 8)
-                    ToolbarIconButton(icon: "xmark", label: "关闭",
-                                      accessibilityIdentifier: "accessory.close") {
-                        close()
-                    }
-                }
-                .padding(.leading, 16)
-                .padding(.trailing, 4)
-                .frame(height: 44)
-                .background(AppColors.cardBackground)
-                Rectangle().fill(AppColors.separator).frame(height: 0.5)
-
                 if training.isActive {
-                    // 训练态内容仍由外层统一纵向滚动
+                    // 训练态保留独立标题栏 + 可滚动训练下单内容
+                    HStack(spacing: 8) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(AppColors.accent)
+                        Text("训练下单")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(AppColors.textPrimary)
+                        Spacer(minLength: 8)
+                        ToolbarIconButton(icon: "xmark", label: "关闭",
+                                          accessibilityIdentifier: "accessory.close") {
+                            close()
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 4)
+                    .frame(height: 44)
+                    .background(AppColors.cardBackground)
+                    Rectangle().fill(AppColors.separator).frame(height: 0.5)
                     ScrollView(.vertical, showsIndicators: false) {
                         QuickTrainingPanelView(onClose: onClose)
                             .frame(maxWidth: .infinity, alignment: .top)
                     }
                 } else {
-                    // 正常态工作台：始终挂载以保留表单状态；紧凑选价时视觉隐藏并让出高度
-                    ZStack(alignment: .top) {
-                        QuickPanelBView(onClose: onClose)
-                            .frame(maxWidth: .infinity, maxHeight: compactPicker ? 1 : .infinity)
-                            .opacity(compactPicker ? 0 : 1)
-                            .allowsHitTesting(!compactPicker)
-                        if compactPicker {
-                            QuickPricePickerBar()
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: compactPicker ? nil : .infinity)
-                }
-
-                if isPricePicking && !compactPicker {
-                    QuickPricePickerBar()
+                    // 正常态极简交易控制条：标题/导航/内容/底部确认区全部内置，固定紧凑高度、无滚动
+                    QuickPanelBView(onClose: onClose)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(width: geo.size.width,
-                   height: isPricePicking && !training.isActive && compactPicker
-                        ? 96
-                        : basePanelHeight(in: geo.size.height),
+                   height: training.isActive
+                        ? basePanelHeight(in: geo.size.height)
+                        : min(compactControlHeight, geo.size.height),
                    alignment: .top)
             .background(AppColors.cardBackground)
             // 只圆顶部两角：底边贴紧物理屏幕底边
@@ -142,11 +119,8 @@ struct FloatingAccessoryPanel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .ignoresSafeArea(edges: .bottom)
         }
-        // 不加全屏遮罩/点外关闭：面板只覆盖副图区域，上方主图需保持可见并可正常
-        // 点击十字光标、左右拖动（手势穿透到下层 KlineDetailView）；关闭走头部关闭按钮。
-        .onReceive(QuickTradePricePicker.shared.$isPicking) { picking in
-            isPricePicking = picking
-        }
+        // 不加全屏遮罩/点外关闭：上方主图保持可见并可继续点击十字光标、左右拖动；
+        // 关闭走顶部导航栏的关闭按钮。
         .onDisappear {
             QuickTradePricePicker.shared.cancel()
         }
@@ -156,70 +130,6 @@ struct FloatingAccessoryPanel: View {
     private func close() {
         if QuickTradePricePicker.shared.isPicking { QuickTradePricePicker.shared.cancel() }
         withAnimation(.easeOut(duration: 0.15)) { onClose() }
-    }
-}
-
-/// 图表选价模式固定操作栏：独立观察 picker，只重绘选价栏本身（不牵动整块快捷交易面板）
-private struct QuickPricePickerBar: View {
-    @ObservedObject private var picker = QuickTradePricePicker.shared
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(AppColors.separator).frame(height: 0.5)
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "scope").font(.system(size: 10, weight: .bold))
-                        Text("图表选价").font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundColor(AppColors.accent)
-                    Text(picker.previewPrice.map { SimFormat.price($0) } ?? "—")
-                        .font(.system(size: 19, weight: .bold, design: .monospaced))
-                        .foregroundColor(AppColors.textPrimary)
-                        .lineLimit(1)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("在主图上拖动十字光标")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(AppColors.textSecondary)
-                    Text("选择价格后点「确认」回填委托价")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(AppColors.textSecondary)
-                }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                Spacer(minLength: 4)
-                Button {
-                    QuickTradePricePicker.shared.cancel()
-                } label: {
-                    Text("取消")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(AppColors.textSecondary)
-                        .frame(width: 44, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(AppColors.cardHoverBackground))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("quickTrade.pickCancel")
-                Button {
-                    QuickTradePricePicker.shared.confirm()
-                } label: {
-                    Text("确认")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(Color.white)
-                        .frame(width: 48, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 8)
-                            .fill(picker.previewPrice != nil ? AppColors.accent : AppColors.textTertiary))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(picker.previewPrice == nil)
-                .accessibilityIdentifier("quickTrade.pickConfirm")
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 7)
-            .background(AppColors.cardBackground)
-        }
     }
 }
 

@@ -507,4 +507,17 @@ extension KlineChartView {
         .frame(width: width, height: height, alignment: .topLeading)
     }
 
+    /// 非当前来源图表在选价模式下的提示（可点按/拖动本图切换为价格来源，使用本图价格轴）
+    @ViewBuilder
+    func pricePickerReadyOverlay(width: CGFloat, mainTop: CGFloat) -> some View {
+        Text("图表选价 · 点按或拖动本图选价")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundColor(AppColors.accent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(AppColors.selectedBackground.opacity(0.95)))
+            .overlay(Capsule().stroke(AppColors.accent.opacity(0.35), lineWidth: 0.8))
+            .position(x: width / 2, y: mainTop + 16)
+    }
+
 }
