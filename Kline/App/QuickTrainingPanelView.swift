@@ -78,9 +78,7 @@ struct QuickTrainingPanelView: View {
             VStack(spacing: 0) {
                 navBar
                 Rectangle().fill(AppColors.separator).frame(height: 0.5)
-                if let meta = training.meta {
-                    infoStrip(meta: meta, wide: wide)
-                    Rectangle().fill(AppColors.separator).frame(height: 0.5)
+                if training.meta != nil {
                     switch segment {
                     case .trade:    tradePage(wide: wide)
                     case .position: positionPage
@@ -220,60 +218,6 @@ struct QuickTrainingPanelView: View {
         errorText = nil
         successText = nil
         withAnimation(.easeInOut(duration: 0.15)) { segment = next }
-    }
-
-    // MARK: - 训练信息行
-
-    private func infoStrip(meta: MetaItem, wide: Bool) -> some View {
-        HStack(spacing: 6) {
-            Text(training.isBlind ? training.blindTitle : meta.name)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundColor(AppColors.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            if !training.isBlind {
-                if wide {
-                    Text(meta.code)
-                        .font(.system(size: 10))
-                        .foregroundColor(AppColors.textSecondary)
-                        .lineLimit(1)
-                }
-                Text("训练日 \(TrainSessionRecord.dateText(training.trainingDate))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(AppColors.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            Text(training.tradeMode.shortTitle)
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundColor(AppColors.textSecondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Capsule().fill(AppColors.cardHoverBackground))
-                .lineLimit(1)
-            if wide {
-                Text(training.settlementRule.title)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(AppColors.textSecondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(AppColors.cardHoverBackground))
-            }
-            Text("已交易 \(training.trades.count) 笔")
-                .font(.system(size: 10))
-                .foregroundColor(AppColors.textSecondary)
-                .lineLimit(1)
-            if training.isFinished {
-                Text("已完成")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(AppColors.marketDown)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 2)
-        }
-        .padding(.horizontal, wide ? 16 : 12)
-        .frame(height: 24)
-        .background(AppColors.cardBackground)
     }
 
     // MARK: - 交易 Tab（与快捷交易相同的固定三行，无滚动）

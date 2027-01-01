@@ -52,8 +52,8 @@ struct FloatingAccessoryPanel: View {
     @ObservedObject private var training = TrainingSessionController.shared
     /// 正常态快捷交易控制条固定高度（三行内容一次性完整展示、无需滚动；持仓/委托在自身区域滚动）
     private let compactControlHeight: CGFloat = 190
-    /// 训练态同为极简控制条（多一条训练信息行；交易页不滚动，持仓/委托在内部滚动）
-    private let trainingControlHeight: CGFloat = 208
+    /// 训练态与正常态共用同一高度（顶部仅保留一体化导航，交易页不滚动，持仓/委托内部滚动）
+    private let trainingControlHeight: CGFloat = 190
 
     var body: some View {
         GeometryReader { geo in
