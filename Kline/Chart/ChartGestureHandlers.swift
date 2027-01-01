@@ -24,6 +24,8 @@ extension KlineChartView {
                 if isPricePicking {
                     drag.isDragging = true
                     drag.lastTouchX = value.location.x
+                    // 仅主图区域可作为价格选取坐标；副图/图例区域触摸忽略，避免把 y 夹到边界误选极值
+                    guard value.location.y >= mainTop, value.location.y <= mainBottom else { return }
                     updatePricePicker(at: value.location, candleSpacing: candleSpacing,
                                       mainTop: mainTop, mainBottom: mainBottom,
                                       mainHeight: mainBottom - mainTop)

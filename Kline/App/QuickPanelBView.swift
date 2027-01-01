@@ -354,13 +354,13 @@ struct QuickPanelBView: View {
     /// 第一行：买卖切换 / 限价市价 / 委托价输入 / 价格−＋ / 十字光标选价 / 数量输入 / 数量−＋
     private func tradeControlRow(wide: Bool) -> some View {
         let h: CGFloat = 34
-        let spacing: CGFloat = wide ? 5 : 3
+        let spacing: CGFloat = wide ? 5 : 2
         let stepW: CGFloat = wide ? 32 : 24
-        let pickW: CGFloat = wide ? 34 : 27
-        let toggleW: CGFloat = wide ? 44 : 29
-        let typeW: CGFloat = wide ? 36 : 25
-        let labelFont: CGFloat = wide ? 12 : 10.5
-        let inputFont: CGFloat = wide ? 14 : 12.5
+        let pickW: CGFloat = wide ? 34 : 25
+        let toggleW: CGFloat = wide ? 44 : 26
+        let typeW: CGFloat = wide ? 36 : 23
+        let labelFont: CGFloat = wide ? 12 : 10
+        let inputFont: CGFloat = wide ? 14 : 11.5
         return HStack(spacing: spacing) {
             directionToggle(width: toggleW, height: h, font: labelFont)
             priceTypeToggle(width: typeW, height: h, font: labelFont)
@@ -477,7 +477,7 @@ struct QuickPanelBView: View {
                 .onChange(of: priceText) { newValue in handlePriceTextChange(newValue) }
                 .accessibilityIdentifier("quickTrade.price")
         }
-        .padding(.horizontal, wide ? 5 : 3)
+        .padding(.horizontal, wide ? 5 : 2)
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .background(RoundedRectangle(cornerRadius: 7).fill(AppColors.cardHoverBackground))
@@ -504,7 +504,7 @@ struct QuickPanelBView: View {
                 .onChange(of: qtyText) { newValue in handleQtyTextChange(newValue) }
                 .accessibilityIdentifier("quickTrade.qty")
         }
-        .padding(.horizontal, wide ? 5 : 3)
+        .padding(.horizontal, wide ? 5 : 2)
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .background(RoundedRectangle(cornerRadius: 7).fill(AppColors.cardHoverBackground))
