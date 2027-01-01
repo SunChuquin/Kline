@@ -50,16 +50,16 @@ struct FloatingAccessoryPanel: View {
 
     /// 训练态：面板整体切到训练下单面板，标题与内容随之变化
     @ObservedObject private var training = TrainingSessionController.shared
-    /// 正常态快捷交易控制条固定高度（三行内容一次性完整展示、无需滚动；持仓/委托在自身区域滚动）
-    private let compactControlHeight: CGFloat = 190
-    /// 训练态与正常态共用同一高度（顶部仅保留一体化导航，交易页不滚动，持仓/委托内部滚动）
-    private let trainingControlHeight: CGFloat = 190
+    /// 控制条精确内容高度（顶部导航 40.5 + 参数行 48 + 仓位行 38/40 + 底部确认区 50.5）：
+    /// 紧密贴合内容、不留多余空白；普通/训练两种面板共用同一高度
+    private let compactControlHeight: CGFloat = 178
+    private let compactControlHeightWide: CGFloat = 180
 
     var body: some View {
         GeometryReader { geo in
+            let controlHeight = geo.size.width >= 600 ? compactControlHeightWide : compactControlHeight
             VStack(spacing: 0) {
                 if training.isActive {
-                    // 训练态与快捷交易共用同一套极简控制条布局（标题/导航/三行交易区内置）
                     QuickTrainingPanelView(onClose: onClose)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -68,8 +68,7 @@ struct FloatingAccessoryPanel: View {
                 }
             }
             .frame(width: geo.size.width,
-                   height: min(training.isActive ? trainingControlHeight : compactControlHeight,
-                               geo.size.height),
+                   height: min(controlHeight, geo.size.height),
                    alignment: .top)
             .background(AppColors.cardBackground)
             // 只圆顶部两角：底边贴紧物理屏幕底边
