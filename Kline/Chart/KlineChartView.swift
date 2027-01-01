@@ -1694,42 +1694,153 @@ struct MainChartCanvas: View, Equatable {
     /// 训练起始竖轴色：中性灰，与光标蓝线 / 买卖信号蓝橙 / K 线红绿都不冲突，深浅色主题下都可读
     static let trainingStartColor = AppColors.textTertiary
 
-    /// 训练态主图买卖信号：按可见切片的日期查标记，在对应 K 线上下方画圆点 + 字母。
-    /// 实心圆 = 手动下单，空心圆 = 条件单触发（颜色区分）；买入 / 做 T 在下方，卖出在上方。
+    // MARK: - 买卖信号标签（B/S/T 与账户 B/S 共用）
+
+    /// 一个待布局的信号标签：anchor 为 K 线最高/最低价对应的精确像素点
+    private struct SignalTagSpec {
+        let anchor: CGPoint
+        let text: String
+        let color: Color
+        /// 条件单触发：空心描边标签；手动下单：实心标签
+        let hollow: Bool
+        /// true = 画在 K 线下方（买入 / 做 T）；false = 画在 K 线上方（卖出）
+        let below: Bool
+    }
+
+    private struct PlacedSignalTag {
+        let spec: SignalTagSpec
+        let rect: CGRect
+        let pointerTip: CGPoint
+        let pointerBaseY: CGFloat
+    }
+
+    /// 标签避让布局：
+    /// - 标签默认正对目标 K 线的 x（保证"哪个操作对应哪根 K 线"一眼可辨）；
+    /// - K 线加密、标签互相重叠时，沿远离 K 线方向逐级错开（上下堆叠），并保留连接线回到锚点；
+    /// - 最左/最右 K 线的标签横向夹在画布内，避免右缘首根信号被裁掉。
+    private func layoutSignalTags(_ specs: [SignalTagSpec], w: CGFloat, h: CGFloat) -> [PlacedSignalTag] {
+        let tagW: CGFloat = 17
+        let tagH: CGFloat = 16
+        let pointerH: CGFloat = 3.5
+        let minCY = tagH / 2 + 3
+        let maxCY = max(minCY, h - tagH / 2 - 3)
+        let halfW = tagW / 2
+        let maxCX = max(halfW + 2, w - halfW - 2)
+        var placedRects: [CGRect] = []
+        var out: [PlacedSignalTag] = []
+        out.reserveCapacity(specs.count)
+
+        for spec in specs {
+            let cx = min(max(spec.anchor.x, halfW + 2), maxCX)
+            let gap = 5 + pointerH
+            let preferredY = spec.below
+                ? spec.anchor.y + gap + tagH / 2
+                : spec.anchor.y - gap - tagH / 2
+            func makeRect(_ cy: CGFloat) -> CGRect {
+                CGRect(x: cx - halfW, y: cy - tagH / 2, width: tagW, height: tagH)
+            }
+            func collides(_ rect: CGRect) -> Bool {
+                let test = rect.insetBy(dx: -1.5, dy: -1.5)
+                return placedRects.contains { $0.intersects(test) }
+            }
+            var chosen = min(max(preferredY, minCY), maxCY)
+            if collides(makeRect(chosen)) {
+                let step = tagH + 4
+                let dir: CGFloat = spec.below ? 1 : -1
+                let maxK = max(1, Int((h / step).rounded(.up)) + 2)
+                var k = 1
+                while k <= maxK {
+                    let outward = min(max(preferredY + dir * step * CGFloat(k), minCY), maxCY)
+                    if !collides(makeRect(outward)) { chosen = outward; break }
+                    let inward = min(max(preferredY - dir * step * CGFloat(k), minCY), maxCY)
+                    if !collides(makeRect(inward)) { chosen = inward; break }
+                    k += 1
+                }
+            }
+            let rect = makeRect(chosen)
+            placedRects.append(rect)
+            // 指针朝向锚点：锚点在标签中心下方 → 指针朝下；反之朝上
+            let pointsDown = spec.anchor.y >= rect.midY
+            let baseY = pointsDown ? rect.maxY : rect.minY
+            let tipY = pointsDown ? baseY + pointerH : baseY - pointerH
+            out.append(PlacedSignalTag(spec: spec, rect: rect,
+                                       pointerTip: CGPoint(x: cx, y: tipY),
+                                       pointerBaseY: baseY))
+        }
+        return out
+    }
+
+    /// 绘制标签集合：先画锚点 + 连接线，再画标签本体与指针
+    private func drawSignalTagSet(_ ctx: GraphicsContext, specs: [SignalTagSpec], w: CGFloat, h: CGFloat) {
+        guard !specs.isEmpty else { return }
+        let placed = layoutSignalTags(specs, w: w, h: h)
+
+        // 1) 锚点（精确落在对应 K 线的最高/最低价像素点）+ 引导线连到标签指针
+        for p in placed {
+            let color = p.spec.color
+            let anchor = p.spec.anchor
+            var line = Path()
+            line.move(to: anchor)
+            line.addLine(to: p.pointerTip)
+            ctx.stroke(line, with: .color(color.opacity(0.85)),
+                       style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
+            let halo = Path(ellipseIn: CGRect(x: anchor.x - 3.6, y: anchor.y - 3.6,
+                                              width: 7.2, height: 7.2))
+            ctx.fill(halo, with: .color(color.opacity(0.22)))
+            let dot = Path(ellipseIn: CGRect(x: anchor.x - 2.1, y: anchor.y - 2.1,
+                                             width: 4.2, height: 4.2))
+            ctx.fill(dot, with: .color(color))
+        }
+
+        // 2) 标签本体 + 指向锚点的三角指针
+        for p in placed {
+            let rect = p.rect
+            let color = p.spec.color
+            let shape = Path(roundedRect: rect, cornerRadius: 4)
+            if p.spec.hollow {
+                // 空心标签：先用卡片底色遮住下方 K 线/曲线，再描边，保证文字可读
+                ctx.fill(shape, with: .color(AppColors.cardBackground))
+                ctx.stroke(shape, with: .color(color), lineWidth: 1.25)
+            } else {
+                ctx.fill(shape, with: .color(color))
+            }
+
+            var tri = Path()
+            tri.move(to: CGPoint(x: rect.midX - 3.2, y: p.pointerBaseY))
+            tri.addLine(to: CGPoint(x: rect.midX + 3.2, y: p.pointerBaseY))
+            tri.addLine(to: p.pointerTip)
+            tri.closeSubpath()
+            ctx.fill(tri, with: .color(color))
+
+            let resolved = ctx.resolve(Text(p.spec.text)
+                .font(.system(size: 9.5, weight: .heavy))
+                .foregroundColor(p.spec.hollow ? color : Color.white))
+            ctx.draw(resolved, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+        }
+    }
+
+    /// 训练态主图买卖信号：按可见切片的日期查标记，在对应 K 线上下方画标签。
+    /// 实心标签 = 手动下单，空心标签 = 条件单触发（颜色区分）；买入 / 做 T 在下方，卖出在上方。
     private func drawSignalMarks(_ ctx: GraphicsContext, w: CGFloat, h: CGFloat) {
         guard !signalMarks.isEmpty else { return }
-        let radius: CGFloat = 6.5
-        // 圆点中心夹在画布内：训练日即右缘那根，原始 x = w - spacing/2，默认可见 100 根时
-        // spacing 只有 2~4pt，标记会超出右边界被 .clipped() 裁掉 —— 表现为"下单当根看不到 B/S，
-        // 推进到下一根、该 K 左移后才露出"。上下同理（买入画在最低价下方 / 卖在高点上方），
-        // 需像 drawTradeSignals 那样夹取，保证当根下单后立即完整可见。
-        let margin: CGFloat = radius + 1
-        let maxCenterX = max(w - margin, margin)
-        let maxCenterY = max(h - margin, margin)
+        var specs: [SignalTagSpec] = []
+        specs.reserveCapacity(signalMarks.count)
         for (index, bar) in slice.enumerated() {
             guard let mark = signalMarks[bar.date] else { continue }
             let rawX = (CGFloat(index) + 0.5) * candleSpacing
-            guard rawX >= -radius, rawX <= w + radius else { continue }
-            let x = min(max(rawX, margin), maxCenterX)
+            guard rawX >= -1, rawX <= w + 1 else { continue }
             // 训练态大周期形成中 K 线用合成 OHLC 定位（不能用库内含未来数据的完整周期高低点）
             let displayBar: KlineItem
             if let sb = syntheticBar, sb.index == index { displayBar = sb.item } else { displayBar = bar }
             let edgeY = mark.isBelow ? yPos(displayBar.low, h: h) : yPos(displayBar.high, h: h)
-            let rawCenterY = mark.isBelow ? edgeY + radius + 2 : edgeY - radius - 2
-            let center = CGPoint(x: x, y: min(max(rawCenterY, margin), maxCenterY))
-            let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                                width: radius * 2, height: radius * 2))
-            let color: Color = mark.isConditional ? Self.signalCondColor : Self.signalManualColor
-            if mark.isConditional {
-                ctx.stroke(circle, with: .color(color), lineWidth: 1.4)
-            } else {
-                ctx.fill(circle, with: .color(color))
-            }
-            let text = Text(mark.text)
-                .font(.system(size: 9, weight: .heavy))
-                .foregroundColor(mark.isConditional ? color : Color.white)
-            ctx.draw(ctx.resolve(text), at: center, anchor: .center)
+            let anchor = CGPoint(x: min(max(rawX, 0), w), y: min(max(edgeY, 2), h - 2))
+            specs.append(SignalTagSpec(anchor: anchor,
+                                       text: mark.text,
+                                       color: mark.isConditional ? Self.signalCondColor : Self.signalManualColor,
+                                       hollow: mark.isConditional,
+                                       below: mark.isBelow))
         }
+        drawSignalTagSet(ctx, specs: specs, w: w, h: h)
     }
 
     /// 手动下单信号色（蓝）/ 条件单触发信号色（橙）：均避开 K 线红绿，深浅色主题下都可读
@@ -1739,37 +1850,25 @@ struct MainChartCanvas: View, Equatable {
     /// 行情页账户买卖点：买 B 画在 K 线下方（红），卖 S 画在 K 线上方（绿）
     private func drawTradeSignals(_ ctx: GraphicsContext, w: CGFloat, h: CGFloat) {
         guard !tradeSignals.isEmpty else { return }
-        let radius: CGFloat = 6.5
-        let minCenterY = radius
-        let maxCenterY = max(h - radius, radius)
+        var specs: [SignalTagSpec] = []
+        specs.reserveCapacity(tradeSignals.count * 2)
         for (index, bar) in slice.enumerated() {
             guard let signal = tradeSignals[bar.date] else { continue }
-            let x = (CGFloat(index) + 0.5) * candleSpacing
-            guard x >= -radius, x <= w + radius else { continue }
+            let rawX = (CGFloat(index) + 0.5) * candleSpacing
+            guard rawX >= -1, rawX <= w + 1 else { continue }
+            let x = min(max(rawX, 0), w)
             if signal.hasBuy {
-                let edgeY = yPos(bar.low, h: h)
-                let centerY = min(max(edgeY + radius + 2, minCenterY), maxCenterY)
-                drawTradeBadge(ctx, text: "B", color: AppColors.marketUp,
-                               center: CGPoint(x: x, y: centerY), radius: radius)
+                let anchor = CGPoint(x: x, y: min(max(yPos(bar.low, h: h), 2), h - 2))
+                specs.append(SignalTagSpec(anchor: anchor, text: "B", color: AppColors.marketUp,
+                                           hollow: false, below: true))
             }
             if signal.hasSell {
-                let edgeY = yPos(bar.high, h: h)
-                let centerY = min(max(edgeY - radius - 2, minCenterY), maxCenterY)
-                drawTradeBadge(ctx, text: "S", color: AppColors.marketDown,
-                               center: CGPoint(x: x, y: centerY), radius: radius)
+                let anchor = CGPoint(x: x, y: min(max(yPos(bar.high, h: h), 2), h - 2))
+                specs.append(SignalTagSpec(anchor: anchor, text: "S", color: AppColors.marketDown,
+                                           hollow: false, below: false))
             }
         }
-    }
-
-    private func drawTradeBadge(_ ctx: GraphicsContext, text: String, color: Color,
-                                center: CGPoint, radius: CGFloat) {
-        let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                            width: radius * 2, height: radius * 2))
-        ctx.fill(circle, with: .color(color))
-        let resolved = ctx.resolve(Text(text)
-            .font(.system(size: 9, weight: .heavy))
-            .foregroundColor(.white))
-        ctx.draw(resolved, at: center, anchor: .center)
+        drawSignalTagSet(ctx, specs: specs, w: w, h: h)
     }
 
     /// 跳空缺口：使用预计算的缺口列表，仅绘制位于当前可见区间内的缺口。
