@@ -1484,11 +1484,10 @@ struct KlineDetailView: View {
         .accessibilityLabel(pinEnabled ? "取消固定光标" : "固定光标")
     }
 
-    /// 光标联动按钮颜色：光标联动开启=强调色；范围框模式开启（互斥禁用）=压暗；
-    /// 其余情况（未联动 / 单图入口）=三级文字色。
+    /// 光标联动按钮颜色：光标联动开启=强调色；其余情况（未联动 / 单图入口 / 范围框模式）=三级文字色。
+    /// 范围框与光标联动仍互斥，但按钮同组可直接切换（点另一个会先退出当前模式）。
     private func linkButtonColor(effectiveDual: Bool) -> Color {
         guard effectiveDual else { return AppColors.textTertiary }
-        if rangeLinkEnabled { return AppColors.textTertiary.opacity(0.35) }
         return cursorLinkEnabled ? AppColors.accent : AppColors.textTertiary
     }
 
@@ -1497,7 +1496,18 @@ struct KlineDetailView: View {
     /// 各视图显示点按提示，用户在任一视图主图点按后才生成范围框并让所有视图各自居中；
     /// 关闭：清空选区/待放置态与残余光标，恢复光标联动按钮可用（不自动开启光标联动）。
     private func toggleRangeLinkMode() {
-        guard !cursorLinkEnabled else { return }
+        // 与光标联动同组直接切换：若当前开着光标联动，先退出光标联动（清光标/停止播放）再进入范围框待放置态
+        if !rangeLinkEnabled, cursorLinkEnabled {
+            cursorLinkEnabled = false
+            linkedReplayEnabled = false
+            linkedPlayback.stop()
+            futureHideDate = nil
+            pinEnabled = false
+            cursorClearToken = UUID()
+            linkSync.cursorDate = nil
+            linkSync.sourceRange = nil
+            linkSync.sourceID = nil
+        }
         if rangeLinkEnabled {
             rangeLinkEnabled = false
             pinEnabled = false          // 退出范围框模式：范围框消失，图钉一并复位
@@ -1733,21 +1743,6 @@ struct KlineDetailView: View {
                 .accessibilityLabel(edgeAdjust ? "关闭边线调节" : "开启边线调节")
                 }
 
-                // 「多周期联动范围框」模式按钮：与光标联动互斥；开启后高亮，再次点击关闭
-                Button(action: { toggleRangeLinkMode() }) {
-                    Image(systemName: "arrow.left.and.right.square")
-                        .font(.system(size: iconSize, weight: .bold))
-                        .foregroundColor(rangeLinkEnabled
-                                         ? AppColors.accent
-                                         : (cursorLinkEnabled ? AppColors.textTertiary.opacity(0.35) : AppColors.textTertiary))
-                        .frame(width: normW, height: btnH)
-                        .contentShape(Rectangle())
-                }
-                .disabled(cursorLinkEnabled)
-                .accessibilityLabel(rangeLinkEnabled
-                                     ? (linkSync.rangePlacementPending ? "取消范围框放置" : "关闭多周期联动范围框")
-                                     : "开启多周期联动范围框")
-                .accessibilityIdentifier("kline.rangeLinkButton")
             } else {
                 // 单图（含钻取）：始终显示📌按钮
                 pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW,
@@ -1796,15 +1791,27 @@ struct KlineDetailView: View {
                 .accessibilityLabel(linkedPlayback.isPlaying ? "暂停自动播放" : "开始自动播放")
             }
 
+            // 「多周期联动范围框」开关：归入光标联动同一功能按钮组（紧邻光标联动按钮左侧）。
+            // 与光标联动互斥但可直接切换：在光标联动开启组内点击本按钮会先退出光标联动并进入范围框待放置态。
+            if effectiveDual {
+                Button(action: { toggleRangeLinkMode() }) {
+                    Image(systemName: "arrow.left.and.right.square")
+                        .font(.system(size: iconSize, weight: .bold))
+                        .foregroundColor(rangeLinkEnabled ? AppColors.accent : AppColors.textTertiary)
+                        .frame(width: normW, height: btnH)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(rangeLinkEnabled
+                                     ? (linkSync.rangePlacementPending ? "取消范围框放置" : "关闭多周期联动范围框")
+                                     : "开启多周期联动范围框")
+                .accessibilityIdentifier("kline.rangeLinkButton")
+            }
+
             // 联动按钮（personalhotspot）：
             //   普通单图（drillIn == nil）→ 进入联动模式
-            //   钻取单图 → 禁用（此按钮不存在于钻取，因为 !effectiveDual 下仍为普通"进入联动"但意义上不应该操作，
-            //     实际上钻取时 drillIn != nil，按当前需求：此按钮保持原样点击行为（进入联动会清理 drillIn 语义未定），
-            //     简单起见，钻取单图时此按钮点进入联动=直接退出钻取+进入联动，我们先保持与单图一致即可；
-            //   联动 → 切换光标联动开关 cursorLinkEnabled；
+            //   钻取单图 → 进入联动模式（清钻取+快照）；
+            //   联动 → 切换光标联动开关 cursorLinkEnabled（与范围框模式同组直接互切，先退范围框再进光标联动）；
             Button(action: {
-                // 与范围框模式互斥：范围框开启期间本按钮禁用（此处再兜底一次）
-                guard !rangeLinkEnabled else { return }
                 if !effectiveDual {
                     // 单图（含钻取） → 进入联动；若是钻取先清钻取状态+快照
                     if drillIn != nil {
@@ -1821,6 +1828,12 @@ struct KlineDetailView: View {
                     withAnimation { dualLink = true }
                 } else {
                     // 联动 → 切换光标联动开/关（进入按钮组；默认简单模式：仅按日期同步各周期十字光标，不回溯历史数据）
+                    if !cursorLinkEnabled, rangeLinkEnabled {
+                        // 从范围框模式直接切到光标联动：先退出范围框（清待放置/选区）
+                        rangeLinkEnabled = false
+                        linkSync.rangeSelection = nil
+                        linkSync.rangePlacementPending = false
+                    }
                     cursorLinkEnabled.toggle()
                     // 进入/退出时复位「回溯历史数据」，保证进入后默认为简单模式
                     linkedReplayEnabled = false
@@ -1839,11 +1852,12 @@ struct KlineDetailView: View {
                     .frame(width: normW, height: btnH)
                     .contentShape(Rectangle())
             }
-            .disabled(blindFixedPeriod != nil || (effectiveDual && rangeLinkEnabled))
+            .disabled(blindFixedPeriod != nil)
             .accessibilityLabel(
                 blindFixedPeriod != nil ? "\(trainer.blindTitle)已锁定单周期"
                 : (!effectiveDual ? "进入联动模式"
-                                  : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）" : "开启光标联动（所有视图按日期同步）")))
+                                  : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）"
+                                                       : (rangeLinkEnabled ? "切换为光标联动（退出范围框）" : "开启光标联动（所有视图按日期同步）"))))
 
             if !cursorLinkOnly {
             // 镜像按钮：airplane.departure（正常）/ airplane.arrival（空头镜像）
