@@ -387,7 +387,7 @@ struct LinkedKlineTile: View {
                        linkSync: sharedLinkSync,
                        selfIndex: view.index, editorOwnerIndex: $editorOwnerIndex,
                        onEditorActivate: { editorOwnerIndex = view.index },
-                       initialVisibleCount: config.visibleCount(for: view.period),
+                       initialVisibleCount: config.visibleCount(for: view.period, scope: .linked),
                        onInfoRowPanned: { panned in
                            // 信息行被拖动 → 标记该视图重置按钮高亮可点
                            if panned { linkedStore.markInfoRowPanned(owner: ownerMetaID, index: view.index) }

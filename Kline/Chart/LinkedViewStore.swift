@@ -7,7 +7,7 @@
 //    每格的标的/名称/代码/类型不持久化，运行时统一跟随当前打开的标的。
 //  - 首次无文件时默认 2 个视图：周线 + 月线。
 //  - 各视图的可见 K 线数不再在此按标的记忆，改由 K 线设置中按周期配置
-//    （ChartConfigStore.visibleCount(for:)）。
+//    （联动多图读取 ChartConfigStore.visibleCount(for:scope: .linked)，与单图配置独立）。
 //
 //  Created by 孙楚昆 on 2026/8/31.
 //
