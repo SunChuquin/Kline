@@ -694,6 +694,9 @@ final class DualLinkSync: ObservableObject {
     /// 多周期联动范围框：所有视图共享同一段逻辑时间范围；nil = 未开启/未初始化。
     /// 只有范围框的左右边界由它驱动，主图视口与单视图光标不经过这里。
     @Published var rangeSelection: LinkedRangeSelection? = nil
+    /// 范围框待放置状态：点击范围框按钮后置 true（各视图显示「点按放置」提示、不立即出框）；
+    /// 用户在任意视图主图点按确定初始范围后置 false 并写入 rangeSelection。
+    @Published var rangePlacementPending: Bool = false
     /// 【遗留字段】早期「左周线 / 右月线」双视图不对称联动时，标记 cursorDate 是否由右侧用户操作
     /// 产生、左视图据此决定是否居中。当前对称联动下所有视图一律居中，该字段已无读写方，仅保留定义。
     var lastCursorFromRightUser = false
@@ -858,11 +861,10 @@ struct KlineDetailView: View {
         ("0.5x", 2.0), ("1x", 1.0), ("2x", 0.5), ("4x", 0.25)
     ]
     private static let linkedPlaySpeedKey = "kline.linked.playbackSpeedIndex"
-    /// 「多周期联动范围框」模式开关：开启后所有视图显示可编辑的共享范围框；
+    /// 「多周期联动范围框」模式开关：开启后进入待放置态，各视图提示点按；
+    /// 用户在某视图点按确定初始范围后各视图显示可编辑的共享范围框。
     /// 与 cursorLinkEnabled 互斥（两种模式不能同时开启）。
     @State private var rangeLinkEnabled = false
-    /// 初始范围兜底发布令牌：开启时自增；关闭/钻取自增作废在途兜底任务
-    @State private var rangeFallbackToken = 0
     /// 广播清所有视图的十字光标：token 变化时每个 KlineChartView 在 onChange 内清空自身光标
     @State private var cursorClearToken = UUID()
     /// 「边」边线调节模式：开启后才显示可拖动的 DualSplitDivider 分界线，且禁止十字光标
@@ -1491,15 +1493,16 @@ struct KlineDetailView: View {
     }
 
     /// 「多周期联动范围框」模式开关：
-    /// 开启：清所有十字光标与光标联动残留，清空共享选区，由最右侧视图重新发布初始范围；
-    /// 关闭：清空选区与残余光标，恢复光标联动按钮可用（不自动开启光标联动）。
+    /// 开启：清所有十字光标与光标联动残留、清空共享选区并进入「待放置」态——
+    /// 各视图显示点按提示，用户在任一视图主图点按后才生成范围框并让所有视图各自居中；
+    /// 关闭：清空选区/待放置态与残余光标，恢复光标联动按钮可用（不自动开启光标联动）。
     private func toggleRangeLinkMode() {
         guard !cursorLinkEnabled else { return }
-        rangeFallbackToken += 1
         if rangeLinkEnabled {
             rangeLinkEnabled = false
             pinEnabled = false          // 退出范围框模式：范围框消失，图钉一并复位
             linkSync.rangeSelection = nil
+            linkSync.rangePlacementPending = false
             // 兜底清一次光标联动残留：新模式期间它们本应为 nil
             linkSync.cursorDate = nil
             linkSync.sourceRange = nil
@@ -1513,48 +1516,11 @@ struct KlineDetailView: View {
             linkSync.cursorDate = nil
             linkSync.sourceRange = nil
             linkSync.sourceID = nil
-            linkSync.rangeSelection = nil   // 优先由最右侧 tile 在 onChange/onAppear 发布
+            linkSync.rangeSelection = nil
+            linkSync.rangePlacementPending = true   // 各视图提示点按，用户点按后才生成范围框
             rangeLinkEnabled = true
-            // 兜底：基准视图未加载/图表 onChange 未触发时，用最右侧「已加载且非空」的视图
-            // 的最后三根 K 线发布初始范围，保证开启后一定能看到框
-            scheduleRangeSelectionFallback(token: rangeFallbackToken)
         }
-        DebugLogger.shared.log("[LinkedRange] 模式\(rangeLinkEnabled ? "开启" : "关闭") selection=\(String(describing: linkSync.rangeSelection))")
-    }
-
-    /// 开启模式后的初始范围兜底：短暂等待图表侧发布；仍为空则按最右侧已加载视图的最后三根 K 线发布。
-    private func scheduleRangeSelectionFallback(token: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard rangeLinkEnabled, rangeFallbackToken == token,
-                  linkSync.rangeSelection == nil else { return }
-            guard let sel = fallbackInitialRangeSelection() else {
-                DebugLogger.shared.log("[LinkedRange] 兜底初始范围：无可用已加载视图")
-                return
-            }
-            linkSync.rangeSelection = sel
-            DebugLogger.shared.log("[LinkedRange] 兜底初始范围 start=\(sel.startDate) end=\(sel.endDate)")
-        }
-    }
-
-    /// 兜底初始范围：从右往左找第一个「已加载、周期匹配且非空」的联动视图，
-    /// 用其最后三根 K 线覆盖的时间区间。仅用于覆盖加载/发布的时序空窗，不替代图表侧的正常发布。
-    private func fallbackInitialRangeSelection() -> LinkedRangeSelection? {
-        let views = linkedViews
-        for v in views.reversed() {
-            let key = LinkedTileDataKey(ownerMetaID: pageOwnerID, tileIndex: v.index)
-            guard let slot = linkedStore.tileData[key],
-                  slot.loadedMetaID == v.metaID,
-                  slot.loadedPeriod == v.period,
-                  let series = slot.series else { continue }
-            let bars = series.sorted
-            guard !bars.isEmpty else { continue }
-            let right = bars.count - 1
-            let left = max(0, right - 2)
-            let start = KlinePeriod.periodDateRange(v.period, date: bars[left].date).0
-            let end = KlinePeriod.periodDateRange(v.period, date: bars[right].date).1
-            return LinkedRangeSelection(startDate: start, endDate: end)
-        }
-        return nil
+        DebugLogger.shared.log("[LinkedRange] 模式\(rangeLinkEnabled ? "开启" : "关闭") pending=\(linkSync.rangePlacementPending) selection=\(String(describing: linkSync.rangeSelection))")
     }
 
     /// 顶部第一行：工具栏（返回 + 功能按钮）
@@ -1643,9 +1609,9 @@ struct KlineDetailView: View {
                         linkedReplayEnabled = snap.linkedReplayEnabled
                         edgeAdjust = snap.edgeAdjust
                         pinEnabled = snap.pinEnabled
-                        // 先写选区再写开关：开关 on 时 base tile 的 onChange 会检查选区是否为空，
-                        // 选区已恢复则不会被误判为「未初始化」而覆盖旧范围
+                        // 先写选区再写开关；若快照处于待放置态（开关开且无选区）则继续保留待放置提示
                         linkSync.rangeSelection = snap.rangeSelection
+                        linkSync.rangePlacementPending = snap.rangeLinkEnabled && snap.rangeSelection == nil
                         rangeLinkEnabled = snap.rangeLinkEnabled
                     }
                     drillInSnapshot = nil
@@ -1752,9 +1718,9 @@ struct KlineDetailView: View {
                         linkSync.sourceRange = nil
                         linkSync.sourceID = nil
                         // 与范围框模式互斥：两套可拖覆盖层不能同时存在（见计划 D5）
-                        rangeFallbackToken += 1
                         rangeLinkEnabled = false
                         linkSync.rangeSelection = nil
+                        linkSync.rangePlacementPending = false
                     }
                 }) {
                     // trapezoid.and.line.vertical 没有激活态语义，用强调色区分
@@ -1778,7 +1744,9 @@ struct KlineDetailView: View {
                         .contentShape(Rectangle())
                 }
                 .disabled(cursorLinkEnabled)
-                .accessibilityLabel(rangeLinkEnabled ? "关闭多周期联动范围框" : "开启多周期联动范围框")
+                .accessibilityLabel(rangeLinkEnabled
+                                     ? (linkSync.rangePlacementPending ? "取消范围框放置" : "关闭多周期联动范围框")
+                                     : "开启多周期联动范围框")
                 .accessibilityIdentifier("kline.rangeLinkButton")
             } else {
                 // 单图（含钻取）：始终显示📌按钮
@@ -1847,9 +1815,9 @@ struct KlineDetailView: View {
                     }
                     cursorLinkEnabled = false
                     pinEnabled = false
-                    rangeFallbackToken += 1
                     rangeLinkEnabled = false
                     linkSync.rangeSelection = nil
+                    linkSync.rangePlacementPending = false
                     withAnimation { dualLink = true }
                 } else {
                     // 联动 → 切换光标联动开/关（进入按钮组；默认简单模式：仅按日期同步各周期十字光标，不回溯历史数据）
@@ -2075,7 +2043,7 @@ struct KlineDetailView: View {
                                                  code: v.displayCode,
                                                  type: v.type)
                                },
-                               onFitRange: rangeLinkEnabled ? {
+                               onFitRange: linkedRangeBoxVisible ? {
                                     // 只广播给匹配 index 的 tile；该 tile 自行调整视口，不触碰共享选区
                                     NotificationCenter.default.post(name: .klineFitRange, object: nil,
                                                                     userInfo: ["idx": v.index])
@@ -2183,9 +2151,9 @@ struct KlineDetailView: View {
             drillInLoading = false
             drillInSnapshot = nil
             edgeAdjust = false
-            rangeFallbackToken += 1
             rangeLinkEnabled = false
             linkSync.rangeSelection = nil
+            linkSync.rangePlacementPending = false
             dualLink = true
             if let next = detailRouter.item { item = next }
             if let date = preserveDate {
@@ -2883,12 +2851,12 @@ struct KlineDetailView: View {
         // 2. 清联动残留状态（光标、边调、禁止的 pin、范围框）；dualLink 本身保留（用于返回联动时恢复）
         edgeAdjust = false
         pinEnabled = false
-        rangeFallbackToken += 1
         rangeLinkEnabled = false
         linkSync.cursorDate = nil
         linkSync.sourceRange = nil
         linkSync.sourceID = nil
         linkSync.rangeSelection = nil
+        linkSync.rangePlacementPending = false
         cursorClearToken = UUID()
 
         if let cached = KlineNeighborSeriesCache.get(metaID: metaID, period: period) {

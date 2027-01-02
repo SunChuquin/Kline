@@ -903,18 +903,32 @@ extension KlineChartView {
         return firstIndexWithPeriodStart(atOrAfter: date)
     }
 
-    /// 模式开启且共享选区为空时，由最右侧视图用「当前屏幕最右三根 K 线」发布初始范围。
-    /// 只有 isRangeBaseTile 生效；其余视图即使先出现也不会抢发。
-    func publishInitialLinkedRangeIfNeeded() {
-        guard rangeLinkEnabled, isRangeBaseTile,
-              linkSync.rangeSelection == nil,
-              !sortedData.isEmpty else { return }
-        let right = min(endIndex, sortedData.count - 1)
-        let left = max(0, right - 2)
+    /// 用户在某联动视图主图点按后确定范围框初始位置：
+    /// 以点按位置所在 K 线为中心取 3 根（数据边界处向另一侧补足），按本视图周期换算逻辑日期写入共享选区；
+    /// 退出待放置态并广播让所有联动视图各自把映射出的范围框居中到自身屏幕内。
+    func placeInitialLinkedRange(atX x: CGFloat, candleSpacing: CGFloat, startIndex: Int) {
+        guard rangeLinkEnabled, linkSync.rangePlacementPending,
+              linkSync.rangeSelection == nil, !sortedData.isEmpty else { return }
+        let maxIdx = sortedData.count - 1
+        let spacing = max(candleSpacing, 1)
+        let raw = startIndex + Int((x / spacing).rounded(.down))
+        let idx = min(max(raw, 0), maxIdx)
+        var left = max(0, idx - 1)
+        var right = min(maxIdx, idx + 1)
+        if right - left + 1 < 3 {
+            if left == 0 { right = min(maxIdx, left + 2) }
+            else if right == maxIdx { left = max(0, right - 2) }
+        }
         let start = KlinePeriod.periodDateRange(period, date: sortedData[left].date).0
         let end = KlinePeriod.periodDateRange(period, date: sortedData[right].date).1
-        linkSync.rangeSelection = LinkedRangeSelection(startDate: start, endDate: end)
-        DebugLogger.shared.log("[LinkedRange] 初始范围 period=\(period.rawValue) bars=\(left)...\(right) start=\(start) end=\(end) baseIdx=\(selfIndex)")
+        let sel = LinkedRangeSelection(startDate: start, endDate: end)
+        linkSync.rangeSelection = sel
+        linkSync.rangePlacementPending = false
+        DebugLogger.shared.log("[LinkedRange] 点按放置范围 period=\(period.rawValue) idx=\(idx) bars=\(left)...\(right) start=\(start) end=\(end) sourceIdx=\(selfIndex)")
+        // 选区先写入共享对象（各视图同步可见），下一帧再广播居中，确保所有 tile 的视图更新已纳入
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .klineCenterPlacedRange, object: nil)
+        }
     }
 
     /// 多周期联动范围框：手指起点是否命中某根**可见**竖轴的容差范围。

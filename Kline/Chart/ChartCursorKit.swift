@@ -507,6 +507,19 @@ extension KlineChartView {
         .frame(width: width, height: height, alignment: .topLeading)
     }
 
+    /// 多周期联动范围框「待放置」提示：各联动视图主图顶部统一显示，点按主图后才生成共享范围框
+    @ViewBuilder
+    func rangePlacementHintOverlay(width: CGFloat, mainTop: CGFloat) -> some View {
+        Text("点按本图放置范围框")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundColor(Color.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(width: max(62, min(width - 12, 112)), height: 22)
+            .background(Capsule().fill(AppColors.accent.opacity(0.92)))
+            .position(x: width / 2, y: mainTop + 16)
+    }
+
     /// 非当前来源图表在选价模式下的提示（可点按/拖动本图切换为价格来源，使用本图价格轴）
     @ViewBuilder
     func pricePickerReadyOverlay(width: CGFloat, mainTop: CGFloat) -> some View {

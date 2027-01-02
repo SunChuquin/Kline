@@ -343,6 +343,15 @@ extension KlineChartView {
                 let isTap = abs(value.translation.width) < 6 && abs(value.translation.height) < 6
                 // 「边」调节分割线时禁止产生/清除十字光标
                 if suppressCrosshair { return }
+                // 多周期联动范围框待放置态：在任意联动视图主图轻点 → 以该 K 线为中心生成初始范围；
+                // 其他手势（拖动平移/惯性）照常可用；副图/图例轻点不响应
+                if rangeLinkEnabled, linkSync.rangePlacementPending, linkSync.rangeSelection == nil {
+                    guard isTap, isInPanel(y, mainTop, mainBottom) else { return }
+                    placeInitialLinkedRange(atX: value.location.x,
+                                            candleSpacing: candleSpacing,
+                                            startIndex: startIndex)
+                    return
+                }
                 if isTap && inPanel {
                     let col = Int((value.location.x / candleSpacing).rounded(.down))
                     let idx = startIndex + col
@@ -398,6 +407,8 @@ extension KlineChartView {
                       cardSwitchPageWidth > 1,
                       !menuIsOpen,
                       !isTrainingMode else { return }
+                // 范围框待放置期间副图轻点不切标（避免在等待点按主图时误切标的）
+                if rangeLinkEnabled, linkSync.rangePlacementPending, linkSync.rangeSelection == nil { return }
                 let isTap = abs(value.translation.width) < 6 && abs(value.translation.height) < 6
                 guard isTap else { return }
                 let localY = value.startLocation.y - chartOriginY

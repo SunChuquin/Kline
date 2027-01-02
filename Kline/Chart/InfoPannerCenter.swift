@@ -23,6 +23,8 @@ extension Notification.Name {
     static let klineInfoRowReset = Notification.Name("klineInfoRowResetLeft")
     /// 「适配范围框」按视图广播（userInfo["idx"]=视图 index）：只有匹配的 tile 调整自己的视口
     static let klineFitRange = Notification.Name("klineFitRange")
+    /// 范围框初始位置确定后广播：所有联动视图各自把映射出的范围框居中到自身屏幕内
+    static let klineCenterPlacedRange = Notification.Name("klineCenterPlacedRange")
 }
 
 /// 信息行 / 行情行 / 时间轴覆盖中「可单指横向拖动」的内容承载区（多图联动 tile 与训练态工具栏徽标行使用）：

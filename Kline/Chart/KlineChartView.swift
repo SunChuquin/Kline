@@ -726,6 +726,10 @@ struct KlineChartView: View {
                             pricePickerReadyOverlay(width: width, mainTop: mainTop)
                         }
                     }
+                    // 多周期联动范围框「待放置」：每个视图主图顶部提示，点按后才生成范围框
+                    if rangeLinkEnabled, linkSync.rangePlacementPending, linkSync.rangeSelection == nil {
+                        rangePlacementHintOverlay(width: width, mainTop: mainTop)
+                    }
                     // 范围框：光标联动模式用旧的双竖轴（来源大周期→本视图小周期）；
                     // 多周期联动范围框模式用共享选区按日期映射出的可编辑范围框。
                     // 两模式互斥：cursorLinkEnabled 与 rangeLinkEnabled 不会同时为真。
@@ -922,9 +926,6 @@ struct KlineChartView: View {
             refreshCurves(force: isolatedSubs)
             if metaId != nil { startPrefetch() }
             notifyHasCursor()
-            // 多周期联动范围框：模式已开启且本格是最右侧基准视图时补发初始范围
-            // （模式开启瞬间由 onChange 触发；本处覆盖「tile 数据晚到、KlineChartView 后创建」的时序）
-            publishInitialLinkedRangeIfNeeded()
             // 首屏内容就绪判断（缓存命中时当帧即就绪；异步波次由下方 onChange 驱动）
             scheduleContentReadyFallback()
             DispatchQueue.main.async { evaluateChartContentReady() }
@@ -932,24 +933,23 @@ struct KlineChartView: View {
         .onChange(of: cursorLinkEnabled) { _ in prewarmLinkReplayCaches() }
         .onChange(of: linkReplayEnabled) { _ in prewarmLinkReplayCaches() }
         .onChange(of: rangeLinkEnabled) { on in
-            if on {
-                publishInitialLinkedRangeIfNeeded()
-            } else {
+            if !on {
                 // 模式关闭：清掉可能残留的拖拽 latch（共享选区由外层清）
                 drag.rangeDragDecided = false
                 drag.rangeDragEdge = nil
                 drag.rangeDragActive = false
             }
         }
-        .onChange(of: isRangeBaseTile) { _ in
-            // 视图数量变化导致「谁是最右格」改变时，由新的最右格补发初始范围（仅选区为空时生效）
-            publishInitialLinkedRangeIfNeeded()
-        }
         // 信息栏「适配范围框」按钮：按视图 index 广播，只有匹配的 tile 调整自己的视口
         .onReceive(NotificationCenter.default.publisher(for: .klineFitRange)) { note in
             guard rangeLinkEnabled,
                   let idx = note.userInfo?["idx"] as? Int,
                   idx == selfIndex else { return }
+            fitLinkedRangeToViewport()
+        }
+        // 范围框初始位置确定后：所有视图各自把映射出的范围框居中显示在自身屏幕内
+        .onReceive(NotificationCenter.default.publisher(for: .klineCenterPlacedRange)) { _ in
+            guard rangeLinkEnabled, linkSync.rangeSelection != nil else { return }
             fitLinkedRangeToViewport()
         }
         // 外层传入的可见 K 线数变化（典型：在 K 线设置里修改当前周期的「K线数量」）
