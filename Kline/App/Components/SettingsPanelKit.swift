@@ -284,6 +284,110 @@ struct SettingsSelectionRow: View {
     }
 }
 
+// MARK: - 数字输入行
+
+/// 数字输入行：左标题 + 右侧编辑框。点击弹出系统数字键盘，仅允许输入数字（过滤非数字字符）；
+/// 输入合法值即时提交，结束编辑时钳制到允许范围并把非法/空值还原为当前配置值。
+struct SettingsNumberFieldRow: View {
+    let title: String
+    let value: Int
+    var range: ClosedRange<Int> = 1...9999
+    var minHeight: CGFloat = 64
+    var horizontalPadding: CGFloat = 20
+    var titleFontSize: CGFloat = 17
+    var accessibilityIdentifier: String? = nil
+    let onCommit: (Int) -> Void
+
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(title: String,
+         value: Int,
+         range: ClosedRange<Int> = 1...9999,
+         minHeight: CGFloat = 64,
+         horizontalPadding: CGFloat = 20,
+         titleFontSize: CGFloat = 17,
+         accessibilityIdentifier: String? = nil,
+         onCommit: @escaping (Int) -> Void) {
+        self.title = title
+        self.value = value
+        self.range = range
+        self.minHeight = minHeight
+        self.horizontalPadding = horizontalPadding
+        self.titleFontSize = titleFontSize
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.onCommit = onCommit
+        self._text = State(initialValue: "\(value)")
+        self._focused = FocusState()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: titleFontSize))
+                .foregroundColor(AppColors.textPrimary)
+            Spacer(minLength: 12)
+            TextField("", text: $text)
+                .textFieldStyle(.plain)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .font(.system(size: 15, weight: .medium, design: .monospaced))
+                .foregroundColor(AppColors.textPrimary)
+                .frame(width: 72)
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AppColors.cardHoverBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(focused ? AppColors.accent : Color.clear, lineWidth: 1.2)
+                )
+                .focused($focused)
+                .onChange(of: text) { newValue in
+                    // 仅保留数字字符（0-9）
+                    let filtered = String(newValue.filter { "0123456789".contains($0) })
+                    if filtered != newValue {
+                        text = filtered
+                        return
+                    }
+                    // 输入到合法范围内的完整数字即时提交；中间状态（如只输入了首位）等待继续输入
+                    if let n = Int(filtered), range.contains(n) {
+                        onCommit(n)
+                    }
+                }
+                .onChange(of: focused) { isFocused in
+                    if !isFocused { commit() }
+                }
+                .onSubmit { commit() }
+                .onChange(of: value) { newValue in
+                    // 配置值被外部改动（非本次输入提交）时同步回显；编辑中不打断用户输入
+                    if !focused { text = "\(newValue)" }
+                }
+                .onAppear {
+                    if !focused { text = "\(value)" }
+                }
+                .accessibilityIdentifier(accessibilityIdentifier ?? "")
+        }
+        .padding(.horizontal, horizontalPadding)
+        .frame(minHeight: minHeight)
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { focused = true })
+    }
+
+    /// 结束编辑：解析数字并钳制到允许范围；空值或非法内容回退为当前配置值
+    private func commit() {
+        if let n = Int(text) {
+            let clamped = min(max(n, range.lowerBound), range.upperBound)
+            onCommit(clamped)
+            text = "\(clamped)"
+        } else {
+            text = "\(value)"
+        }
+    }
+}
+
 // MARK: - 开关行
 
 struct SettingsToggleRow: View {

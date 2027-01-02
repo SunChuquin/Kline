@@ -94,10 +94,11 @@ final class ChartConfigStore: ObservableObject {
     var singleVisibleCountOption: Int { singleVisibleCount }
     /// 单图当前配置的可见 K 线数量（CGFloat，供图表初始化）
     var singleVisibleCountValue: CGFloat { CGFloat(singleVisibleCount) }
-    /// 设置单图的可见 K 线数量（仅接受下拉候选值 20~120 步进 10）
+    /// 设置单图的可见 K 线数量（自由输入数字，超出允许范围时钳制）
     func setSingleVisibleCount(_ count: Int) {
-        guard Self.visibleCountOptions.contains(count), singleVisibleCount != count else { return }
-        singleVisibleCount = count
+        let clamped = Self.clampedVisibleCount(count)
+        guard singleVisibleCount != clamped else { return }
+        singleVisibleCount = clamped
     }
     /// 联动多图某周期当前配置的可见 K 线数量（未设置过 → 默认 100）
     func linkedVisibleCountOption(for period: KlinePeriod) -> Int {
@@ -107,12 +108,12 @@ final class ChartConfigStore: ObservableObject {
     func linkedVisibleCount(for period: KlinePeriod) -> CGFloat {
         CGFloat(linkedVisibleCountOption(for: period))
     }
-    /// 设置联动多图某周期的可见 K 线数量（仅接受下拉候选值 20~120 步进 10）
+    /// 设置联动多图某周期的可见 K 线数量（自由输入数字，超出允许范围时钳制）
     func setLinkedVisibleCount(_ count: Int, for period: KlinePeriod) {
-        guard Self.visibleCountOptions.contains(count),
-              linkedVisibleCountOption(for: period) != count else { return }
+        let clamped = Self.clampedVisibleCount(count)
+        guard linkedVisibleCountOption(for: period) != clamped else { return }
         var next = linkedVisibleCountByPeriod
-        next[period] = count
+        next[period] = clamped
         linkedVisibleCountByPeriod = next
     }
     // 主图自定义指标（按周期独立，全局持久化、与标的无关）
@@ -175,9 +176,15 @@ final class ChartConfigStore: ObservableObject {
     static let activeCustomByPeriodKey = "kline.config.activeCustomByPeriod"
     /// UserDefaults 键：各周期三副图指标选择（全局，与标的无关）
     static let subSelectionsByPeriodKey = "kline.config.subSelectionsByPeriod"
-    /// K 线数量下拉候选（20、30、...、120）
-    static let visibleCountOptions: [Int] = Array(stride(from: 20, through: 120, by: 10))
+    /// K 线数量允许输入范围（编辑框仅允许输入数字，提交时钳制到该区间）
+    static let visibleCountMin = 20
+    static let visibleCountMax = 1000
+    static let visibleCountRange: ClosedRange<Int> = visibleCountMin...visibleCountMax
     static let defaultVisibleCountOption = 100
+    /// 将输入的 K 线数量钳制到允许范围
+    static func clampedVisibleCount(_ count: Int) -> Int {
+        min(max(count, visibleCountMin), visibleCountMax)
+    }
 
     /// 取 N 个视图的分隔线位置；长度不足时补齐到 N-1 个（默认均分）
     func dualDividers(for count: Int) -> [Double] {
@@ -292,7 +299,7 @@ final class ChartConfigStore: ObservableObject {
         var loaded: [KlinePeriod: Int] = [:]
         for (raw, count) in box {
             guard let period = KlinePeriod(rawValue: raw),
-                  visibleCountOptions.contains(count) else { continue }
+                  visibleCountRange.contains(count) else { continue }
             loaded[period] = count
         }
         return loaded
@@ -317,11 +324,11 @@ final class ChartConfigStore: ObservableObject {
         // 单图可见 K 线数量（全局唯一，不区分周期）：
         // 优先读新 key；首次迁移优先取旧版周线值（默认周期），否则取任一已配置周期值，最后默认 100
         if let stored = UserDefaults.standard.object(forKey: Self.singleVisibleCountKey) as? Int,
-           Self.visibleCountOptions.contains(stored) {
+           Self.visibleCountRange.contains(stored) {
             singleVisibleCount = stored
         } else if let legacy = legacyCounts,
                   let picked = legacy[.weekly] ?? KlinePeriod.allCases.compactMap({ legacy[$0] }).first,
-                  Self.visibleCountOptions.contains(picked) {
+                  Self.visibleCountRange.contains(picked) {
             singleVisibleCount = picked
         }
         // 联动多图各周期配置：优先读新 key；首次迁移沿用旧版按周期共享配置
