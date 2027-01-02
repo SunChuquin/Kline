@@ -9,22 +9,6 @@
 import SwiftUI
 import Combine
 
-// MARK: - K 线数量配置对象
-
-/// K 线数量配置对象：单图与联动多图分别独立配置（各自按周期记忆根数）
-enum ChartVisibleCountScope: String, CaseIterable, Identifiable {
-    case single
-    case linked
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .single: return "单图"
-        case .linked: return "联动多图"
-        }
-    }
-}
-
 // MARK: - 图表配置持久化仓库
 
 /// 图表配置持久化仓库：K 线页重建（切换周期 / 返回行情重新进入）时保持指标与设置不重置。
@@ -86,20 +70,14 @@ final class ChartConfigStore: ObservableObject {
             }
         }
     }
-    /// 单图各周期可见 K 线数量（K 线设置「K线数量 · 单图」；沿用旧版共享 key 兼容历史配置，
-    /// 全局持久化、与标的无关）
-    @Published var singleVisibleCountByPeriod: [KlinePeriod: Int] = [:] {
+    /// 单图可见 K 线数量（K 线设置「K线数量 · 单图」；单图不区分周期，全局统一一份，
+    /// 持久化、与标的无关）
+    @Published var singleVisibleCount: Int = ChartConfigStore.defaultVisibleCountOption {
         didSet {
-            var box: [String: Int] = [:]
-            for (period, count) in singleVisibleCountByPeriod {
-                box[period.rawValue] = count
-            }
-            if let data = try? JSONEncoder().encode(box) {
-                UserDefaults.standard.set(data, forKey: Self.visibleCountByPeriodKey)
-            }
+            UserDefaults.standard.set(singleVisibleCount, forKey: Self.singleVisibleCountKey)
         }
     }
-    /// 联动多图各周期可见 K 线数量（K 线设置「K线数量 · 联动多图」，与单图独立配置；
+    /// 联动多图各周期可见 K 线数量（K 线设置「K线数量 · 联动多图」，按周期分别配置；
     /// 全局持久化、与标的无关）
     @Published var linkedVisibleCountByPeriod: [KlinePeriod: Int] = [:] {
         didSet {
@@ -112,29 +90,30 @@ final class ChartConfigStore: ObservableObject {
             }
         }
     }
-    /// 某周期当前配置的可见 K 线数量（按单图 / 联动多图区分配置；未设置过 → 默认 100）
-    func visibleCountOption(for period: KlinePeriod, scope: ChartVisibleCountScope = .single) -> Int {
-        let box = scope == .single ? singleVisibleCountByPeriod : linkedVisibleCountByPeriod
-        return box[period] ?? Self.defaultVisibleCountOption
+    /// 单图当前配置的可见 K 线数量（整数，设置页展示与持久化）
+    var singleVisibleCountOption: Int { singleVisibleCount }
+    /// 单图当前配置的可见 K 线数量（CGFloat，供图表初始化）
+    var singleVisibleCountValue: CGFloat { CGFloat(singleVisibleCount) }
+    /// 设置单图的可见 K 线数量（仅接受下拉候选值 20~120 步进 10）
+    func setSingleVisibleCount(_ count: Int) {
+        guard Self.visibleCountOptions.contains(count), singleVisibleCount != count else { return }
+        singleVisibleCount = count
     }
-    /// 某周期当前配置的可见 K 线数量（CGFloat，供图表初始化）
-    func visibleCount(for period: KlinePeriod, scope: ChartVisibleCountScope = .single) -> CGFloat {
-        CGFloat(visibleCountOption(for: period, scope: scope))
+    /// 联动多图某周期当前配置的可见 K 线数量（未设置过 → 默认 100）
+    func linkedVisibleCountOption(for period: KlinePeriod) -> Int {
+        linkedVisibleCountByPeriod[period] ?? Self.defaultVisibleCountOption
     }
-    /// 设置某周期（指定单图/联动多图）的可见 K 线数量（仅接受下拉候选值 20~120 步进 10）
-    func setVisibleCount(_ count: Int, for period: KlinePeriod, scope: ChartVisibleCountScope = .single) {
+    /// 联动多图某周期当前配置的可见 K 线数量（CGFloat，供图表初始化）
+    func linkedVisibleCount(for period: KlinePeriod) -> CGFloat {
+        CGFloat(linkedVisibleCountOption(for: period))
+    }
+    /// 设置联动多图某周期的可见 K 线数量（仅接受下拉候选值 20~120 步进 10）
+    func setLinkedVisibleCount(_ count: Int, for period: KlinePeriod) {
         guard Self.visibleCountOptions.contains(count),
-              visibleCountOption(for: period, scope: scope) != count else { return }
-        switch scope {
-        case .single:
-            var next = singleVisibleCountByPeriod
-            next[period] = count
-            singleVisibleCountByPeriod = next
-        case .linked:
-            var next = linkedVisibleCountByPeriod
-            next[period] = count
-            linkedVisibleCountByPeriod = next
-        }
+              linkedVisibleCountOption(for: period) != count else { return }
+        var next = linkedVisibleCountByPeriod
+        next[period] = count
+        linkedVisibleCountByPeriod = next
     }
     // 主图自定义指标（按周期独立，全局持久化、与标的无关）
     @Published var activeCustomByPeriod: [KlinePeriod: UUID] = [:] {
@@ -184,7 +163,9 @@ final class ChartConfigStore: ObservableObject {
     static let displaySettingsKey = "kline.config.displaySettings"
     /// UserDefaults 键：悬浮按钮显示开关（默认 false）
     static let showFloatingAccessoryKey = "kline.config.showFloatingAccessory"
-    /// UserDefaults 键：单图各周期可见 K 线数量（全局，与标的无关；旧版共享 key，语义迁移为单图配置）
+    /// UserDefaults 键：单图可见 K 线数量（全局唯一，与标的无关）
+    static let singleVisibleCountKey = "kline.config.singleVisibleCount"
+    /// UserDefaults 键：旧版按周期共享的可见 K 线数量（仅迁移兜底读取，不再写入）
     static let visibleCountByPeriodKey = "kline.config.visibleCountByPeriod"
     /// UserDefaults 键：联动多图各周期可见 K 线数量（全局，与标的无关）
     static let linkedVisibleCountByPeriodKey = "kline.config.linkedVisibleCountByPeriod"
@@ -304,6 +285,19 @@ final class ChartConfigStore: ObservableObject {
         SubChartSelection(kind: m.kind, customID: m.activeCustomID)
     }
 
+    /// 读取「周期 → 可见根数」字典（过滤非法周期与非法根数）；无数据返回 nil
+    private static func loadVisibleCountDict(forKey key: String) -> [KlinePeriod: Int]? {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let box = try? JSONDecoder().decode([String: Int].self, from: data) else { return nil }
+        var loaded: [KlinePeriod: Int] = [:]
+        for (raw, count) in box {
+            guard let period = KlinePeriod(rawValue: raw),
+                  visibleCountOptions.contains(count) else { continue }
+            loaded[period] = count
+        }
+        return loaded
+    }
+
     private init() {
         // 恢复显示组配置（K线类型 / 图层显示 / 裸K）：全标的统一记忆，重启保留。
         // 注意：通用组（行情周期/联动视图数量）由各自 store 负责持久化，本 init 不触碰。
@@ -318,29 +312,23 @@ final class ChartConfigStore: ObservableObject {
            let ds = try? JSONDecoder().decode(ChartDisplaySettings.self, from: data) {
             displaySettings = ds
         }
-        if let data = UserDefaults.standard.data(forKey: Self.visibleCountByPeriodKey),
-           let box = try? JSONDecoder().decode([String: Int].self, from: data) {
-            var loaded: [KlinePeriod: Int] = [:]
-            for (raw, count) in box {
-                guard let period = KlinePeriod(rawValue: raw),
-                      Self.visibleCountOptions.contains(count) else { continue }
-                loaded[period] = count
-            }
-            singleVisibleCountByPeriod = loaded
+        // 旧版按周期共享的可见 K 线配置（仅用于迁移读取）
+        let legacyCounts = Self.loadVisibleCountDict(forKey: Self.visibleCountByPeriodKey)
+        // 单图可见 K 线数量（全局唯一，不区分周期）：
+        // 优先读新 key；首次迁移优先取旧版周线值（默认周期），否则取任一已配置周期值，最后默认 100
+        if let stored = UserDefaults.standard.object(forKey: Self.singleVisibleCountKey) as? Int,
+           Self.visibleCountOptions.contains(stored) {
+            singleVisibleCount = stored
+        } else if let legacy = legacyCounts,
+                  let picked = legacy[.weekly] ?? KlinePeriod.allCases.compactMap({ legacy[$0] }).first,
+                  Self.visibleCountOptions.contains(picked) {
+            singleVisibleCount = picked
         }
-        if let data = UserDefaults.standard.data(forKey: Self.linkedVisibleCountByPeriodKey),
-           let box = try? JSONDecoder().decode([String: Int].self, from: data) {
-            var loaded: [KlinePeriod: Int] = [:]
-            for (raw, count) in box {
-                guard let period = KlinePeriod(rawValue: raw),
-                      Self.visibleCountOptions.contains(count) else { continue }
-                loaded[period] = count
-            }
+        // 联动多图各周期配置：优先读新 key；首次迁移沿用旧版按周期共享配置
+        if let loaded = Self.loadVisibleCountDict(forKey: Self.linkedVisibleCountByPeriodKey) {
             linkedVisibleCountByPeriod = loaded
-        } else {
-            // 首次从旧版「按周期统一配置」拆分为单图 / 联动多图两份：
-            // 联动多图沿用旧版共享配置，避免升级后多图可见窗口突然变化；此后两份独立修改
-            linkedVisibleCountByPeriod = singleVisibleCountByPeriod
+        } else if let legacy = legacyCounts {
+            linkedVisibleCountByPeriod = legacy
         }
         // 恢复各周期主图指标选择（按周期全局记忆，与标的无关）
         if let data = UserDefaults.standard.data(forKey: Self.mainIndicatorsByPeriodKey),

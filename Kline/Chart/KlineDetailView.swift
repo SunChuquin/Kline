@@ -627,7 +627,7 @@ private struct KlineNeighborSingleChart: View {
                                suppressCrosshair: true,
                                showSubTwoSearchButton: showSearchButton,
                                linkSync: dummyLinkSync,
-                               initialVisibleCount: config.visibleCount(for: period, scope: .single),
+                               initialVisibleCount: config.singleVisibleCountValue,
                                reportsQuickPanelGeometry: false)
                     .clipped()
                     .allowsHitTesting(false)
@@ -790,28 +790,6 @@ private struct VisibleCountOption: Identifiable, Hashable {
     var id: Int { value }
 }
 
-/// K 线设置「K线数量」分组内的周期行列表（单图 / 联动多图各一份，值相互独立）
-private struct SettingsVisibleCountRows: View {
-    let scope: ChartVisibleCountScope
-    @ObservedObject var config: ChartConfigStore
-    let onTap: (KlinePeriod, ChartVisibleCountScope) -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(KlinePeriod.allCases.enumerated()), id: \.element) { idx, period in
-                if idx > 0 { SettingsInsetDivider(leadingInset: 20) }
-                SettingsSelectionRow(
-                    title: period.rawValue,
-                    value: "\(config.visibleCountOption(for: period, scope: scope))",
-                    accessibilityIdentifier: "kline.settings.visibleCount.\(scope.rawValue).\(period.rawValue)"
-                ) {
-                    onTap(period, scope)
-                }
-            }
-        }
-    }
-}
-
 struct KlineDetailView: View {
     @ObservedObject private var databaseManager = DatabaseManager.shared
     @ObservedObject private var detailRouter = DetailRouter.shared
@@ -910,13 +888,15 @@ struct KlineDetailView: View {
         case period
         case viewCount
         case chartStyle
-        case visibleCount(KlinePeriod, ChartVisibleCountScope)
+        case singleVisibleCount
+        case linkedVisibleCount(KlinePeriod)
         var id: String {
             switch self {
             case .period: return "period"
             case .viewCount: return "viewCount"
             case .chartStyle: return "chartStyle"
-            case .visibleCount(let period, let scope): return "visibleCount.\(scope.rawValue).\(period.rawValue)"
+            case .singleVisibleCount: return "singleVisibleCount"
+            case .linkedVisibleCount(let period): return "linkedVisibleCount.\(period.rawValue)"
             }
         }
     }
@@ -942,7 +922,7 @@ struct KlineDetailView: View {
             switch self {
             case .general: return "行情周期与联动视图数量"
             case .display: return "K 线样式与图层显示"
-            case .visibleCount: return "单图与联动多图分别配置各周期可见的 K 线根数（与标的无关）"
+            case .visibleCount: return "单图统一配置可见根数；联动多图按各视图周期分别配置（与标的无关）"
             }
         }
         var icon: String {
@@ -2670,21 +2650,28 @@ struct KlineDetailView: View {
             }
         case .visibleCount:
             VStack(alignment: .leading, spacing: 16) {
-                SettingsGroupCard(title: ChartVisibleCountScope.single.title) {
-                    SettingsVisibleCountRows(scope: .single,
-                                             config: config,
-                                             onTap: { period, scope in
-                                                 DebugLogger.shared.log("[settings] 点击「\(scope.title) \(period.rawValue) K线数量」行")
-                                                 activeSettingsPicker = .visibleCount(period, scope)
-                                             })
+                SettingsGroupCard(title: "单图") {
+                    SettingsSelectionRow(title: "K线数量",
+                                         value: "\(config.singleVisibleCountOption)",
+                                         accessibilityIdentifier: "kline.settings.visibleCount.single") {
+                        DebugLogger.shared.log("[settings] 点击「单图 K线数量」行")
+                        activeSettingsPicker = .singleVisibleCount
+                    }
                 }
-                SettingsGroupCard(title: ChartVisibleCountScope.linked.title) {
-                    SettingsVisibleCountRows(scope: .linked,
-                                             config: config,
-                                             onTap: { period, scope in
-                                                 DebugLogger.shared.log("[settings] 点击「\(scope.title) \(period.rawValue) K线数量」行")
-                                                 activeSettingsPicker = .visibleCount(period, scope)
-                                             })
+                SettingsGroupCard(title: "联动多图") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(KlinePeriod.allCases.enumerated()), id: \.element) { idx, period in
+                            if idx > 0 { SettingsInsetDivider(leadingInset: 20) }
+                            SettingsSelectionRow(
+                                title: period.rawValue,
+                                value: "\(config.linkedVisibleCountOption(for: period))",
+                                accessibilityIdentifier: "kline.settings.visibleCount.linked.\(period.rawValue)"
+                            ) {
+                                DebugLogger.shared.log("[settings] 点击「联动多图 \(period.rawValue) K线数量」行")
+                                activeSettingsPicker = .linkedVisibleCount(period)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2724,15 +2711,27 @@ struct KlineDetailView: View {
                 },
                 onClose: { activeSettingsPicker = nil }
             )
-        case .visibleCount(let period, let scope):
+        case .singleVisibleCount:
             SelectionPopover(
-                title: "\(scope.title) · \(period.rawValue) K线数量",
+                title: "单图 K线数量",
                 items: ChartConfigStore.visibleCountOptions.map { VisibleCountOption(value: $0) },
-                selection: VisibleCountOption(value: config.visibleCountOption(for: period, scope: scope)),
+                selection: VisibleCountOption(value: config.singleVisibleCountOption),
                 titleFor: { "\($0.value)" },
                 onSelect: { option in
-                    DebugLogger.shared.log("[picker] \(scope.title) \(period.rawValue) K线数量: \(option.value)")
-                    config.setVisibleCount(option.value, for: period, scope: scope)
+                    DebugLogger.shared.log("[picker] 单图 K线数量: \(option.value)")
+                    config.setSingleVisibleCount(option.value)
+                },
+                onClose: { activeSettingsPicker = nil }
+            )
+        case .linkedVisibleCount(let period):
+            SelectionPopover(
+                title: "联动多图 · \(period.rawValue) K线数量",
+                items: ChartConfigStore.visibleCountOptions.map { VisibleCountOption(value: $0) },
+                selection: VisibleCountOption(value: config.linkedVisibleCountOption(for: period)),
+                titleFor: { "\($0.value)" },
+                onSelect: { option in
+                    DebugLogger.shared.log("[picker] 联动多图 \(period.rawValue) K线数量: \(option.value)")
+                    config.setLinkedVisibleCount(option.value, for: period)
                 },
                 onClose: { activeSettingsPicker = nil }
             )
@@ -2805,7 +2804,7 @@ struct KlineDetailView: View {
                        },
                        mainLegendPortal: mainLegendPortal,
                        linkSync: linked ? linkSync : nil,
-                       initialVisibleCount: config.visibleCount(for: period, scope: linked ? .linked : .single),
+                       initialVisibleCount: config.singleVisibleCountValue,
                        // 单图（含钻取单图）即主格：消费悬浮按钮转圈发出的光标命令
                        isMainTile: true,
                        onContentReady: onContentReady)
