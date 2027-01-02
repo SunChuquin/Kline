@@ -1588,9 +1588,12 @@ struct KlineDetailView: View {
 
     private func toolbarRow(compactWidth: Bool) -> some View {
         let compact = effectiveDual          // 联动（非钻取）：压缩到 22pt，和信息栏等高
-        // 光标联动模式开启时：隐藏左右两侧其余按钮（边/图钉、范围框、镜像、设置、快捷交易），
-        // 只保留光标联动按钮，并让它自然贴到工具栏最右侧。
+        // 光标联动模式开启时：隐藏左右两侧其余按钮（边/图钉、镜像、设置、快捷交易），
+        // 只保留光标联动专属按钮组，并让它自然贴到工具栏最右侧。
+        // 范围框模式也归入同一按钮组展示（组内只保留范围框与光标联动按钮），
+        // 使其在默认工具栏的原位置（「边」旁）不再出现，两种模式在同一组内互切/关闭。
         let cursorLinkOnly = effectiveDual && cursorLinkEnabled
+        let linkGroupActive = effectiveDual && (cursorLinkEnabled || rangeLinkEnabled)
         let btnH:    CGFloat = compact ? 22 : 28
         let vPad:    CGFloat = compact ? 0  : 3
         let hPad:    CGFloat = compact ? 6  : 8
@@ -1701,11 +1704,11 @@ struct KlineDetailView: View {
                 Spacer()
             }
 
-            // 「边」/📌 按钮：
-            //   联动 + 光标联动开启：永远显示「边」（不出图钉）；
-            //   联动 + 光标联动关闭：屏幕上有十字光标或范围框 → 显示📌（替换「边」，直到两者都消失）；
+            // 「边」/📌 按钮（仅非联动按钮组模式显示）：
+            //   联动 + 光标联动/范围框模式：隐藏（按钮组内保留📌/范围框入口）；
+            //   联动 + 两者均关闭：屏幕上有十字光标或范围框 → 显示📌（替换「边」，直到两者都消失）；
             //   单图状态（包括钻取单图）：始终显示📌，无光标时灰、不可点；有任意光标后可点→钉住第一个光标。
-            if !cursorLinkOnly {
+            if !linkGroupActive {
             if effectiveDual {
                 if showsPinInLinkedToolbar {
                     // 屏幕上有十字光标或范围框：把「调整视图分割线」按钮临时换成📌，
@@ -1791,9 +1794,16 @@ struct KlineDetailView: View {
                 .accessibilityLabel(linkedPlayback.isPlaying ? "暂停自动播放" : "开始自动播放")
             }
 
-            // 「多周期联动范围框」开关：归入光标联动同一功能按钮组（紧邻光标联动按钮左侧）。
-            // 与光标联动互斥但可直接切换：在光标联动开启组内点击本按钮会先退出光标联动并进入范围框待放置态。
-            if effectiveDual {
+            // 「多周期联动范围框」开关：只存在于光标联动同一功能按钮组内（紧邻光标联动按钮左侧），
+            // 默认联动工具栏（「边」旁）不再显示。与光标联动互斥但可直接切换：
+            // 在光标联动开启组内点击本按钮会先退出光标联动并进入范围框待放置态；
+            // 范围框模式期间按钮组保持展示并高亮本按钮，便于再次点击关闭或切回光标联动。
+            if linkGroupActive {
+                // 范围框模式下保留📌入口（屏幕上有十字光标或范围框时可固定第一个光标）
+                if rangeLinkEnabled && showsPinInLinkedToolbar {
+                    pinToolbarButton(iconSize: iconSize, btnH: btnH, width: normW,
+                                     canPin: linkedHasCursor)
+                }
                 Button(action: { toggleRangeLinkMode() }) {
                     Image(systemName: "arrow.left.and.right.square")
                         .font(.system(size: iconSize, weight: .bold))
@@ -1859,7 +1869,7 @@ struct KlineDetailView: View {
                                   : (cursorLinkEnabled ? "关闭光标联动（清除所有光标）"
                                                        : (rangeLinkEnabled ? "切换为光标联动（退出范围框）" : "开启光标联动（所有视图按日期同步）"))))
 
-            if !cursorLinkOnly {
+            if !linkGroupActive {
             // 镜像按钮：airplane.departure（正常）/ airplane.arrival（空头镜像）
             Button(action: {
                 config.mainMirrored.toggle()
